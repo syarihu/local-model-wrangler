@@ -90,7 +90,7 @@ enum ShellHelper {
     ) async throws -> ShellResult {
         try await run(
             executable: "/bin/zsh",
-            arguments: ["-c", command],
+            arguments: ["-l", "-c", command],
             workingDirectory: workingDirectory,
             environment: environment,
             onOutput: onOutput
