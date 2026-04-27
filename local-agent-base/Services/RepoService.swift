@@ -31,6 +31,7 @@ class RepoService: ObservableObject {
         let url = appSettings.reposConfigURL
         guard FileManager.default.fileExists(atPath: url.path) else {
             reposConfig = ReposConfig()
+            initializeDefaults()
             return true
         }
         do {

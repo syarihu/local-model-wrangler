@@ -27,6 +27,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             ConfigService.shared.updateConfigPath(appSettings.modelsConfigURL)
         }
 
+        // repos.yaml が無ければデフォルトリポジトリが自動登録される
+        _ = RepoService.shared
+
         statusBarManager = StatusBarManager()
         statusBarManager?.createStatusBar()
 
