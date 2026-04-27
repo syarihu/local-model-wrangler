@@ -1,0 +1,252 @@
+import Foundation
+
+@MainActor
+struct CommandLineBuilder {
+    static var llamaServerPath: URL {
+        let repoService = RepoService.shared
+        if let repo = repoService.reposConfig.repos["llama-cpp"] {
+            return repoService.repoLocalURL(for: repo)
+                .appendingPathComponent("build/bin/llama-server")
+        }
+        return URL(fileURLWithPath: PathResolver.expandTilde("~/git/oss/llama.cpp/build/bin/llama-server"))
+    }
+
+    static var mlxServerPath: URL {
+        let path = AppSettingsService.shared.settings.mlxVenvPath
+        return URL(fileURLWithPath: PathResolver.expandTilde(path))
+    }
+
+    static var uvPath: URL {
+        let path = AppSettingsService.shared.settings.uvPath
+        return URL(fileURLWithPath: PathResolver.expandTilde(path))
+    }
+
+    static var mlxProxyRepoPath: URL {
+        let repoService = RepoService.shared
+        if let repo = repoService.reposConfig.repos["claude-code-mlx-proxy"] {
+            return repoService.repoLocalURL(for: repo)
+        }
+        return URL(fileURLWithPath: PathResolver.expandTilde("~/git/oss/claude-code-mlx-proxy"))
+    }
+
+    static let mlxBackendPort = 8080
+    static let mlxProxyPort = 8888
+
+    static let sandboxProfile = """
+        (version 1)
+        (allow default)
+        (deny network-outbound (remote ip "*:*"))
+        (allow network-outbound (remote ip "localhost:*"))
+        """
+
+    static func serverPath(for model: ModelConfig) -> URL {
+        model.isMLX ? mlxServerPath : llamaServerPath
+    }
+
+    static func buildArguments(for model: ModelConfig) -> [String] {
+        model.isMLX ? buildMLXArguments(for: model) : buildLlamaArguments(for: model)
+    }
+
+    static func buildMLXArguments(for model: ModelConfig) -> [String] {
+        var args: [String] = []
+
+        if let hfRepo = model.hfRepo {
+            args += ["--model", hfRepo]
+        } else if let modelPath = model.modelPath {
+            args += ["--model", expandTilde(modelPath)]
+        }
+
+        args += ["--port", String(mlxBackendPort)]
+
+        if model.trustRemoteCode == true {
+            args.append("--trust-remote-code")
+        }
+
+        if let chatTemplateArgs = model.chatTemplateArgs {
+            args += ["--chat-template-args", chatTemplateArgs]
+        }
+
+        if let temp = model.temp {
+            args += ["--temp", String(temp)]
+        }
+        if let topP = model.topP {
+            args += ["--top-p", String(topP)]
+        }
+        if let topK = model.topK {
+            args += ["--top-k", String(topK)]
+        }
+        if let minP = model.minP {
+            args += ["--min-p", String(minP)]
+        }
+        if let maxTokens = model.maxTokens {
+            args += ["--max-tokens", String(maxTokens)]
+        }
+
+        return args
+    }
+
+    static func healthCheckURL(for model: ModelConfig, useMLXProxy: Bool) -> String {
+        if model.isMLX {
+            if useMLXProxy {
+                return "http://localhost:\(mlxProxyPort)/health"
+            } else {
+                return "http://localhost:\(mlxBackendPort)/v1/models"
+            }
+        }
+        return "http://localhost:8080/health"
+    }
+
+    static func buildMLXProxyEnvironment(
+        for model: ModelConfig,
+        toolMode: String = "slim",
+        toolDescLimit: Int = 200,
+        toolFullDescNames: String = "Agent",
+        verbose: Bool = false
+    ) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+
+        env["PORT"] = String(mlxProxyPort)
+        env["HOST"] = "127.0.0.1"
+        env["MLX_SERVER_URL"] = "http://localhost:\(mlxBackendPort)/v1"
+        env["TOOL_MODE"] = toolMode
+        env["VERBOSE"] = verbose ? "true" : "false"
+        env["RESPONSE_LANGUAGE"] = "ja"
+        env["TOOL_DESC_LIMIT"] = String(toolDescLimit)
+        env["TOOL_FULL_DESC_NAMES"] = toolFullDescNames
+
+        if let modelPath = model.modelPath {
+            env["MODEL_NAME"] = expandTilde(modelPath)
+        }
+
+        return env
+    }
+
+    static func buildLlamaArguments(for model: ModelConfig) -> [String] {
+        var args: [String] = []
+
+        if let hfRepo = model.hfRepo {
+            args += ["-hf", hfRepo]
+        } else if let modelPath = model.modelPath {
+            args += ["-m", expandTilde(modelPath)]
+        }
+
+        if let chatTemplateFile = model.chatTemplateFile {
+            args += ["--chat-template-file", expandTilde(chatTemplateFile)]
+        } else {
+            args.append("--jinja")
+        }
+
+        if let alias = model.alias {
+            args += ["--alias", alias]
+        }
+
+        if model.flashAttn {
+            args += ["--flash-attn", "on"]
+        }
+
+        args += ["-ngl", String(model.ngl)]
+
+        if let batchSize = model.batchSize {
+            args += ["-b", String(batchSize)]
+            if let ubatchSize = model.ubatchSize {
+                args += ["-ub", String(ubatchSize)]
+            } else {
+                args += ["-ub", String(batchSize)]
+            }
+        }
+
+        args += ["-c", String(model.ctxSize)]
+
+        if let numParallel = model.numParallel {
+            args += ["-np", String(numParallel)]
+        }
+
+        if model.slots == true {
+            args.append("--slots")
+        }
+
+        if let ctxCheckpoints = model.ctxCheckpoints {
+            args += ["-ctk", model.ctk ?? "q4_0"]
+            args += ["-ctv", model.ctv ?? "q4_0"]
+            args += ["--ctx-checkpoints", String(ctxCheckpoints)]
+        }
+
+        if model.contBatching == true {
+            args.append("--cont-batching")
+        }
+
+        if let temp = model.temp {
+            args += ["--temp", String(temp)]
+        }
+        if let topP = model.topP {
+            args += ["--top-p", String(topP)]
+        }
+        if let topK = model.topK {
+            args += ["--top-k", String(topK)]
+        }
+        if let minP = model.minP {
+            args += ["--min-p", String(minP)]
+        }
+        if let presencePenalty = model.presencePenalty {
+            args += ["--presence-penalty", String(presencePenalty)]
+        }
+        if let repeatPenalty = model.repeatPenalty {
+            args += ["--repeat-penalty", String(repeatPenalty)]
+        }
+
+        if let biases = model.logitBias {
+            for bias in biases {
+                args += ["--logit-bias", bias]
+            }
+        }
+
+        if let reasoning = model.reasoning {
+            args += ["--reasoning", reasoning]
+        }
+
+        return args
+    }
+
+    static func buildCommand(for model: ModelConfig, sandboxEnabled: Bool, useMLXProxy: Bool = false) -> String {
+        if model.isMLX {
+            if useMLXProxy {
+                let uvBinary = shellEscape(expandTilde(uvPath.path))
+                let repoPath = shellEscape(expandTilde(mlxProxyRepoPath.path))
+                let envVars = [
+                    "PORT=\(mlxProxyPort)",
+                    "MLX_SERVER_URL=http://localhost:\(mlxBackendPort)/v1",
+                ]
+                let envString = envVars.joined(separator: " \\\n  ")
+                return "cd \(repoPath) && \\\n  \(envString) \\\n  \(uvBinary) run main.py"
+            }
+
+            let mlxBinary = expandTilde(mlxServerPath.path)
+            let mlxArgs = buildMLXArguments(for: model)
+            return ([mlxBinary] + mlxArgs).map(shellEscape).joined(separator: " ")
+        }
+
+        let binary = expandTilde(serverPath(for: model).path)
+        let args = buildArguments(for: model)
+
+        let allArgs: [String]
+        if sandboxEnabled {
+            allArgs = ["sandbox-exec", "-p", sandboxProfile, binary] + args
+        } else {
+            allArgs = [binary] + args
+        }
+
+        return allArgs.map(shellEscape).joined(separator: " ")
+    }
+
+    private static func shellEscape(_ argument: String) -> String {
+        if argument.isEmpty { return "''" }
+        if argument.range(of: "[^a-zA-Z0-9_./:=-]", options: .regularExpression) == nil {
+            return argument
+        }
+        return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func expandTilde(_ path: String) -> String {
+        NSString(string: path).expandingTildeInPath
+    }
+}

@@ -1,0 +1,191 @@
+import Foundation
+
+@MainActor
+class MCPServerManager: ObservableObject {
+    static let shared = MCPServerManager()
+
+    @Published var serverStatuses: [String: ServerStatus] = [:]
+    @Published var serverLogs: [String: [String]] = [:]
+    @Published var lastError: String?
+
+    private var processes: [String: Process] = [:]
+    private let healthMonitor = ServerHealthMonitor.shared
+    private let repoService = RepoService.shared
+
+    // MARK: - Start
+
+    func startServer(repoID: String) {
+        guard let repo = repoService.reposConfig.repos[repoID],
+              let serverConfig = repo.serverConfig,
+              repo.cloneStatus == .cloned else {
+            lastError = "サーバーを起動できません（リポジトリ未クローンまたは設定なし）"
+            return
+        }
+
+        if processes[repoID]?.isRunning == true {
+            return
+        }
+
+        serverStatuses[repoID] = .starting
+        serverLogs[repoID] = []
+
+        let repoURL = repoService.repoLocalURL(for: repo)
+        let workDir: URL
+        if let wd = serverConfig.workingDirectory {
+            workDir = repoURL.appendingPathComponent(wd)
+        } else {
+            workDir = repoURL
+        }
+
+        let appSettings = AppSettingsService.shared
+        let uvPath = PathResolver.expandTilde(appSettings.settings.uvPath)
+
+        let proc = Process()
+        let components = serverConfig.startCommand.components(separatedBy: " ")
+
+        if components.first == "uv" {
+            proc.executableURL = URL(fileURLWithPath: uvPath)
+            proc.arguments = Array(components.dropFirst())
+        } else {
+            proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            proc.arguments = ["-c", serverConfig.startCommand]
+        }
+
+        proc.currentDirectoryURL = workDir
+
+        var env = ProcessInfo.processInfo.environment
+        for (key, value) in serverConfig.environmentVariables {
+            env[key] = value
+        }
+        proc.environment = env
+
+        let stdout = Pipe()
+        let stderr = Pipe()
+        proc.standardOutput = stdout
+        proc.standardError = stderr
+
+        let queue = DispatchQueue(label: "mcp-server-\(repoID)", attributes: .concurrent)
+
+        observePipe(stdout, repoID: repoID, queue: queue)
+        observePipe(stderr, repoID: repoID, queue: queue)
+
+        do {
+            try proc.run()
+            processes[repoID] = proc
+            appendLog(repoID: repoID, text: "[mcp] サーバー起動: \(repo.name)")
+
+            if let healthURL = serverConfig.healthCheckURL {
+                healthMonitor.startMonitoring(id: "mcp-\(repoID)", url: healthURL) { [weak self] healthy in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if healthy {
+                            self.serverStatuses[repoID] = .running
+                        } else if self.processes[repoID]?.isRunning != true {
+                            self.serverStatuses[repoID] = .stopped
+                            self.healthMonitor.stopMonitoring(id: "mcp-\(repoID)")
+                        } else {
+                            self.serverStatuses[repoID] = .error
+                        }
+                    }
+                }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if self.processes[repoID]?.isRunning == true {
+                            self.serverStatuses[repoID] = .running
+                        } else {
+                            self.serverStatuses[repoID] = .error
+                        }
+                    }
+                }
+            }
+        } catch {
+            serverStatuses[repoID] = .error
+            lastError = "\(repo.name) の起動に失敗: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Stop
+
+    func stopServer(repoID: String) {
+        healthMonitor.stopMonitoring(id: "mcp-\(repoID)")
+
+        guard let proc = processes[repoID] else {
+            serverStatuses[repoID] = .stopped
+            return
+        }
+
+        processes.removeValue(forKey: repoID)
+        serverStatuses[repoID] = .stopped
+        appendLog(repoID: repoID, text: "[mcp] サーバー停止")
+
+        terminateInBackground(proc)
+    }
+
+    func stopAll() {
+        for repoID in processes.keys {
+            stopServer(repoID: repoID)
+        }
+    }
+
+    // MARK: - Status
+
+    func status(for repoID: String) -> ServerStatus {
+        serverStatuses[repoID] ?? .stopped
+    }
+
+    func isRunning(_ repoID: String) -> Bool {
+        processes[repoID]?.isRunning == true
+    }
+
+    // MARK: - Log
+
+    func logs(for repoID: String) -> [String] {
+        serverLogs[repoID] ?? []
+    }
+
+    private func appendLog(repoID: String, text: String) {
+        if serverLogs[repoID] == nil {
+            serverLogs[repoID] = []
+        }
+        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        serverLogs[repoID]?.append(contentsOf: lines)
+        if let count = serverLogs[repoID]?.count, count > 500 {
+            serverLogs[repoID] = Array(serverLogs[repoID]!.suffix(500))
+        }
+    }
+
+    // MARK: - Pipe Observation
+
+    private nonisolated func observePipe(_ pipe: Pipe, repoID: String, queue: DispatchQueue) {
+        let fileHandle = pipe.fileHandleForReading
+        queue.async {
+            while true {
+                let data = fileHandle.availableData
+                if data.isEmpty { break }
+                if let text = String(data: data, encoding: .utf8) {
+                    Task { @MainActor [weak self] in
+                        self?.appendLog(repoID: repoID, text: text)
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated func terminateInBackground(_ proc: Process) {
+        let pid = proc.processIdentifier
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard proc.isRunning else { return }
+            proc.terminate()
+            var countdown = 50
+            while proc.isRunning && countdown > 0 {
+                Thread.sleep(forTimeInterval: 0.1)
+                countdown -= 1
+            }
+            if proc.isRunning {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+}

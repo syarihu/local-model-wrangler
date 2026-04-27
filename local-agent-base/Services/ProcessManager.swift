@@ -1,0 +1,325 @@
+import Foundation
+
+@MainActor
+class ProcessManager: ObservableObject {
+    @Published var status: ServerStatus = .stopped
+    @Published var logLines: [String] = []
+    @Published var errorMessage: String?
+    @Published var sandboxEnabled: Bool = UserDefaults.standard.object(forKey: "sandboxEnabled") as? Bool ?? true
+    @Published var useMLXProxy: Bool = UserDefaults.standard.object(forKey: "useMLXProxy") as? Bool ?? false
+    @Published var toolMode: String = UserDefaults.standard.string(forKey: "toolMode") ?? "slim"
+    @Published var verboseProxy: Bool = UserDefaults.standard.object(forKey: "verboseProxy") as? Bool ?? false
+
+    private var process: Process?
+    private var backendProcess: Process?
+    private var startedAt: Date?
+    private let startupGracePeriod: TimeInterval = 10
+    private let healthMonitor = ServerHealthMonitor.shared
+
+    var hasProcess: Bool { process != nil }
+
+    func setSandboxEnabled(_ enabled: Bool) {
+        guard status == .stopped else { return }
+        sandboxEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "sandboxEnabled")
+    }
+
+    func setUseMLXProxy(_ enabled: Bool) {
+        guard status == .stopped else { return }
+        useMLXProxy = enabled
+        UserDefaults.standard.set(enabled, forKey: "useMLXProxy")
+    }
+
+    func setToolMode(_ mode: String) {
+        guard status == .stopped else { return }
+        toolMode = mode
+        UserDefaults.standard.set(mode, forKey: "toolMode")
+    }
+
+    func setVerboseProxy(_ enabled: Bool) {
+        guard status == .stopped else { return }
+        verboseProxy = enabled
+        UserDefaults.standard.set(enabled, forKey: "verboseProxy")
+    }
+
+    // MARK: - Start
+
+    func start(model: ModelConfig) {
+        guard status == .stopped || status == .error else { return }
+
+        if process != nil {
+            cleanupProcess()
+        }
+
+        if model.isMLX && useMLXProxy {
+            startMLXProxyMode(model: model)
+        } else {
+            startSingleProcess(model: model)
+        }
+    }
+
+    private func startMLXProxyMode(model: ModelConfig) {
+        clearPort(CommandLineBuilder.mlxBackendPort)
+        clearPort(CommandLineBuilder.mlxProxyPort)
+        if !waitForPort(CommandLineBuilder.mlxBackendPort) {
+            appendLog("[warning] ポート \(CommandLineBuilder.mlxBackendPort) が解放されないため続行します")
+        }
+        if !waitForPort(CommandLineBuilder.mlxProxyPort) {
+            appendLog("[warning] ポート \(CommandLineBuilder.mlxProxyPort) が解放されないため続行します")
+        }
+
+        status = .starting
+        startedAt = Date()
+
+        let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
+
+        // 1) Start mlx-lm backend server
+        let backend = Process()
+        backend.executableURL = CommandLineBuilder.mlxServerPath
+        backend.arguments = CommandLineBuilder.buildMLXArguments(for: model)
+        configurePipes(for: backend, queue: queue)
+
+        do {
+            try backend.run()
+            self.backendProcess = backend
+            appendLog("[proxy] mlx-lm backend started on port \(CommandLineBuilder.mlxBackendPort)")
+        } catch {
+            status = .error
+            errorMessage = "バックエンドの起動に失敗しました: \(error.localizedDescription)"
+            return
+        }
+
+        // 2) Start proxy server
+        let proxy = Process()
+        proxy.executableURL = CommandLineBuilder.uvPath
+        proxy.arguments = ["run", "main.py"]
+        proxy.currentDirectoryURL = CommandLineBuilder.mlxProxyRepoPath
+        proxy.environment = CommandLineBuilder.buildMLXProxyEnvironment(for: model, toolMode: toolMode, verbose: verboseProxy)
+        configurePipes(for: proxy, queue: queue)
+
+        do {
+            try proxy.run()
+            self.process = proxy
+            appendLog("[proxy] proxy started on port \(CommandLineBuilder.mlxProxyPort)")
+        } catch {
+            status = .error
+            errorMessage = "プロキシの起動に失敗しました: \(error.localizedDescription)"
+            terminateInBackground(backend)
+            self.backendProcess = nil
+            return
+        }
+
+        // 3) Monitor proxy health (proxy checks backend via /health)
+        let healthURL = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: true)
+        healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
+            Task { @MainActor in
+                guard let self else { return }
+                if healthy && self.process === proxy && proxy.isRunning {
+                    self.status = .running
+                } else if !healthy {
+                    self.handleServerDown()
+                }
+            }
+        }
+    }
+
+    private func startSingleProcess(model: ModelConfig) {
+        if model.isMLX {
+            clearPort(CommandLineBuilder.mlxBackendPort)
+            if !waitForPort(CommandLineBuilder.mlxBackendPort) {
+                appendLog("[warning] ポート \(CommandLineBuilder.mlxBackendPort) が解放されないため続行します")
+            }
+        }
+
+        status = .starting
+        startedAt = Date()
+
+        let proc = Process()
+        let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
+
+        if sandboxEnabled && !model.isMLX {
+            let serverURL = CommandLineBuilder.serverPath(for: model)
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+            let serverArgs = CommandLineBuilder.buildArguments(for: model)
+            proc.arguments = ["-p", CommandLineBuilder.sandboxProfile, serverURL.path] + serverArgs
+        } else {
+            let serverURL = CommandLineBuilder.serverPath(for: model)
+            proc.executableURL = serverURL
+            proc.arguments = CommandLineBuilder.buildArguments(for: model)
+        }
+
+        configurePipes(for: proc, queue: queue)
+
+        var runError: Error?
+        var attempts = 0
+        while attempts < 3 {
+            attempts += 1
+            do {
+                try proc.run()
+                self.process = proc
+                runError = nil
+                break
+            } catch {
+                runError = error
+                if model.isMLX && (error as NSError).code == 48 {
+                    clearPort(CommandLineBuilder.mlxBackendPort)
+                    Thread.sleep(forTimeInterval: 1.0)
+                    continue
+                }
+                break
+            }
+        }
+
+        if runError != nil {
+            status = .error
+            errorMessage = "サーバーの起動に失敗しました: \(runError!.localizedDescription)"
+            process = nil
+            return
+        }
+
+        let healthURL = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: false)
+        healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
+            Task { @MainActor in
+                guard let self else { return }
+                if healthy && self.process === proc && proc.isRunning {
+                    self.status = .running
+                } else if !healthy {
+                    self.handleServerDown()
+                }
+            }
+        }
+    }
+
+    // MARK: - Stop
+
+    func stop() {
+        healthMonitor.stopMonitoring()
+        status = .stopped
+
+        if let proc = process {
+            self.process = nil
+            terminateInBackground(proc)
+        }
+        if let backend = backendProcess {
+            self.backendProcess = nil
+            terminateInBackground(backend)
+        }
+    }
+
+    private func cleanupProcess() {
+        if let proc = process {
+            self.process = nil
+            terminateInBackground(proc)
+        }
+        if let backend = backendProcess {
+            self.backendProcess = nil
+            terminateInBackground(backend)
+        }
+    }
+
+    private nonisolated func terminateInBackground(_ proc: Process) {
+        let pid = proc.processIdentifier
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard proc.isRunning else { return }
+            proc.terminate()
+
+            var countdown = 50
+            while proc.isRunning && countdown > 0 {
+                Thread.sleep(forTimeInterval: 0.1)
+                countdown -= 1
+            }
+
+            if proc.isRunning {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+
+    private func clearPort(_ port: Int) {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/bash")
+        process.arguments = ["-c", "lsof -ti :\(port) | xargs kill -9 2>/dev/null; echo cleared"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try? process.run()
+        process.waitUntilExit()
+    }
+
+    private func waitForPort(_ port: Int, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let process = Process()
+            process.executableURL = URL(filePath: "/bin/bash")
+            process.arguments = ["-c", "lsof -ti :\(port)"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try? process.run()
+            process.waitUntilExit()
+            let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .newlines)
+            if output?.isEmpty ?? true {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+
+    // MARK: - Internal
+
+    private func configurePipes(for proc: Process, queue: DispatchQueue) {
+        let stdout = Pipe()
+        let stderr = Pipe()
+        proc.standardOutput = stdout
+        proc.standardError = stderr
+
+        observePipe(stdout, queue: queue) { [weak self] text in
+            Task { @MainActor in
+                self?.appendLog(text)
+            }
+        }
+        observePipe(stderr, queue: queue) { [weak self] text in
+            Task { @MainActor in
+                self?.appendLog(text)
+            }
+        }
+    }
+
+    private func observePipe(_ pipe: Pipe, queue: DispatchQueue, handler: @escaping (String) -> Void) {
+        let fileHandle = pipe.fileHandleForReading
+        queue.async {
+            while true {
+                let data = fileHandle.availableData
+                if data.isEmpty { break }
+                if let text = String(data: data, encoding: .utf8) {
+                    handler(text)
+                }
+            }
+        }
+    }
+
+    private func appendLog(_ text: String) {
+        let lines = text.components(separatedBy: .newlines)
+        for line in lines where !line.isEmpty {
+            if line.contains("GET /health") || line.contains("GET /v1/models") { continue }
+            logLines.append(line)
+        }
+        if logLines.count > 200 {
+            logLines = Array(logLines.suffix(200))
+        }
+    }
+
+    private func handleServerDown() {
+        if let proc = process, !proc.isRunning {
+            healthMonitor.stopMonitoring()
+            self.process = nil
+            startedAt = nil
+            status = .stopped
+        } else if let startedAt, Date().timeIntervalSince(startedAt) < startupGracePeriod {
+            // keep .starting during grace period
+        } else {
+            startedAt = nil
+            status = .error
+            errorMessage = "サーバーが応答を停止しました"
+        }
+    }
+}
