@@ -84,7 +84,7 @@ class RepoService: ObservableObject {
             ("llama-cpp", RepoConfig(
                 id: "llama-cpp",
                 name: "llama.cpp",
-                gitURL: "https://github.com/ggml-org/llama.cpp.git",
+                gitURL: "git@github.com:ggml-org/llama.cpp.git",
                 repoType: .llamaCpp,
                 buildCommand: "cmake -B build && cmake --build build --config Release -j",
                 isDefault: true,
@@ -93,7 +93,7 @@ class RepoService: ObservableObject {
             ("claude-code-mlx-proxy", RepoConfig(
                 id: "claude-code-mlx-proxy",
                 name: "Claude Code MLX Proxy",
-                gitURL: "https://github.com/syarihu/claude-code-mlx-proxy.git",
+                gitURL: "git@github.com:syarihu/claude-code-mlx-proxy.git",
                 repoType: .proxy,
                 isDefault: true,
                 cloneStatus: .notCloned,
@@ -114,7 +114,7 @@ class RepoService: ObservableObject {
             ("local-code-explorer-mcp", RepoConfig(
                 id: "local-code-explorer-mcp",
                 name: "Local Code Explorer MCP",
-                gitURL: "https://github.com/syarihu/local-code-explorer-mcp.git",
+                gitURL: "git@github.com:syarihu/local-code-explorer-mcp.git",
                 repoType: .mcpServer,
                 isDefault: true,
                 cloneStatus: .notCloned,
