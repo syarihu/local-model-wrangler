@@ -107,7 +107,7 @@ class RepoService: ObservableObject {
                     ],
                     port: 8888,
                     transportType: .http,
-                    healthCheckURL: "http://localhost:8888/health",
+                    healthCheckURL: nil,
                     autoStart: false
                 )
             )),
@@ -123,7 +123,7 @@ class RepoService: ObservableObject {
                     environmentVariables: [:],
                     port: 9000,
                     transportType: .streamableHttp,
-                    healthCheckURL: "http://localhost:9000/mcp",
+                    healthCheckURL: nil,
                     autoStart: false
                 )
             ))

@@ -70,8 +70,7 @@ class ServerHealthMonitor {
             Task { @MainActor in
                 guard let self, var currentState = self.monitors[id], currentState.generation == generation else { return }
 
-                let statusCode = (response as? HTTPURLResponse)?.statusCode
-                let healthy = (error == nil && statusCode.map { 200 ... 299 ~= $0 } == true)
+                let healthy = (error == nil && response != nil)
                 if healthy {
                     currentState.consecutiveFailures = 0
                     self.monitors[id] = currentState
