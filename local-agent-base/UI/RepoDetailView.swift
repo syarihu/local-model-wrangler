@@ -280,7 +280,8 @@ struct RepoDetailView: View {
         ("command not found: cmake", "brew install cmake"),
         ("make: command not found", "xcode-select --install"),
         ("command not found: make", "xcode-select --install"),
-        ("xcrun: error: invalid active developer path", "xcode-select --install")
+        ("xcrun: error: invalid active developer path", "xcode-select --install"),
+        ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
     ]
 
     private func buildLogContainsMissingTool(_ log: [String]) -> Bool {
@@ -296,6 +297,17 @@ struct RepoDetailView: View {
                 commands.append(install)
             }
         }
+
+        if let xcodeURL = repoService.findSpaceFreeXcode() {
+            let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+            commands = commands.map { cmd in
+                if cmd.contains("xcodebuild -license") {
+                    return "sudo DEVELOPER_DIR=\(devDir) xcodebuild -license accept"
+                }
+                return cmd
+            }
+        }
+
         return commands.joined(separator: "\n")
     }
 
