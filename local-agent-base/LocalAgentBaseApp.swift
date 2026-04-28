@@ -21,11 +21,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appSettings = AppSettingsService.shared
         appSettings.ensureDirectoryStructure()
-        appSettings.migrateModelsConfigIfNeeded()
-
-        if appSettings.migrationCompleted {
-            ConfigService.shared.updateConfigPath(appSettings.modelsConfigURL)
-        }
 
         // repos.yaml が無ければデフォルトリポジトリが自動登録される
         _ = RepoService.shared

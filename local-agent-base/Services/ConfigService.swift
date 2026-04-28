@@ -15,21 +15,6 @@ class ConfigService: ObservableObject {
         let appSettings = AppSettingsService.shared
         let defaultPath = appSettings.modelsConfigURL
         self.configPath = configPath ?? defaultPath
-
-        // If the new path doesn't exist, fall back to legacy path
-        if !FileManager.default.fileExists(atPath: self.configPath.path) {
-            let legacyPath = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("dotfiles/config/models.yaml")
-            if FileManager.default.fileExists(atPath: legacyPath.path) {
-                self.configPath = legacyPath
-            }
-        }
-
-        _ = load()
-    }
-
-    func updateConfigPath(_ newPath: URL) {
-        configPath = newPath
         _ = load()
     }
 

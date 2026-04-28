@@ -7,7 +7,6 @@ class AppSettingsService: ObservableObject {
 
     @Published var settings: AppSettings = .default
     @Published var lastError: String?
-    @Published var migrationCompleted: Bool = false
 
     private let fm = FileManager.default
 
@@ -89,27 +88,4 @@ class AppSettingsService: ObservableObject {
         }
     }
 
-    // MARK: - Migration
-
-    func migrateModelsConfigIfNeeded() {
-        let targetURL = modelsConfigURL
-
-        if fm.fileExists(atPath: targetURL.path) {
-            migrationCompleted = true
-            return
-        }
-
-        let legacyPath = fm.homeDirectoryForCurrentUser
-            .appendingPathComponent("dotfiles/config/models.yaml")
-
-        if fm.fileExists(atPath: legacyPath.path) {
-            ensureDirectoryStructure()
-            do {
-                try fm.copyItem(at: legacyPath, to: targetURL)
-                migrationCompleted = true
-            } catch {
-                lastError = "models.yaml の移行に失敗: \(error.localizedDescription)"
-            }
-        }
-    }
 }

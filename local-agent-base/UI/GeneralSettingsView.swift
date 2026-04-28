@@ -35,24 +35,6 @@ struct GeneralSettingsView: View {
                 }
             }
 
-            Section("データ移行") {
-                HStack {
-                    if appSettingsService.migrationCompleted {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(.green)
-                        Text("models.yaml 移行済み")
-                    } else {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text("models.yaml 未移行")
-                        Spacer()
-                        Button("移行する") {
-                            appSettingsService.migrateModelsConfigIfNeeded()
-                        }
-                    }
-                }
-            }
-
             if let error = appSettingsService.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")
