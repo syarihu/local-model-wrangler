@@ -26,6 +26,10 @@ class AppSettingsService: ObservableObject {
         PathResolver.reposDirectoryURL(for: settings)
     }
 
+    var modelsDirectoryURL: URL {
+        PathResolver.modelsDirectoryURL(for: settings)
+    }
+
     var modelsConfigURL: URL {
         PathResolver.modelsConfigURL(for: settings)
     }
@@ -37,7 +41,7 @@ class AppSettingsService: ObservableObject {
     // MARK: - Directory Setup
 
     func ensureDirectoryStructure() {
-        let dirs = [baseDirectoryURL, configDirectoryURL, reposDirectoryURL]
+        let dirs = [baseDirectoryURL, configDirectoryURL, reposDirectoryURL, modelsDirectoryURL]
         for dir in dirs {
             if !fm.fileExists(atPath: dir.path) {
                 try? fm.createDirectory(at: dir, withIntermediateDirectories: true)

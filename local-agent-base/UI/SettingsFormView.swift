@@ -137,6 +137,14 @@ struct SettingsFormView: View {
               .help("モデルを削除")
 
               Spacer()
+
+              Button {
+                let url = AppSettingsService.shared.modelsDirectoryURL
+                NSWorkspace.shared.open(url)
+              } label: {
+                Image(systemName: "folder")
+              }
+              .help("モデル保存フォルダを開く")
             }
             .padding(8)
           }
@@ -203,11 +211,93 @@ private struct ModelEditForm: View {
   @State private var editBatchSize: Int?
   @State private var editNgl: Int = 99
   @State private var editFlashAttn: Bool = false
-  @State private var editTemp: Double?
-  @State private var editTopP: Double?
+  @State private var editTemp: Double = 1.0
+  @State private var editTopP: Double = 0.95
+
+  private var model: ModelConfig? {
+    configService.config.models[modelID]
+  }
+
+  private var modelLocationDescription: String? {
+    guard let model else { return nil }
+    if let path = model.modelPath { return path }
+    if let repo = model.hfRepo { return repo }
+    return nil
+  }
+
+  private func resolvedModelURL() -> URL? {
+    guard let model else { return nil }
+
+    if let modelPath = model.modelPath {
+      let expanded = PathResolver.expandTilde(modelPath)
+      if FileManager.default.fileExists(atPath: expanded) {
+        return URL(fileURLWithPath: expanded)
+      }
+      return nil
+    }
+
+    if let hfRepo = model.hfRepo {
+      let home = FileManager.default.homeDirectoryForCurrentUser
+
+      let sanitized = hfRepo.replacingOccurrences(of: "/", with: "--")
+      let hfCache = home.appendingPathComponent(".cache/huggingface/hub/models--\(sanitized)")
+      if FileManager.default.fileExists(atPath: hfCache.path) {
+        return hfCache
+      }
+
+      let llamaCache = home.appendingPathComponent(".cache/llama.cpp")
+      if FileManager.default.fileExists(atPath: llamaCache.path) {
+        return llamaCache
+      }
+
+      return nil
+    }
+    return nil
+  }
+
+  private func openModelInFinder() {
+    guard let model else { return }
+
+    if let modelPath = model.modelPath {
+      let expanded = PathResolver.expandTilde(modelPath)
+      let url = URL(fileURLWithPath: expanded)
+      guard FileManager.default.fileExists(atPath: expanded) else { return }
+
+      var isDir: ObjCBool = false
+      FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir)
+      if isDir.boolValue {
+        NSWorkspace.shared.open(url)
+      } else {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+      }
+      return
+    }
+
+    if let url = resolvedModelURL() {
+      NSWorkspace.shared.open(url)
+    }
+  }
 
   var body: some View {
     Form {
+      if let location = modelLocationDescription {
+        Section("モデルの場所") {
+          HStack {
+            Text(location)
+              .font(.system(.caption, design: .monospaced))
+              .textSelection(.enabled)
+              .lineLimit(2)
+            Spacer()
+            Button {
+              openModelInFinder()
+            } label: {
+              Label("Finder で開く", systemImage: "folder")
+            }
+            .disabled(resolvedModelURL() == nil)
+          }
+        }
+      }
+
       Section("基本設定") {
         TextField("表示名", text: $editName)
         TextField("エイリアス", text: optionalStringBinding($editAlias))
@@ -248,28 +338,16 @@ private struct ModelEditForm: View {
       Section("サンプラー") {
         LabeledContent("Temperature") {
           HStack {
-            DoubleTextField(value: Binding(
-              get: { editTemp ?? 1.0 },
-              set: { editTemp = $0 }
-            ))
-            .frame(width: 60)
-            Stepper("", value: Binding(
-              get: { editTemp ?? 1.0 },
-              set: { editTemp = $0 }
-            ), in: 0.0...2.0, step: 0.05)
+            DoubleTextField(value: $editTemp)
+              .frame(width: 60)
+            Stepper("", value: $editTemp, in: 0.0...2.0, step: 0.05)
           }
         }
         LabeledContent("Top P") {
           HStack {
-            DoubleTextField(value: Binding(
-              get: { editTopP ?? 0.95 },
-              set: { editTopP = $0 }
-            ))
-            .frame(width: 60)
-            Stepper("", value: Binding(
-              get: { editTopP ?? 0.95 },
-              set: { editTopP = $0 }
-            ), in: 0.0...1.0, step: 0.01)
+            DoubleTextField(value: $editTopP)
+              .frame(width: 60)
+            Stepper("", value: $editTopP, in: 0.0...1.0, step: 0.01)
           }
         }
       }
@@ -307,8 +385,8 @@ private struct ModelEditForm: View {
     editBatchSize = model.batchSize
     editNgl = model.ngl
     editFlashAttn = model.flashAttn
-    editTemp = model.temp
-    editTopP = model.topP
+    editTemp = model.temp ?? 1.0
+    editTopP = model.topP ?? 0.95
   }
 
   private func saveEdit() {

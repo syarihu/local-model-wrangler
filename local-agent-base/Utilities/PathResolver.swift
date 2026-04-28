@@ -30,6 +30,10 @@ enum PathResolver {
         baseDirectoryURL(for: settings).appendingPathComponent("repos")
     }
 
+    static func modelsDirectoryURL(for settings: AppSettings) -> URL {
+        baseDirectoryURL(for: settings).appendingPathComponent("models")
+    }
+
     static func modelsConfigURL(for settings: AppSettings) -> URL {
         configDirectoryURL(for: settings).appendingPathComponent("models.yaml")
     }
