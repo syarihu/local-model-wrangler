@@ -45,6 +45,12 @@ class MCPServerManager: ObservableObject {
         let components = serverConfig.startCommand.components(separatedBy: " ")
 
         if components.first == "uv" {
+            guard FileManager.default.fileExists(atPath: uvPath) else {
+                serverStatuses[repoID] = .error
+                lastError = "uv が見つかりません（パス: \(uvPath)）"
+                appendLog(repoID: repoID, text: "[mcp] uv が見つかりません: \(uvPath)")
+                return
+            }
             proc.executableURL = URL(fileURLWithPath: uvPath)
             proc.arguments = Array(components.dropFirst())
         } else {

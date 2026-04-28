@@ -52,7 +52,7 @@ struct MCPServerDetailView: View {
 
     private var startStopButton: some View {
         let status = mcpServerManager.status(for: repoID)
-        let isActive = status == .running || status == .starting
+        let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
 
         return Button {
             if isActive {
@@ -170,6 +170,37 @@ struct MCPServerDetailView: View {
             Section {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.red)
+            }
+
+            if error.contains("uv が見つかりません") {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("uv がインストールされていません", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+
+                        Text("以下のコマンドでインストールしてください：")
+                            .font(.callout)
+
+                        Text("curl -LsSf https://astral.sh/uv/install.sh | sh")
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.black.opacity(0.05))
+                            .cornerRadius(4)
+
+                        HStack {
+                            Button("コマンドをコピー") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString("curl -LsSf https://astral.sh/uv/install.sh | sh", forType: .string)
+                            }
+
+                            Text("インストール後、設定画面でuvのパスを確認してください")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
             }
         }
     }
