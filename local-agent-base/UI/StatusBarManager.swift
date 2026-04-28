@@ -1,6 +1,6 @@
-import SwiftUI
 import AppKit
 import Combine
+import SwiftUI
 
 @MainActor
 class StatusBarManager: NSObject, ObservableObject {
@@ -129,7 +129,7 @@ class StatusBarManager: NSObject, ObservableObject {
             let mcpMenu = NSMenu(title: "MCPサーバー")
             for (key, repo) in serverRepos {
                 let status = mcpServerManager.status(for: key)
-                let dot: String = switch status {
+                let dot = switch status {
                 case .running: "\u{25CF}"
                 case .starting: "\u{25CB}"
                 case .error: "\u{26A0}"
@@ -222,7 +222,7 @@ class StatusBarManager: NSObject, ObservableObject {
     }
 
     @objc
-    private func toggleServer(_ sender: NSMenuItem) {
+    private func toggleServer(_: NSMenuItem) {
         switch processManager.status {
         case .running, .starting:
             processManager.stop()

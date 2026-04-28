@@ -1,6 +1,6 @@
 import Foundation
 
-struct AppSettings: Codable, Sendable {
+struct AppSettings: Codable {
     var baseDirectory: String
     var uvPath: String
     var mlxVenvPath: String

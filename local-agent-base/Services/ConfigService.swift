@@ -5,7 +5,7 @@ import Yams
 class ConfigService: ObservableObject {
     static let shared = ConfigService()
 
-    @Published var config: ModelsConfig = ModelsConfig(models: [:])
+    @Published var config: ModelsConfig = .init(models: [:])
     @Published var selectedModelID: String?
     @Published var lastError: String?
 

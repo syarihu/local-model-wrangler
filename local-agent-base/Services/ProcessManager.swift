@@ -16,7 +16,9 @@ class ProcessManager: ObservableObject {
     private let startupGracePeriod: TimeInterval = 10
     private let healthMonitor = ServerHealthMonitor.shared
 
-    var hasProcess: Bool { process != nil }
+    var hasProcess: Bool {
+        process != nil
+    }
 
     func setSandboxEnabled(_ enabled: Bool) {
         guard status == .stopped else { return }
@@ -51,7 +53,7 @@ class ProcessManager: ObservableObject {
             cleanupProcess()
         }
 
-        if model.isMLX && useMLXProxy {
+        if model.isMLX, useMLXProxy {
             startMLXProxyMode(model: model)
         } else {
             startSingleProcess(model: model)
@@ -81,7 +83,7 @@ class ProcessManager: ObservableObject {
 
         do {
             try backend.run()
-            self.backendProcess = backend
+            backendProcess = backend
             appendLog("[proxy] mlx-lm backend started on port \(CommandLineBuilder.mlxBackendPort)")
         } catch {
             status = .error
@@ -99,13 +101,13 @@ class ProcessManager: ObservableObject {
 
         do {
             try proxy.run()
-            self.process = proxy
+            process = proxy
             appendLog("[proxy] proxy started on port \(CommandLineBuilder.mlxProxyPort)")
         } catch {
             status = .error
             errorMessage = "プロキシの起動に失敗しました: \(error.localizedDescription)"
             terminateInBackground(backend)
-            self.backendProcess = nil
+            backendProcess = nil
             return
         }
 
@@ -114,7 +116,7 @@ class ProcessManager: ObservableObject {
         healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
             Task { @MainActor in
                 guard let self else { return }
-                if healthy && self.process === proxy && proxy.isRunning {
+                if healthy, self.process === proxy, proxy.isRunning {
                     self.status = .running
                 } else if !healthy {
                     self.handleServerDown()
@@ -137,7 +139,7 @@ class ProcessManager: ObservableObject {
         let proc = Process()
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
 
-        if sandboxEnabled && !model.isMLX {
+        if sandboxEnabled, !model.isMLX {
             let serverURL = CommandLineBuilder.serverPath(for: model)
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
             let serverArgs = CommandLineBuilder.buildArguments(for: model)
@@ -156,12 +158,12 @@ class ProcessManager: ObservableObject {
             attempts += 1
             do {
                 try proc.run()
-                self.process = proc
+                process = proc
                 runError = nil
                 break
             } catch {
                 runError = error
-                if model.isMLX && (error as NSError).code == 48 {
+                if model.isMLX, (error as NSError).code == 48 {
                     clearPort(CommandLineBuilder.mlxBackendPort)
                     Thread.sleep(forTimeInterval: 1.0)
                     continue
@@ -181,7 +183,7 @@ class ProcessManager: ObservableObject {
         healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
             Task { @MainActor in
                 guard let self else { return }
-                if healthy && self.process === proc && proc.isRunning {
+                if healthy, self.process === proc, proc.isRunning {
                     self.status = .running
                 } else if !healthy {
                     self.handleServerDown()
@@ -197,22 +199,22 @@ class ProcessManager: ObservableObject {
         status = .stopped
 
         if let proc = process {
-            self.process = nil
+            process = nil
             terminateInBackground(proc)
         }
         if let backend = backendProcess {
-            self.backendProcess = nil
+            backendProcess = nil
             terminateInBackground(backend)
         }
     }
 
     private func cleanupProcess() {
         if let proc = process {
-            self.process = nil
+            process = nil
             terminateInBackground(proc)
         }
         if let backend = backendProcess {
-            self.backendProcess = nil
+            backendProcess = nil
             terminateInBackground(backend)
         }
     }
@@ -224,7 +226,7 @@ class ProcessManager: ObservableObject {
             proc.terminate()
 
             var countdown = 50
-            while proc.isRunning && countdown > 0 {
+            while proc.isRunning, countdown > 0 {
                 Thread.sleep(forTimeInterval: 0.1)
                 countdown -= 1
             }
@@ -311,7 +313,7 @@ class ProcessManager: ObservableObject {
     private func handleServerDown() {
         if let proc = process, !proc.isRunning {
             healthMonitor.stopMonitoring()
-            self.process = nil
+            process = nil
             startedAt = nil
             status = .stopped
         } else if let startedAt, Date().timeIntervalSince(startedAt) < startupGracePeriod {

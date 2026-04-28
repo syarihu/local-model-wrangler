@@ -1,6 +1,6 @@
 import Foundation
 
-enum ServerStatus: String, Sendable {
+enum ServerStatus: String {
     case stopped
     case starting
     case running

@@ -26,10 +26,10 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
         super.init(window: win)
     }
 
-    override init(window: NSWindow?) {
+    override init(window _: NSWindow?) {
         // Called from Storyboard — use default
         let pm = ProcessManager()
-        self.processManager = pm
+        processManager = pm
         let cs = ConfigService.shared
         let hostingView = NSHostingView(rootView: SettingsFormView(configService: cs, processManager: pm))
 
@@ -51,7 +51,8 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
         super.init(window: win)
     }
 
-    required init?(coder: NSCoder) {
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 

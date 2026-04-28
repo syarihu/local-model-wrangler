@@ -91,5 +91,4 @@ class AppSettingsService: ObservableObject {
             return false
         }
     }
-
 }

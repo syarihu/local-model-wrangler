@@ -18,7 +18,7 @@ final class OutputBuffer: @unchecked Sendable {
 }
 
 enum ShellHelper {
-    struct ShellResult: Sendable {
+    struct ShellResult {
         let exitCode: Int32
         let output: String
     }

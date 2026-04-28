@@ -1,20 +1,20 @@
 import Foundation
 
-enum RepoType: String, Codable, Sendable, CaseIterable {
+enum RepoType: String, Codable, CaseIterable {
     case llamaCpp = "llama_cpp"
     case mcpServer = "mcp_server"
     case proxy
     case other
 }
 
-enum CloneStatus: String, Codable, Sendable {
+enum CloneStatus: String, Codable {
     case notCloned = "not_cloned"
     case cloning
     case cloned
     case error
 }
 
-struct MCPServerConfig: Codable, Sendable {
+struct MCPServerConfig: Codable {
     var startCommand: String
     var workingDirectory: String?
     var environmentVariables: [String: String]
@@ -43,7 +43,7 @@ struct MCPServerConfig: Codable, Sendable {
     }
 }
 
-enum TransportType: String, Codable, Sendable, CaseIterable {
+enum TransportType: String, Codable, CaseIterable {
     case stdio
     case http
     case streamableHttp = "streamable_http"
@@ -57,7 +57,7 @@ enum TransportType: String, Codable, Sendable, CaseIterable {
     }
 }
 
-struct RepoConfig: Codable, Sendable, Identifiable {
+struct RepoConfig: Codable, Identifiable {
     var id: String
     var name: String
     var gitURL: String
@@ -83,7 +83,7 @@ struct RepoConfig: Codable, Sendable, Identifiable {
     }
 }
 
-struct ReposConfig: Codable, Sendable {
+struct ReposConfig: Codable {
     var repos: [String: RepoConfig]
 
     init(repos: [String: RepoConfig] = [:]) {

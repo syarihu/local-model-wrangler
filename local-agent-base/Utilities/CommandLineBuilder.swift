@@ -33,11 +33,11 @@ struct CommandLineBuilder {
     static let mlxProxyPort = 8888
 
     static let sandboxProfile = """
-        (version 1)
-        (allow default)
-        (deny network-outbound (remote ip "*:*"))
-        (allow network-outbound (remote ip "localhost:*"))
-        """
+    (version 1)
+    (allow default)
+    (deny network-outbound (remote ip "*:*"))
+    (allow network-outbound (remote ip "localhost:*"))
+    """
 
     static func serverPath(for model: ModelConfig) -> URL {
         model.isMLX ? mlxServerPath : llamaServerPath
@@ -214,7 +214,7 @@ struct CommandLineBuilder {
                 let repoPath = shellEscape(expandTilde(mlxProxyRepoPath.path))
                 let envVars = [
                     "PORT=\(mlxProxyPort)",
-                    "MLX_SERVER_URL=http://localhost:\(mlxBackendPort)/v1",
+                    "MLX_SERVER_URL=http://localhost:\(mlxBackendPort)/v1"
                 ]
                 let envString = envVars.joined(separator: " \\\n  ")
                 return "cd \(repoPath) && \\\n  \(envString) \\\n  \(uvBinary) run main.py"

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Top-level config
 
-struct ModelsConfig: Codable, Sendable {
+struct ModelsConfig: Codable {
     var models: [String: ModelConfig]
 
     enum CodingKeys: String, CodingKey {
@@ -12,7 +12,7 @@ struct ModelsConfig: Codable, Sendable {
 
 // MARK: - Individual model configuration
 
-struct ModelConfig: Codable, Identifiable, Sendable {
+struct ModelConfig: Codable, Identifiable {
     let id: String
     var name: String
     var backend: String?
@@ -43,7 +43,9 @@ struct ModelConfig: Codable, Identifiable, Sendable {
     var reasoning: String?
     var maxTokens: Int?
 
-    var isMLX: Bool { backend == "mlx" }
+    var isMLX: Bool {
+        backend == "mlx"
+    }
 
     init(
         id: String,
@@ -140,48 +142,48 @@ struct ModelConfig: Codable, Identifiable, Sendable {
     }
 }
 
-// Custom init for YAML parsing (Yams returns [String: Any] trees)
+/// Custom init for YAML parsing (Yams returns [String: Any] trees)
 extension ModelConfig {
     init?(yamlDict: [String: Any], id: String) {
         self.id = id
 
-        self.name = yamlDict["name"] as? String ?? ""
-        self.backend = yamlDict["backend"] as? String
-        self.modelPath = yamlDict["model_path"] as? String
-        self.hfRepo = yamlDict["hf_repo"] as? String
-        self.alias = yamlDict["alias"] as? String
-        self.chatTemplateFile = yamlDict["chat_template_file"] as? String
-        self.chatTemplateArgs = yamlDict["chat_template_args"] as? String
-        self.trustRemoteCode = yamlDict["trust_remote_code"] as? Bool
+        name = yamlDict["name"] as? String ?? ""
+        backend = yamlDict["backend"] as? String
+        modelPath = yamlDict["model_path"] as? String
+        hfRepo = yamlDict["hf_repo"] as? String
+        alias = yamlDict["alias"] as? String
+        chatTemplateFile = yamlDict["chat_template_file"] as? String
+        chatTemplateArgs = yamlDict["chat_template_args"] as? String
+        trustRemoteCode = yamlDict["trust_remote_code"] as? Bool
 
         if let v = yamlDict["ctx_size"] as? Int { ctxSize = v }
-        self.batchSize = yamlDict["batch_size"] as? Int
-        self.ubatchSize = yamlDict["ubatch_size"] as? Int
+        batchSize = yamlDict["batch_size"] as? Int
+        ubatchSize = yamlDict["ubatch_size"] as? Int
 
         if let v = yamlDict["ngl"] as? Int { ngl = v }
-        self.flashAttn = yamlDict["flash_attn"] as? Bool ?? false
+        flashAttn = yamlDict["flash_attn"] as? Bool ?? false
 
-        self.ctxCheckpoints = yamlDict["ctx_checkpoints"] as? Int
-        self.ctk = yamlDict["ctk"] as? String
-        self.ctv = yamlDict["ctv"] as? String
-        self.numParallel = yamlDict["num_parallel"] as? Int
-        self.slots = yamlDict["slots"] as? Bool
+        ctxCheckpoints = yamlDict["ctx_checkpoints"] as? Int
+        ctk = yamlDict["ctk"] as? String
+        ctv = yamlDict["ctv"] as? String
+        numParallel = yamlDict["num_parallel"] as? Int
+        slots = yamlDict["slots"] as? Bool
 
-        self.contBatching = yamlDict["cont_batching"] as? Bool
+        contBatching = yamlDict["cont_batching"] as? Bool
 
-        self.temp = yamlDict.doubleValue("temp")
-        self.topP = yamlDict.doubleValue("top_p")
-        self.topK = yamlDict["top_k"] as? Int
-        self.minP = yamlDict.doubleValue("min_p")
-        self.presencePenalty = yamlDict.doubleValue("presence_penalty")
-        self.repeatPenalty = yamlDict.doubleValue("repeat_penalty")
+        temp = yamlDict.doubleValue("temp")
+        topP = yamlDict.doubleValue("top_p")
+        topK = yamlDict["top_k"] as? Int
+        minP = yamlDict.doubleValue("min_p")
+        presencePenalty = yamlDict.doubleValue("presence_penalty")
+        repeatPenalty = yamlDict.doubleValue("repeat_penalty")
 
         if let arr = yamlDict["logit_bias"] as? [Any] {
-            self.logitBias = arr.compactMap { $0 as? String }
+            logitBias = arr.compactMap { $0 as? String }
         }
 
-        self.reasoning = yamlDict["reasoning"] as? String
-        self.maxTokens = yamlDict["max_tokens"] as? Int
+        reasoning = yamlDict["reasoning"] as? String
+        maxTokens = yamlDict["max_tokens"] as? Int
     }
 }
 
@@ -192,4 +194,3 @@ private extension Dictionary where Key == String, Value == Any {
         return nil
     }
 }
-

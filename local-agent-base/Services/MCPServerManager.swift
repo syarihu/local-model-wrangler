@@ -17,7 +17,8 @@ class MCPServerManager: ObservableObject {
     func startServer(repoID: String) {
         guard let repo = repoService.reposConfig.repos[repoID],
               let serverConfig = repo.serverConfig,
-              repo.cloneStatus == .cloned else {
+              repo.cloneStatus == .cloned
+        else {
             lastError = "サーバーを起動できません（リポジトリ未クローンまたは設定なし）"
             return
         }
@@ -179,7 +180,7 @@ class MCPServerManager: ObservableObject {
             guard proc.isRunning else { return }
             proc.terminate()
             var countdown = 50
-            while proc.isRunning && countdown > 0 {
+            while proc.isRunning, countdown > 0 {
                 Thread.sleep(forTimeInterval: 0.1)
                 countdown -= 1
             }
