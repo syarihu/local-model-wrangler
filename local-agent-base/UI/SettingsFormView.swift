@@ -205,6 +205,8 @@ private struct ModelEditForm: View {
     @ObservedObject var processManager: ProcessManager
 
     @State private var editName: String = ""
+    @State private var editModelPath: String?
+    @State private var editHfRepo: String?
     @State private var editAlias: String?
     @State private var editChatTemplateFile: String?
     @State private var editCtxSize: Int = 2048
@@ -218,17 +220,8 @@ private struct ModelEditForm: View {
         configService.config.models[modelID]
     }
 
-    private var modelLocationDescription: String? {
-        guard let model else { return nil }
-        if let path = model.modelPath { return path }
-        if let repo = model.hfRepo { return repo }
-        return nil
-    }
-
     private func resolvedModelURL() -> URL? {
-        guard let model else { return nil }
-
-        if let modelPath = model.modelPath {
+        if let modelPath = editModelPath, !modelPath.isEmpty {
             let expanded = PathResolver.expandTilde(modelPath)
             if FileManager.default.fileExists(atPath: expanded) {
                 return URL(fileURLWithPath: expanded)
@@ -236,7 +229,7 @@ private struct ModelEditForm: View {
             return nil
         }
 
-        if let hfRepo = model.hfRepo {
+        if let hfRepo = editHfRepo, !hfRepo.isEmpty {
             let home = FileManager.default.homeDirectoryForCurrentUser
 
             let sanitized = hfRepo.replacingOccurrences(of: "/", with: "--")
@@ -256,9 +249,7 @@ private struct ModelEditForm: View {
     }
 
     private func openModelInFinder() {
-        guard let model else { return }
-
-        if let modelPath = model.modelPath {
+        if let modelPath = editModelPath, !modelPath.isEmpty {
             let expanded = PathResolver.expandTilde(modelPath)
             let url = URL(fileURLWithPath: expanded)
             guard FileManager.default.fileExists(atPath: expanded) else { return }
@@ -280,20 +271,43 @@ private struct ModelEditForm: View {
 
     var body: some View {
         Form {
-            if let location = modelLocationDescription {
-                Section("モデルの場所") {
+            Section("モデルの場所") {
+                HStack {
+                    TextField("モデルパス", text: optionalStringBinding($editModelPath))
+                        .font(.system(.body, design: .monospaced))
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = true
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = false
+                        panel.allowedContentTypes = [.item, .folder]
+                        if let current = editModelPath, !current.isEmpty {
+                            let expanded = PathResolver.expandTilde(current)
+                            let url = URL(fileURLWithPath: expanded)
+                            var isDir: ObjCBool = false
+                            if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) {
+                                panel.directoryURL = isDir.boolValue ? url : url.deletingLastPathComponent()
+                            }
+                        }
+                        if panel.runModal() == .OK, let url = panel.url {
+                            editModelPath = url.path
+                        }
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .buttonStyle(.borderless)
+                }
+                TextField("HuggingFace リポジトリ", text: optionalStringBinding($editHfRepo))
+                    .font(.system(.body, design: .monospaced))
+
+                if resolvedModelURL() != nil {
                     HStack {
-                        Text(location)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .lineLimit(2)
                         Spacer()
                         Button {
                             openModelInFinder()
                         } label: {
                             Label("Finder で開く", systemImage: "folder")
                         }
-                        .disabled(resolvedModelURL() == nil)
                     }
                 }
             }
@@ -379,6 +393,8 @@ private struct ModelEditForm: View {
     private func loadModel() {
         guard let model = configService.config.models[modelID] else { return }
         editName = model.name
+        editModelPath = model.modelPath
+        editHfRepo = model.hfRepo
         editAlias = model.alias
         editChatTemplateFile = model.chatTemplateFile
         editCtxSize = model.ctxSize
@@ -398,6 +414,8 @@ private struct ModelEditForm: View {
 
     private func applyEdit(_ model: inout ModelConfig) {
         model.name = editName
+        model.modelPath = editModelPath
+        model.hfRepo = editHfRepo
         model.alias = editAlias
         model.chatTemplateFile = editChatTemplateFile
         model.ctxSize = editCtxSize
