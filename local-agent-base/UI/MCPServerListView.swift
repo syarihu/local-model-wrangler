@@ -109,7 +109,7 @@ struct MCPServerListView: View {
 
     private func serverToggleButton(repoID: String) -> some View {
         let status = mcpServerManager.status(for: repoID)
-        let isActive = status == .running || status == .starting
+        let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
 
         return Button {
             if isActive {
