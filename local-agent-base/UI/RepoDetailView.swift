@@ -138,11 +138,11 @@ struct RepoDetailView: View {
                                 .buttonStyle(.borderedProminent)
                             }
                         }
+                        .onAppear { scrollToLog = true }
                         .alert("リビルドしますか？", isPresented: $showXcodeSpaceFix) {
                             Button("キャンセル", role: .cancel) {}
                             Button("リビルド") {
                                 isBuilding = true
-                                scrollToLog = true
                                 let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
                                 Task {
                                     await repoService.buildRepo(id: repoID, environment: ["DEVELOPER_DIR": devDir])
@@ -176,6 +176,7 @@ struct RepoDetailView: View {
                                 }
                             }
                         }
+                        .onAppear { scrollToLog = true }
                     }
                 }
 
@@ -222,7 +223,6 @@ struct RepoDetailView: View {
 
             Button {
                 isBuilding = true
-                scrollToLog = true
                 var updated = repo
                 updated.buildCommand = editBuildCommand.isEmpty ? nil : editBuildCommand
                 repoService.updateRepo(updated)
