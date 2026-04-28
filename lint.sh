@@ -6,21 +6,16 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "=== Running SwiftFormat (Auto-formatting) ==="
-if command -v swiftformat >/dev/null 2>&1; then
-    swiftformat .
-else
-    echo "Error: swiftformat is not installed. Run 'brew install swiftformat'."
-    exit 1
+if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null 2>&1; then
+    echo "Installing swiftformat and swiftlint..."
+    brew install swiftformat swiftlint
 fi
 
+echo "=== Running SwiftFormat (Auto-formatting) ==="
+swiftformat .
+
 echo "=== Running SwiftLint (Linting) ==="
-if command -v swiftlint >/dev/null 2>&1; then
-    swiftlint --fix # 軽微な違反は自動修正
-    swiftlint
-else
-    echo "Error: swiftlint is not installed. Run 'brew install swiftlint'."
-    exit 1
-fi
+swiftlint --fix
+swiftlint
 
 echo "=== Linting and formatting complete! ==="

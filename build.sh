@@ -11,14 +11,16 @@ APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 
 echo "=== Local Agent Base Build Script ==="
 
-# Run linting/formatting before build
-if command -v swiftformat >/dev/null 2>&1 && command -v swiftlint >/dev/null 2>&1; then
-    echo "Linting and formatting..."
-    swiftformat .
-    swiftlint --fix --quiet
-else
-    echo "Warning: swiftformat or swiftlint not installed. Skipping lint phase."
+# Install lint tools if missing
+if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null 2>&1; then
+    echo "Installing swiftformat and swiftlint..."
+    brew install swiftformat swiftlint
 fi
+
+# Run linting/formatting before build
+echo "Linting and formatting..."
+swiftformat .
+swiftlint --fix --quiet
 
 # Resolve dependencies
 echo "Resolving dependencies..."
