@@ -15,112 +15,190 @@ struct RepoDetailView: View {
     @State private var isPulling = false
     @State private var isBuilding = false
     @State private var showDeleteConfirm = false
+    @State private var showXcodeSpaceFix = false
+    @State private var scrollToLog = false
 
     var body: some View {
-        Form {
-            Section("基本情報") {
-                LabeledContent("ID") {
-                    Text(repoID)
-                        .textSelection(.enabled)
-                        .foregroundColor(.secondary)
-                }
-                TextField("表示名", text: $editName)
-                TextField("Git URL", text: $editGitURL)
-                TextField("ブランチ", text: $editBranch)
-                TextField("ローカルパス (省略可)", text: $editLocalPath)
-                Picker("タイプ", selection: $editRepoType) {
-                    ForEach(RepoType.allCases, id: \.self) { type in
-                        Text(type.rawValue).tag(type)
-                    }
-                }
-            }
-
-            Section("状態") {
-                LabeledContent("クローン状態") {
-                    statusBadge
-                }
-                LabeledContent("ローカルパス") {
-                    let url = repoService.repoLocalURL(for: repo)
-                    Text(url.path)
-                        .textSelection(.enabled)
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            Section("アクション") {
-                HStack(spacing: 12) {
-                    if repo.cloneStatus == .cloned {
-                        Button {
-                            isPulling = true
-                            Task {
-                                await repoService.pullRepo(id: repoID)
-                                isPulling = false
-                            }
-                        } label: {
-                            if isPulling {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Label("Pull", systemImage: "arrow.down")
-                            }
-                        }
-                        .disabled(isPulling)
-                    } else {
-                        Button {
-                            isCloning = true
-                            Task {
-                                await repoService.cloneRepo(id: repoID)
-                                isCloning = false
-                            }
-                        } label: {
-                            if isCloning {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Label("Clone", systemImage: "arrow.down.circle")
-                            }
-                        }
-                        .disabled(isCloning || repo.cloneStatus == .cloning)
-                    }
-
-                    Spacer()
-
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
-                        Label("削除", systemImage: "trash")
-                    }
-                }
-            }
-
-            if editRepoType == .llamaCpp {
-                buildSection
-            }
-
-            if let log = repoService.buildLog[repoID], !log.isEmpty {
-                Section("ログ") {
-                    ScrollView {
-                        Text(log.joined(separator: "\n"))
-                            .font(.system(.caption, design: .monospaced))
+        ScrollViewReader { formProxy in
+            Form {
+                Section("基本情報") {
+                    LabeledContent("ID") {
+                        Text(repoID)
                             .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundColor(.secondary)
                     }
-                    .frame(maxHeight: 200)
-                    .background(Color.black.opacity(0.05))
-                    .cornerRadius(4)
+                    TextField("表示名", text: $editName)
+                    TextField("Git URL", text: $editGitURL)
+                    TextField("ブランチ", text: $editBranch)
+                    TextField("ローカルパス (省略可)", text: $editLocalPath)
+                    Picker("タイプ", selection: $editRepoType) {
+                        ForEach(RepoType.allCases, id: \.self) { type in
+                            Text(type.rawValue).tag(type)
+                        }
+                    }
                 }
-            }
 
-            Section {
-                HStack {
-                    Spacer()
-                    Button("リセット") { loadRepo() }
-                    Button("保存") { saveRepo() }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent)
+                Section("状態") {
+                    LabeledContent("クローン状態") {
+                        statusBadge
+                    }
+                    LabeledContent("ローカルパス") {
+                        let url = repoService.repoLocalURL(for: repo)
+                        Text(url.path)
+                            .textSelection(.enabled)
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Section("アクション") {
+                    HStack(spacing: 12) {
+                        if repo.cloneStatus == .cloned {
+                            Button {
+                                isPulling = true
+                                Task {
+                                    await repoService.pullRepo(id: repoID)
+                                    isPulling = false
+                                }
+                            } label: {
+                                if isPulling {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("Pull", systemImage: "arrow.down")
+                                }
+                            }
+                            .disabled(isPulling)
+                        } else {
+                            Button {
+                                isCloning = true
+                                Task {
+                                    await repoService.cloneRepo(id: repoID)
+                                    isCloning = false
+                                }
+                            } label: {
+                                if isCloning {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("Clone", systemImage: "arrow.down.circle")
+                                }
+                            }
+                            .disabled(isCloning || repo.cloneStatus == .cloning)
+                        }
+
+                        Spacer()
+
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("削除", systemImage: "trash")
+                        }
+                    }
+                }
+
+                if editRepoType == .llamaCpp {
+                    buildSection
+                }
+
+                if let log = repoService.buildLog[repoID], !log.isEmpty {
+                    Section("ログ") {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                Text(log.joined(separator: "\n"))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Color.clear.frame(height: 0).id("logBottom")
+                            }
+                            .onChange(of: log.count) {
+                                withAnimation {
+                                    proxy.scrollTo("logBottom", anchor: .bottom)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 200)
+                        .background(Color.black.opacity(0.05))
+                        .cornerRadius(4)
+                    }
+                    .id("logSection")
+
+                    if buildLogContainsXcodeSpaceError(log), let xcodeURL = repoService.findSpaceFreeXcode() {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Xcode のパスにスペースが含まれているため、ビルドに失敗しました", systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+
+                                Text("スペースを含まない Xcode（\(xcodeURL.lastPathComponent)）を使ってリビルドできます。xcode-select の設定は変更しません。")
+                                    .font(.callout)
+
+                                Button {
+                                    showXcodeSpaceFix = true
+                                } label: {
+                                    Label("DEVELOPER_DIR を指定してリビルド", systemImage: "hammer")
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .alert("リビルドしますか？", isPresented: $showXcodeSpaceFix) {
+                            Button("キャンセル", role: .cancel) {}
+                            Button("リビルド") {
+                                isBuilding = true
+                                scrollToLog = true
+                                let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+                                Task {
+                                    await repoService.buildRepo(id: repoID, environment: ["DEVELOPER_DIR": devDir])
+                                    isBuilding = false
+                                }
+                            }
+                        } message: {
+                            let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+                            Text("DEVELOPER_DIR=\(devDir) を設定してビルドコマンドを再実行します。")
+                        }
+                    } else if buildLogContainsMissingTool(log) {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("ビルドに必要なツールが見つかりません", systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+
+                                Text("ターミナルで以下のコマンドを実行してください：")
+                                    .font(.callout)
+
+                                Text(missingToolInstallCommand(log))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.black.opacity(0.05))
+                                    .cornerRadius(4)
+
+                                Button("コマンドをコピー") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(missingToolInstallCommand(log), forType: .string)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    HStack {
+                        Spacer()
+                        Button("リセット") { loadRepo() }
+                        Button("保存") { saveRepo() }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
             }
-        }
-        .formStyle(.grouped)
+            .formStyle(.grouped)
+            .onChange(of: scrollToLog) {
+                if scrollToLog {
+                    withAnimation {
+                        formProxy.scrollTo("logSection", anchor: .top)
+                    }
+                    scrollToLog = false
+                }
+            }
+        } // ScrollViewReader
         .onAppear { loadRepo() }
         .alert("リポジトリを削除しますか？", isPresented: $showDeleteConfirm) {
             Button("キャンセル", role: .cancel) {}
@@ -144,6 +222,7 @@ struct RepoDetailView: View {
 
             Button {
                 isBuilding = true
+                scrollToLog = true
                 var updated = repo
                 updated.buildCommand = editBuildCommand.isEmpty ? nil : editBuildCommand
                 repoService.updateRepo(updated)
@@ -184,6 +263,40 @@ struct RepoDetailView: View {
                 Text("エラー")
             }
         }
+    }
+
+    // MARK: - Xcode Space Path Detection
+
+    private func buildLogContainsXcodeSpaceError(_ log: [String]) -> Bool {
+        let joined = log.joined(separator: "\n")
+        return joined.contains("make: /Applications/Xcode") && joined.contains("No such file or directory")
+    }
+
+    // MARK: - Missing Tool Detection
+
+    private static let toolPatterns: [(pattern: String, install: String)] = [
+        ("cmake: command not found", "brew install cmake"),
+        ("cmake: No such file or directory", "brew install cmake"),
+        ("command not found: cmake", "brew install cmake"),
+        ("make: command not found", "xcode-select --install"),
+        ("command not found: make", "xcode-select --install"),
+        ("xcrun: error: invalid active developer path", "xcode-select --install")
+    ]
+
+    private func buildLogContainsMissingTool(_ log: [String]) -> Bool {
+        let joined = log.joined(separator: "\n")
+        return Self.toolPatterns.contains { joined.localizedCaseInsensitiveContains($0.pattern) }
+    }
+
+    private func missingToolInstallCommand(_ log: [String]) -> String {
+        let joined = log.joined(separator: "\n")
+        var commands: [String] = []
+        for (pattern, install) in Self.toolPatterns {
+            if joined.localizedCaseInsensitiveContains(pattern) && !commands.contains(install) {
+                commands.append(install)
+            }
+        }
+        return commands.joined(separator: "\n")
     }
 
     // MARK: - Load / Save

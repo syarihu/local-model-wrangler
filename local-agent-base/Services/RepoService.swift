@@ -5,7 +5,7 @@ import Yams
 class RepoService: ObservableObject {
     static let shared = RepoService()
 
-    @Published var reposConfig: ReposConfig = ReposConfig()
+    @Published var reposConfig: ReposConfig = .init()
     @Published var lastError: String?
     @Published var buildLog: [String: [String]] = [:]
 
@@ -233,7 +233,7 @@ class RepoService: ObservableObject {
 
     // MARK: - Build (for llama.cpp etc.)
 
-    func buildRepo(id: String) async {
+    func buildRepo(id: String, environment: [String: String]? = nil) async {
         guard let repo = reposConfig.repos[id],
               let buildCommand = repo.buildCommand,
               repo.cloneStatus == .cloned else { return }
@@ -244,7 +244,8 @@ class RepoService: ObservableObject {
         do {
             let result = try await ShellHelper.runShell(
                 command: buildCommand,
-                workingDirectory: localURL
+                workingDirectory: localURL,
+                environment: environment
             ) { [weak self] text in
                 Task { @MainActor in
                     self?.appendBuildLog(repoID: id, text: text)
@@ -257,6 +258,26 @@ class RepoService: ObservableObject {
         } catch {
             lastError = "ビルドに失敗: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Xcode Detection
+
+    func findSpaceFreeXcode() -> URL? {
+        let appsDir = URL(fileURLWithPath: "/Applications")
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: appsDir, includingPropertiesForKeys: nil
+        ) else { return nil }
+
+        return contents
+            .filter { url in
+                let name = url.lastPathComponent
+                return name.hasPrefix("Xcode") && name.hasSuffix(".app")
+                    && !name.contains(" ")
+                    && FileManager.default.fileExists(
+                        atPath: url.appendingPathComponent("Contents/Developer").path
+                    )
+            }
+            .first
     }
 
     // MARK: - Log
