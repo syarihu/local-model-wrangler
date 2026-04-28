@@ -70,6 +70,24 @@ class MCPServerManager: ObservableObject {
         observePipe(stdout, repoID: repoID, queue: queue)
         observePipe(stderr, repoID: repoID, queue: queue)
 
+        proc.terminationHandler = { [weak self] process in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let code = process.terminationStatus
+                if code != 0 {
+                    self.appendLog(repoID: repoID, text: "[mcp] プロセスが異常終了しました (exit code: \(code))")
+                    self.serverStatuses[repoID] = .error
+                } else {
+                    self.appendLog(repoID: repoID, text: "[mcp] プロセスが終了しました")
+                    if self.serverStatuses[repoID] != .stopped {
+                        self.serverStatuses[repoID] = .stopped
+                    }
+                }
+                self.healthMonitor.stopMonitoring(id: "mcp-\(repoID)")
+                self.processes.removeValue(forKey: repoID)
+            }
+        }
+
         do {
             try proc.run()
             processes[repoID] = proc
@@ -80,12 +98,15 @@ class MCPServerManager: ObservableObject {
                     Task { @MainActor in
                         guard let self else { return }
                         if healthy {
-                            self.serverStatuses[repoID] = .running
+                            if self.serverStatuses[repoID] != .running {
+                                self.serverStatuses[repoID] = .running
+                            }
                         } else if self.processes[repoID]?.isRunning != true {
                             self.serverStatuses[repoID] = .stopped
                             self.healthMonitor.stopMonitoring(id: "mcp-\(repoID)")
-                        } else {
+                        } else if self.serverStatuses[repoID] != .error {
                             self.serverStatuses[repoID] = .error
+                            self.appendLog(repoID: repoID, text: "[mcp] ヘルスチェック失敗: \(healthURL)")
                         }
                     }
                 }

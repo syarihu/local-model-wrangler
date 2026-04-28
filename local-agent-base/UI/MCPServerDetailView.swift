@@ -142,17 +142,34 @@ struct MCPServerDetailView: View {
     @ViewBuilder
     private var logSection: some View {
         let logs = mcpServerManager.logs(for: repoID)
+        let status = mcpServerManager.status(for: repoID)
+
         if !logs.isEmpty {
             Section("ログ") {
-                ScrollView {
-                    Text(logs.joined(separator: "\n"))
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Text(logs.joined(separator: "\n"))
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(height: 0).id("mcpLogBottom")
+                    }
+                    .onChange(of: logs.count) {
+                        withAnimation {
+                            proxy.scrollTo("mcpLogBottom", anchor: .bottom)
+                        }
+                    }
                 }
                 .frame(maxHeight: 200)
                 .background(Color.black.opacity(0.05))
                 .cornerRadius(4)
+            }
+        }
+
+        if status == .error, let error = mcpServerManager.lastError {
+            Section {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundColor(.red)
             }
         }
     }
