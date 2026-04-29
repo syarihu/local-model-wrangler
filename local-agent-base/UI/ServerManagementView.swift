@@ -309,7 +309,7 @@ private struct ServerCard: View {
                 .help("編集")
             }
 
-            if let port = repo.serverConfig?.port {
+            if let port = displayPort {
                 Text("127.0.0.1:\(String(port))")
                     .font(.system(.caption, design: .monospaced))
                     .foregroundColor(.secondary)
@@ -355,6 +355,13 @@ private struct ServerCard: View {
         case .proxy: return model.isMLX && processManager.useMLXProxy
         case .mcpServer, .other: return false
         }
+    }
+
+    private var displayPort: Int? {
+        if repo.repoType == .llamaCpp {
+            return 8080
+        }
+        return repo.serverConfig?.port
     }
 
     @ViewBuilder
