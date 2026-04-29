@@ -231,8 +231,7 @@ struct ChatView: View {
               let url = activeServerURL() else { return }
         let message = inputText
         inputText = ""
-        let modelName = configService.selectedModel()?.id ?? "default"
-        chatService.send(message: message, baseURL: url, modelName: modelName)
+        chatService.send(message: message, baseURL: url, modelName: modelIdentifier())
     }
 
     private func activeServerURL() -> URL? {
@@ -240,15 +239,27 @@ struct ChatView: View {
         return URL(string: "http://127.0.0.1:\(serverPort())/v1/chat/completions")
     }
 
+    /// 在アプリチャットは OpenAI 互換のままバックエンド (llama-server / mlx_lm.server) に直接接続する。
+    /// MLX Proxy (8888) は Anthropic 互換 (/v1/messages) なので経由しない。
     private func serverPort() -> Int {
-        if configService.selectedModel()?.isMLX == true, processManager.useMLXProxy {
-            return 8888
-        }
-        return 8080
+        8080
     }
 
     private func serverEndpoint() -> String {
         "127.0.0.1:\(serverPort())"
+    }
+
+    /// mlx_lm.server は起動時の --model 引数と一致する識別子を要求するため、
+    /// hfRepo もしくは modelPath を優先的に使う。
+    private func modelIdentifier() -> String {
+        guard let model = configService.selectedModel() else { return "default" }
+        if let hfRepo = model.hfRepo, !hfRepo.isEmpty {
+            return hfRepo
+        }
+        if let modelPath = model.modelPath, !modelPath.isEmpty {
+            return PathResolver.expandTilde(modelPath)
+        }
+        return model.id
     }
 
     private func roleLabel(_ role: ChatRole) -> String {
