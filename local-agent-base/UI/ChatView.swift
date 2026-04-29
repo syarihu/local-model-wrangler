@@ -125,25 +125,24 @@ struct ChatView: View {
                 .font(.caption)
 
             Menu {
-                Button {
-                    chatService.setTarget(sessionID: session.id, targetID: nil)
-                } label: {
-                    HStack {
-                        if session.targetID == nil {
-                            Image(systemName: "checkmark")
-                        }
-                        Text("対象なし")
+                if !session.targetIDs.isEmpty {
+                    Button {
+                        chatService.clearTargets(sessionID: session.id)
+                    } label: {
+                        Label("選択をクリア", systemImage: "xmark.circle")
                     }
+                    Divider()
                 }
 
-                if !targetService.targets.isEmpty {
-                    Divider()
+                if targetService.targets.isEmpty {
+                    Text("対象が登録されていません")
+                } else {
                     ForEach(targetService.targets) { target in
                         Button {
-                            chatService.setTarget(sessionID: session.id, targetID: target.id)
+                            chatService.toggleTarget(sessionID: session.id, targetID: target.id)
                         } label: {
                             HStack {
-                                if target.id == session.targetID {
+                                if session.targetIDs.contains(target.id) {
                                     Image(systemName: "checkmark")
                                 }
                                 Text(target.name)
@@ -161,13 +160,9 @@ struct ChatView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    if let id = session.targetID, let target = targetService.target(id: id) {
-                        Text(target.name)
-                            .fontWeight(.medium)
-                    } else {
-                        Text("対象なし")
-                            .foregroundColor(.secondary)
-                    }
+                    Text(targetLabel(session: session))
+                        .fontWeight(session.targetIDs.isEmpty ? .regular : .medium)
+                        .foregroundColor(session.targetIDs.isEmpty ? .secondary : .primary)
                     Image(systemName: "chevron.down")
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -191,6 +186,17 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
+    }
+
+    private func targetLabel(session: ChatSession) -> String {
+        let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        if selected.isEmpty {
+            return "対象なし"
+        } else if selected.count == 1 {
+            return selected[0].name
+        } else {
+            return "\(selected[0].name) 他\(selected.count - 1)件"
+        }
     }
 
     private func messagesArea(session: ChatSession) -> some View {
@@ -447,7 +453,6 @@ private struct ExplorationTargetsManageSheet: View {
     @ObservedObject var service: ExplorationTargetService
     @Binding var isPresented: Bool
 
-    @State private var newName: String = ""
     @State private var newPath: String = ""
 
     var body: some View {
@@ -498,7 +503,6 @@ private struct ExplorationTargetsManageSheet: View {
                 }
 
                 Section("新規追加") {
-                    TextField("名前", text: $newName)
                     LabeledContent("パス") {
                         HStack {
                             TextField("", text: $newPath)
@@ -509,6 +513,12 @@ private struct ExplorationTargetsManageSheet: View {
                             }
                         }
                     }
+                    if !newPath.isEmpty {
+                        LabeledContent("名前") {
+                            Text(derivedName(from: newPath))
+                                .foregroundColor(.secondary)
+                        }
+                    }
                     HStack {
                         Spacer()
                         Button("追加") {
@@ -516,7 +526,7 @@ private struct ExplorationTargetsManageSheet: View {
                         }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(newName.isEmpty || newPath.isEmpty)
+                        .disabled(newPath.isEmpty)
                     }
                 }
 
@@ -545,10 +555,16 @@ private struct ExplorationTargetsManageSheet: View {
     }
 
     private func addTarget() {
-        guard !newName.isEmpty, !newPath.isEmpty else { return }
-        let target = ExplorationTarget(id: UUID(), name: newName, path: newPath)
+        guard !newPath.isEmpty else { return }
+        let target = ExplorationTarget(id: UUID(), name: derivedName(from: newPath), path: newPath)
         service.add(target)
-        newName = ""
         newPath = ""
+    }
+
+    private func derivedName(from path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        let url = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
+        let last = url.lastPathComponent
+        return last.isEmpty ? trimmed : last
     }
 }

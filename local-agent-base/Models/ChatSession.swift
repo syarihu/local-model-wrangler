@@ -19,5 +19,5 @@ struct ChatSession: Identifiable {
     var title: String
     var createdAt: Date
     var messages: [ChatMessage]
-    var targetID: UUID?
+    var targetIDs: [UUID]
 }
