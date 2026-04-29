@@ -176,10 +176,21 @@ class MCPClient: ObservableObject {
     private func parseRPCResult(data: Data, contentType: String) throws -> [String: Any] {
         let payload: [String: Any]
         if contentType.contains("text/event-stream") {
-            payload = try parseSSEPayload(data: data)
+            do {
+                payload = try parseSSEPayload(data: data)
+            } catch {
+                // Fallback: some servers send plain JSON despite the SSE content-type.
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    payload = json
+                } else {
+                    let snippet = String(data: data, encoding: .utf8)?.prefix(200).description ?? "<binary>"
+                    throw MCPError.rpcError(code: -1, message: "SSE応答パース失敗: \(snippet)")
+                }
+            }
         } else {
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw MCPError.invalidResponse
+                let snippet = String(data: data, encoding: .utf8)?.prefix(200).description ?? "<binary>"
+                throw MCPError.rpcError(code: -1, message: "JSON応答パース失敗: \(snippet)")
             }
             payload = json
         }
@@ -197,16 +208,34 @@ class MCPClient: ObservableObject {
 
     private func parseSSEPayload(data: Data) throws -> [String: Any] {
         guard let text = String(data: data, encoding: .utf8) else { throw MCPError.invalidResponse }
-        for rawLine in text.split(separator: "\n") {
+
+        // Normalize CRLF to LF so line splitting works regardless of server style.
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+
+        // Per SSE spec, multi-line data fields are concatenated with newlines.
+        var dataLines: [String] = []
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(rawLine)
-            guard line.hasPrefix("data: ") else { continue }
-            let dataStr = String(line.dropFirst(6))
-            if let payloadData = dataStr.data(using: .utf8),
-               let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any] {
-                return json
-            }
+            guard line.hasPrefix("data:") else { continue }
+            // Strip "data:" and one optional leading space (per the SSE spec).
+            var payload = String(line.dropFirst(5))
+            if payload.hasPrefix(" ") { payload.removeFirst() }
+            dataLines.append(payload)
         }
-        throw MCPError.noResponse
+
+        guard !dataLines.isEmpty else {
+            let snippet = String(text.prefix(200))
+            throw MCPError.rpcError(code: -1, message: "SSE応答にdata行なし: \(snippet)")
+        }
+
+        let combined = dataLines.joined(separator: "\n")
+        guard let payloadData = combined.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
+        else {
+            let snippet = String(combined.prefix(200))
+            throw MCPError.rpcError(code: -1, message: "SSE応答のJSONパース失敗: \(snippet)")
+        }
+        return json
     }
 
     // MARK: - Tool Format Conversion
