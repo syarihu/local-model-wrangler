@@ -322,6 +322,8 @@ struct ChatTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context _: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        // IME変換中は書き戻しを止める（marked text を破壊して文字消失するため）
+        if textView.hasMarkedText() { return }
         if textView.string != text {
             textView.string = text
         }
@@ -336,6 +338,8 @@ struct ChatTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            // IME変換中はバインディングへ反映しない
+            if textView.hasMarkedText() { return }
             parent.text = textView.string
         }
 
