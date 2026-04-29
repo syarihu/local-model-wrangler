@@ -245,7 +245,7 @@ struct ChatView: View {
                     ForEach(displayMessages) { message in
                         let isThinking = chatService.isStreaming
                             && message.id == lastAssistantID
-                            && message.content.isEmpty
+                            && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             && (message.toolCalls?.isEmpty ?? true)
                         messageBubble(message, isThinking: isThinking)
                             .id(message.id)
@@ -277,12 +277,16 @@ struct ChatView: View {
                     .frame(maxWidth: 600, alignment: .trailing)
                     .textSelection(.enabled)
             } else {
-                let hasContent = !message.content.isEmpty
+                let trimmedContent = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasContent = !trimmedContent.isEmpty
                 let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
+                let showHeader = hasContent || isThinking
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(roleLabel(message.role))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    if showHeader {
+                        Text(roleLabel(message.role))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
 
                     if isThinking, !hasContent, !hasCalls {
                         HStack(spacing: 8) {
@@ -296,7 +300,7 @@ struct ChatView: View {
                         .cornerRadius(10)
                     } else {
                         if hasContent {
-                            Text(message.content)
+                            Text(trimmedContent)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(Color.secondary.opacity(0.1))
@@ -313,7 +317,7 @@ struct ChatView: View {
                         }
                     }
 
-                    if let completedAt = message.completedAt {
+                    if showHeader, let completedAt = message.completedAt {
                         Text(formatElapsed(completedAt.timeIntervalSince(message.createdAt)))
                             .font(.caption2)
                             .foregroundColor(.secondary)
