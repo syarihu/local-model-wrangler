@@ -467,7 +467,9 @@ private struct MLXBackendCard: View {
         FileManager.default.fileExists(atPath: venvBinaryPath)
     }
 
-    private var typeColor: Color { .teal }
+    private var typeColor: Color {
+        .teal
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -539,7 +541,6 @@ private struct MLXBackendCard: View {
         }
     }
 
-    @ViewBuilder
     private var actionRow: some View {
         HStack {
             if !isInstalled {
