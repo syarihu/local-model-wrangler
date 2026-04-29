@@ -148,7 +148,7 @@ class ChatService: ObservableObject {
             lines.append("- \(target.name): \(target.path)")
         }
         lines.append("")
-        lines.append("You have access to function tools: list_directory, read_file, search_files, search_files_regex, grep.")
+        lines.append("You have access to function tools for file exploration (list_directory, read_file, search_files, search_files_regex, grep), local git inspection (git), and GitHub via the gh CLI (gh).")
         lines.append("")
         lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
         lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
@@ -533,7 +533,7 @@ class ChatService: ObservableObject {
                     let args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
 
                     if BuiltinToolProvider.handles(call.name) {
-                        let result = BuiltinToolProvider.callTool(name: call.name, arguments: args)
+                        let result = await BuiltinToolProvider.callTool(name: call.name, arguments: args)
                         let isError = result.hasPrefix("Error:")
                         return ToolOutcome(callID: call.id, text: result, isError: isError)
                     }

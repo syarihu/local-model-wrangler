@@ -28,7 +28,11 @@ enum BuiltinToolProvider {
         "vendor"
     ]
 
-    static let tools: [MCPTool] = [
+    static var tools: [MCPTool] {
+        fileTools + BuiltinShellTools.tools
+    }
+
+    private static let fileTools: [MCPTool] = [
         MCPTool(
             name: "list_directory",
             description: "List contents of a directory.",
@@ -92,10 +96,10 @@ enum BuiltinToolProvider {
         )
     ]
 
-    private static let toolNames: Set<String> = Set(tools.map(\.name))
+    private static let fileToolNames: Set<String> = Set(fileTools.map(\.name))
 
     static func handles(_ name: String) -> Bool {
-        toolNames.contains(name)
+        fileToolNames.contains(name) || BuiltinShellTools.handles(name)
     }
 
     static func openAIToolDefinitions() -> [[String: Any]] {
@@ -112,7 +116,11 @@ enum BuiltinToolProvider {
         }
     }
 
-    static func callTool(name: String, arguments: [String: Any]) -> String {
+    static func callTool(name: String, arguments: [String: Any]) async -> String {
+        if BuiltinShellTools.handles(name) {
+            let raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
+            return truncateResult(raw)
+        }
         let raw = dispatchTool(name: name, arguments: arguments)
         return truncateResult(raw)
     }
