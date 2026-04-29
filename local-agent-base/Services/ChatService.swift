@@ -448,28 +448,57 @@ class ChatService: ObservableObject {
 
     private func executeToolCalls(sessionID: UUID, assistantID: UUID, calls: [ToolInvocation]) async {
         let client = MCPClient.shared
+
+        // Append placeholders sequentially so the visual order matches the call order.
+        var placeholders: [String: UUID] = [:]
         for call in calls {
-            let toolMsgID = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
+            placeholders[call.id] = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
+        }
 
-            guard client.isInitialized else {
-                let err = "MCPサーバーに接続できません"
-                updateToolMessage(sessionID: sessionID, messageID: toolMsgID, content: err)
+        guard client.isInitialized else {
+            let err = "MCPサーバーに接続できません"
+            for call in calls {
+                if let mid = placeholders[call.id] {
+                    updateToolMessage(sessionID: sessionID, messageID: mid, content: err)
+                }
                 attachToolResult(sessionID: sessionID, assistantID: assistantID, callID: call.id, result: err, isError: true)
-                continue
             }
+            return
+        }
 
-            let argsData = call.arguments.data(using: .utf8) ?? Data()
-            let args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
-            do {
-                let result = try await client.callTool(name: call.name, arguments: args)
-                updateToolMessage(sessionID: sessionID, messageID: toolMsgID, content: result)
-                attachToolResult(sessionID: sessionID, assistantID: assistantID, callID: call.id, result: result, isError: false)
-            } catch {
-                let err = error.localizedDescription
-                updateToolMessage(sessionID: sessionID, messageID: toolMsgID, content: err)
-                attachToolResult(sessionID: sessionID, assistantID: assistantID, callID: call.id, result: err, isError: true)
+        // Run the calls in parallel. Each await on URLSession releases the MainActor,
+        // so multiple HTTP requests stay in flight at the same time.
+        await withTaskGroup(of: ToolOutcome.self) { group in
+            for call in calls {
+                group.addTask {
+                    let argsData = call.arguments.data(using: .utf8) ?? Data()
+                    let args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+                    do {
+                        let result = try await client.callTool(name: call.name, arguments: args)
+                        return ToolOutcome(callID: call.id, text: result, isError: false)
+                    } catch {
+                        return ToolOutcome(callID: call.id, text: error.localizedDescription, isError: true)
+                    }
+                }
+            }
+            for await outcome in group {
+                guard let mid = placeholders[outcome.callID] else { continue }
+                updateToolMessage(sessionID: sessionID, messageID: mid, content: outcome.text)
+                attachToolResult(
+                    sessionID: sessionID,
+                    assistantID: assistantID,
+                    callID: outcome.callID,
+                    result: outcome.text,
+                    isError: outcome.isError
+                )
             }
         }
+    }
+
+    private struct ToolOutcome: Sendable {
+        let callID: String
+        let text: String
+        let isError: Bool
     }
 
     // MARK: - Payload conversion
