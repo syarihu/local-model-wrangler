@@ -57,10 +57,16 @@ class ChatService: ObservableObject {
         isStreaming = false
     }
 
-    func send(message: String, baseURL: URL, modelName: String, targets: [ExplorationTarget]) {
+    func send(
+        message: String,
+        displayContent: String? = nil,
+        baseURL: URL,
+        modelName: String,
+        targets: [ExplorationTarget]
+    ) {
         guard let sessionID = currentSessionID, !isStreaming else { return }
 
-        appendUserMessage(sessionID: sessionID, content: message)
+        appendUserMessage(sessionID: sessionID, content: message, displayContent: displayContent)
         startTurn(sessionID: sessionID)
 
         streamTask = Task { @MainActor [weak self] in
@@ -120,13 +126,19 @@ class ChatService: ObservableObject {
 
     // MARK: - Message helpers
 
-    private func appendUserMessage(sessionID: UUID, content: String) {
+    private func appendUserMessage(sessionID: UUID, content: String, displayContent: String? = nil) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        let msg = ChatMessage(id: UUID(), role: .user, content: content, createdAt: Date())
+        let msg = ChatMessage(
+            id: UUID(),
+            role: .user,
+            content: content,
+            createdAt: Date(),
+            displayContent: displayContent
+        )
         sessions[idx].messages.append(msg)
 
         if sessions[idx].messages.filter({ $0.role == .user }).count == 1 {
-            sessions[idx].title = String(content.prefix(40))
+            sessions[idx].title = String((displayContent ?? content).prefix(40))
         }
     }
 
@@ -331,6 +343,13 @@ class ChatService: ObservableObject {
             finishTurn(sessionID: sessionID)
         }
 
+        // CLAUDE.md / AGENTS.md など Global Context の関連チャンクを最新ユーザー
+        // 発話に対して引いて、この turn だけ system prompt として追加する。
+        // 関係ないクエリでは何も注入されないので ctx を消費しない。
+        let preassembled = await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
+        let preassembly = preassembled.text
+        let preassemblyContexts = preassembled.contexts
+
         // Set up system prompt + tool definitions when targets are selected.
         var toolDefinitions: [[String: Any]]?
         if !targets.isEmpty {
@@ -373,13 +392,23 @@ class ChatService: ObservableObject {
             if Task.isCancelled { return }
 
             let assistantID = appendAssistantPlaceholder(sessionID: sessionID)
+            // 最初のラウンドの assistant にだけ preassembly チップ用の参照を付ける。
+            // ツール継続ラウンドにも付けると会話ビューが冗長になるため。
+            if rounds == 1, !preassemblyContexts.isEmpty {
+                attachPreassemblyContexts(
+                    sessionID: sessionID,
+                    messageID: assistantID,
+                    contexts: preassemblyContexts
+                )
+            }
 
             let result = await streamOnce(
                 sessionID: sessionID,
                 assistantID: assistantID,
                 baseURL: baseURL,
                 modelName: modelName,
-                toolDefinitions: toolDefinitions
+                toolDefinitions: toolDefinitions,
+                preassembly: preassembly
             )
 
             markCompleted(sessionID: sessionID, messageID: assistantID)
@@ -415,17 +444,97 @@ class ChatService: ObservableObject {
         var error: String?
     }
 
+    /// 最新ユーザー発話に対して GlobalContextIndexService を semantic_search し、
+    /// 関連スコア閾値を超えたチャンクだけを system prompt 風に整形して返す。
+    /// 何も該当しなければ `text` は nil、`contexts` は空配列を返す。
+    private struct PreassemblyResult {
+        let text: String?
+        let contexts: [PreassemblyContextRef]
+    }
+
+    private func buildGlobalContextPreassembly(
+        sessionID: UUID,
+        targets: [ExplorationTarget]
+    ) async -> PreassemblyResult {
+        let service = GlobalContextIndexService.shared
+        guard service.totalChunks > 0 else { return PreassemblyResult(text: nil, contexts: []) }
+        guard EmbeddingServerService.shared.status == .running else {
+            return PreassemblyResult(text: nil, contexts: [])
+        }
+
+        guard let session = sessions.first(where: { $0.id == sessionID }) else {
+            return PreassemblyResult(text: nil, contexts: [])
+        }
+        guard let lastUser = session.messages.reversed().first(where: { $0.role == .user })?.content,
+              !lastUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return PreassemblyResult(text: nil, contexts: []) }
+
+        // 空の Set を渡すことで「project chunk は一切採らない (global のみ)」を表す。
+        // nil を渡すと service 側で「フィルタ無し = 全 project の指示書も混ざる」の
+        // 意味になってしまい、my-app 等の関係ないプロジェクトの CLAUDE.md
+        // が他セッションに漏れ出す不具合になる。
+        let allowedIDs = Set(targets.map(\.id))
+        do {
+            let results = try await service.search(
+                query: lastUser,
+                topK: 5,
+                threshold: 0.5,
+                allowedTargetIDs: allowedIDs
+            )
+            guard !results.isEmpty else { return PreassemblyResult(text: nil, contexts: []) }
+            var lines: [String] = []
+            lines.append("Relevant context from project instructions (use this to inform your answer; cite if you draw on it):")
+            var contexts: [PreassemblyContextRef] = []
+            for match in results {
+                let scope = match.scope == .global ? "global" : "project"
+                let score = String(format: "%.2f", match.score)
+                lines.append("--- [\(scope)] \(match.sourceLabel) L\(match.startLine)-\(match.endLine) (relevance \(score)) ---")
+                lines.append(match.content)
+                contexts.append(PreassemblyContextRef(
+                    scopeLabel: scope,
+                    sourceLabel: match.sourceLabel,
+                    startLine: match.startLine,
+                    endLine: match.endLine,
+                    score: match.score
+                ))
+            }
+            return PreassemblyResult(text: lines.joined(separator: "\n"), contexts: contexts)
+        } catch {
+            return PreassemblyResult(text: nil, contexts: [])
+        }
+    }
+
+    private func attachPreassemblyContexts(
+        sessionID: UUID,
+        messageID: UUID,
+        contexts: [PreassemblyContextRef]
+    ) {
+        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        else { return }
+        sessions[sessionIdx].messages[msgIdx].preassemblyContexts = contexts
+    }
+
     private func streamOnce(
         sessionID: UUID,
         assistantID: UUID,
         baseURL: URL,
         modelName: String,
-        toolDefinitions: [[String: Any]]?
+        toolDefinitions: [[String: Any]]?,
+        preassembly: String?
     ) async -> StreamResult {
         var output = StreamResult()
 
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return output }
-        let payloadMessages = buildPayloadMessages(messages: sessions[idx].messages.dropLast())
+        var payloadMessages = buildPayloadMessages(messages: sessions[idx].messages.dropLast())
+        if let preassembly, !preassembly.isEmpty {
+            let entry: [String: Any] = ["role": "system", "content": preassembly]
+            if let firstSystemIdx = payloadMessages.firstIndex(where: { ($0["role"] as? String) == "system" }) {
+                payloadMessages.insert(entry, at: firstSystemIdx + 1)
+            } else {
+                payloadMessages.insert(entry, at: 0)
+            }
+        }
 
         var body: [String: Any] = [
             "model": modelName,

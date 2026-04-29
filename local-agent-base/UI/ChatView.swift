@@ -7,9 +7,11 @@ struct ChatView: View {
     @ObservedObject var configService: ConfigService
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var statsService: BackendStatsService = .shared
+    @ObservedObject var slashCommands: SlashCommandService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
+    @State private var slashHighlightIndex: Int = 0
 
     var body: some View {
         HSplitView {
@@ -25,6 +27,11 @@ struct ChatView: View {
             if chatService.currentSessionID == nil, chatService.sessions.isEmpty {
                 _ = chatService.newSession()
             }
+            slashCommands.reloadGlobal()
+            slashCommands.reloadAllProjects(targets: targetService.targets)
+        }
+        .onChange(of: targetService.targets) { _, newTargets in
+            slashCommands.reloadAllProjects(targets: newTargets)
         }
         .sheet(isPresented: $showManageTargets) {
             ExplorationTargetsManageSheet(service: targetService, isPresented: $showManageTargets)
@@ -88,6 +95,10 @@ struct ChatView: View {
                 targetBar(session: session)
                 if shouldShowStatsBar {
                     statsBar
+                }
+                if let suggestions = slashSuggestions(for: session), !suggestions.isEmpty {
+                    Divider()
+                    slashSuggestionsView(suggestions: suggestions, session: session)
                 }
                 inputArea
             }
@@ -341,7 +352,8 @@ struct ChatView: View {
         HStack(alignment: .top, spacing: 12) {
             if message.role == .user {
                 Spacer(minLength: 40)
-                Text(message.content)
+                Text(message.displayContent ?? message.content)
+                    .font(message.displayContent != nil ? .system(.body, design: .monospaced) : .body)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color.accentColor.opacity(0.15))
@@ -352,12 +364,9 @@ struct ChatView: View {
                 let trimmedContent = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 let hasContent = !trimmedContent.isEmpty
                 let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
-                let showHeader = hasContent || isThinking
                 VStack(alignment: .leading, spacing: 6) {
-                    if showHeader {
-                        Text(roleLabel(message.role))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    if let contexts = message.preassemblyContexts, !contexts.isEmpty {
+                        preassemblyChip(contexts: contexts)
                     }
 
                     if isThinking, !hasContent, !hasCalls {
@@ -391,6 +400,32 @@ struct ChatView: View {
 
     private func toolCallView(_ call: ToolInvocation) -> some View {
         ToolCallView(call: call)
+    }
+
+    /// preassembly で注入されたチャンクを「context: ...」と小さく表示するチップ。
+    /// ホバーするとどの CLAUDE.md/AGENTS.md からどの行範囲が使われたか tooltip で
+    /// 出る。これでローカル LLM が preassembly に支えられて即答できたことが
+    /// ユーザーに伝わる (Mac アプリの付加価値の見える化)。
+    private func preassemblyChip(contexts: [PreassemblyContextRef]) -> some View {
+        let sources = Array(Set(contexts.map(\.sourceLabel))).sorted()
+        let summary = sources.count == 1
+            ? sources[0]
+            : "\(sources[0]) +\(sources.count - 1)"
+        let detail = contexts
+            .map { "\($0.sourceLabel) L\($0.startLine)-\($0.endLine) (\(String(format: "%.2f", $0.score)))" }
+            .joined(separator: "\n")
+        return HStack(spacing: 4) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.caption2)
+            Text("Context: \(summary) · \(contexts.count) chunk\(contexts.count > 1 ? "s" : "")")
+                .font(.caption2)
+        }
+        .foregroundColor(.accentColor)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.accentColor.opacity(0.10))
+        .clipShape(Capsule())
+        .help(detail)
     }
 
     private var inputArea: some View {
@@ -436,16 +471,140 @@ struct ChatView: View {
         guard !inputText.isEmpty,
               !chatService.isStreaming,
               let url = activeServerURL() else { return }
-        let message = inputText
-        inputText = ""
         guard let session = chatService.session(id: chatService.currentSessionID ?? UUID()) else { return }
         let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
-        chatService.send(
-            message: message,
-            baseURL: url,
-            modelName: modelIdentifier(),
-            targets: selectedTargets
-        )
+        let allTargets = targetService.targets
+
+        let captured = inputText
+        inputText = ""
+        slashHighlightIndex = 0
+
+        if let (cmd, args) = slashMatch(in: captured, targetIDs: session.targetIDs) {
+            let displayLabel = args.isEmpty ? "/\(cmd.slashName)" : "/\(cmd.slashName) \(args)"
+            Task {
+                let argSubstituted = slashCommands.expand(cmd, arguments: args)
+                let final = await slashCommands.expandShellSubstitutions(
+                    in: argSubstituted,
+                    targets: allTargets,
+                    scope: cmd.scope
+                )
+                chatService.send(
+                    message: final,
+                    displayContent: displayLabel,
+                    baseURL: url,
+                    modelName: modelIdentifier(),
+                    targets: selectedTargets
+                )
+            }
+        } else {
+            chatService.send(
+                message: captured,
+                baseURL: url,
+                modelName: modelIdentifier(),
+                targets: selectedTargets
+            )
+        }
+    }
+
+    // MARK: - Slash command suggestions
+
+    private func slashQuery(in text: String) -> (name: String, args: String)? {
+        guard text.hasPrefix("/"), !text.contains("\n") else { return nil }
+        let rest = String(text.dropFirst())
+        if let firstSpace = rest.firstIndex(where: { $0.isWhitespace }) {
+            let name = String(rest[..<firstSpace])
+            let args = String(rest[rest.index(after: firstSpace)...])
+            return (name, args)
+        }
+        return (rest, "")
+    }
+
+    private func slashMatch(in text: String, targetIDs: [UUID]) -> (SlashCommand, String)? {
+        guard let parsed = slashQuery(in: text) else { return nil }
+        let candidates = slashCommands.commands(forTargetIDs: targetIDs)
+        if let cmd = candidates.first(where: { $0.slashName == parsed.name }) {
+            return (cmd, parsed.args)
+        }
+        return nil
+    }
+
+    private func slashSuggestions(for session: ChatSession) -> [SlashCommand]? {
+        guard let parsed = slashQuery(in: inputText) else { return nil }
+        return slashCommands.match(query: parsed.name, targetIDs: session.targetIDs, limit: 8)
+    }
+
+    private func slashSuggestionsView(suggestions: [SlashCommand], session: ChatSession) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, cmd in
+                Button {
+                    selectSlashCommand(cmd, session: session)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("/\(cmd.slashName)")
+                            .font(.system(.caption, design: .monospaced).bold())
+                            .foregroundColor(.primary)
+                        if let hint = cmd.argumentHint, !hint.isEmpty {
+                            Text(hint)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        if cmd.scopeLabel == "project" {
+                            Text("project")
+                                .font(.caption2)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.15))
+                                .foregroundColor(.accentColor)
+                                .cornerRadius(3)
+                        }
+                        Spacer()
+                        if let desc = cmd.description, !desc.isEmpty {
+                            Text(desc)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(idx == slashHighlightIndex ? Color.accentColor.opacity(0.15) : Color.clear)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering { slashHighlightIndex = idx }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .background(Color.secondary.opacity(0.05))
+    }
+
+    private func selectSlashCommand(_ cmd: SlashCommand, session: ChatSession) {
+        guard !chatService.isStreaming, let url = activeServerURL() else { return }
+        let args = slashQuery(in: inputText)?.args ?? ""
+        let displayLabel = args.isEmpty ? "/\(cmd.slashName)" : "/\(cmd.slashName) \(args)"
+        inputText = ""
+        slashHighlightIndex = 0
+        let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        let allTargets = targetService.targets
+        Task {
+            let argSubstituted = slashCommands.expand(cmd, arguments: args)
+            let final = await slashCommands.expandShellSubstitutions(
+                in: argSubstituted,
+                targets: allTargets,
+                scope: cmd.scope
+            )
+            chatService.send(
+                message: final,
+                displayContent: displayLabel,
+                baseURL: url,
+                modelName: modelIdentifier(),
+                targets: selectedTargets
+            )
+        }
     }
 
     private func activeServerURL() -> URL? {
@@ -474,15 +633,6 @@ struct ChatView: View {
             return PathResolver.expandTilde(modelPath)
         }
         return model.id
-    }
-
-    private func roleLabel(_ role: ChatRole) -> String {
-        switch role {
-        case .system: return "システム"
-        case .user: return "ユーザー"
-        case .assistant: return "アシスタント"
-        case .tool: return "ツール"
-        }
     }
 
     private func formatElapsed(_ seconds: TimeInterval) -> String {

@@ -1400,9 +1400,11 @@ private struct EmbeddingServerCard: View {
     @ObservedObject var service: EmbeddingServerService
     @ObservedObject var appSettingsService: AppSettingsService
     @ObservedObject var indexService: SemanticIndexService = .shared
+    @ObservedObject var globalContextService: GlobalContextIndexService = .shared
 
     @State private var showOptInSheet: Bool = false
     @State private var showIndexSheet: Bool = false
+    @State private var showGlobalContextSheet: Bool = false
 
     private var typeColor: Color {
         .indigo
@@ -1466,6 +1468,12 @@ private struct EmbeddingServerCard: View {
             EmbeddingIndexSheet(
                 indexService: indexService,
                 isPresented: $showIndexSheet
+            )
+        }
+        .sheet(isPresented: $showGlobalContextSheet) {
+            GlobalContextIndexSheet(
+                service: globalContextService,
+                isPresented: $showGlobalContextSheet
             )
         }
     }
@@ -1578,6 +1586,11 @@ private struct EmbeddingServerCard: View {
                     showIndexSheet = true
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button("CLAUDE.md") {
+                    showGlobalContextSheet = true
+                }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
                 if indexService.totalChunks > 0 {
                     Text("\(indexService.totalChunks) chunks")
@@ -1775,6 +1788,130 @@ private struct EmbeddingIndexSheet: View {
                 .buttonStyle(.borderless)
                 .help("インデックスから削除")
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+}
+
+// MARK: - Global Context Index Sheet (CLAUDE.md / AGENTS.md)
+
+private struct GlobalContextIndexSheet: View {
+    @ObservedObject var service: GlobalContextIndexService
+    @ObservedObject var targetService: ExplorationTargetService = .shared
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("プロジェクト指示書 (CLAUDE.md / AGENTS.md)")
+                        .font(.title3.bold())
+                    Text("ユーザー発話に関連する箇所だけを system prompt に preassembly 注入します")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("閉じる") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            if service.isIndexing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("インデックス中…")
+                        .font(.caption)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    globalRow
+                    Divider()
+                    if targetService.targets.isEmpty {
+                        Text("プロジェクト対象が登録されていません (チャットタブから追加してください)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(16)
+                    } else {
+                        ForEach(targetService.targets) { target in
+                            targetRow(target)
+                            Divider()
+                        }
+                    }
+                }
+            }
+
+            if let error = service.lastError {
+                Divider()
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(8)
+            }
+        }
+        .frame(width: 640, height: 480)
+    }
+
+    private var globalRow: some View {
+        let isIndexed = service.globalIndexed
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("グローバル (~/.claude/)").fontWeight(.medium)
+                    if isIndexed {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .font(.caption)
+                    }
+                }
+                Text("CLAUDE.md, AGENTS.md")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button(isIndexed ? "再インデックス" : "インデックス作成") {
+                Task { await service.indexGlobal() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(service.isIndexing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func targetRow(_ target: ExplorationTarget) -> some View {
+        let isIndexed = service.indexedTargetIDs.contains(target.id)
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(target.name).fontWeight(.medium)
+                    if isIndexed {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .font(.caption)
+                    }
+                }
+                Text(target.path + "/CLAUDE.md, AGENTS.md")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button(isIndexed ? "再インデックス" : "インデックス作成") {
+                Task { await service.indexTarget(target) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(service.isIndexing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
