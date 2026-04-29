@@ -200,15 +200,17 @@ struct ChatView: View {
     }
 
     private func messagesArea(session: ChatSession) -> some View {
-        ScrollViewReader { proxy in
+        let displayMessages = session.messages.filter { $0.role == .user || $0.role == .assistant }
+        let lastAssistantID = displayMessages.last(where: { $0.role == .assistant })?.id
+
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    ForEach(session.messages) { message in
-                        let isLast = message.id == session.messages.last?.id
-                        let isThinking = isLast
-                            && message.role == .assistant
+                    ForEach(displayMessages) { message in
+                        let isThinking = chatService.isStreaming
+                            && message.id == lastAssistantID
                             && message.content.isEmpty
-                            && chatService.isStreaming
+                            && (message.toolCalls?.isEmpty ?? true)
                         messageBubble(message, isThinking: isThinking)
                             .id(message.id)
                     }
@@ -239,11 +241,14 @@ struct ChatView: View {
                     .frame(maxWidth: 600, alignment: .trailing)
                     .textSelection(.enabled)
             } else {
-                VStack(alignment: .leading, spacing: 4) {
+                let hasContent = !message.content.isEmpty
+                let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
+                VStack(alignment: .leading, spacing: 6) {
                     Text(roleLabel(message.role))
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    if isThinking {
+
+                    if isThinking, !hasContent, !hasCalls {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("考え中…")
@@ -254,14 +259,24 @@ struct ChatView: View {
                         .background(Color.secondary.opacity(0.1))
                         .cornerRadius(10)
                     } else {
-                        Text(message.content.isEmpty ? " " : message.content)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.secondary.opacity(0.1))
-                            .cornerRadius(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
+                        if hasContent {
+                            Text(message.content)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.secondary.opacity(0.1))
+                                .cornerRadius(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        if let calls = message.toolCalls, !calls.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(calls) { call in
+                                    toolCallView(call)
+                                }
+                            }
+                        }
                     }
+
                     if let completedAt = message.completedAt {
                         Text(formatElapsed(completedAt.timeIntervalSince(message.createdAt)))
                             .font(.caption2)
@@ -271,6 +286,53 @@ struct ChatView: View {
                 Spacer(minLength: 40)
             }
         }
+    }
+
+    private func toolCallView(_ call: ToolInvocation) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "wrench.and.screwdriver.fill")
+                    .foregroundColor(.secondary)
+                    .font(.caption)
+                Text(call.name)
+                    .font(.caption.bold())
+                if !call.arguments.isEmpty {
+                    Text(call.arguments)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            if let result = call.resultText {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: call.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                        .foregroundColor(call.isError ? .red : .green)
+                        .font(.caption2)
+                        .padding(.top, 2)
+                    Text(result)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(8)
+                        .truncationMode(.tail)
+                        .textSelection(.enabled)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("実行中…")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.05))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
     private var inputArea: some View {
@@ -318,7 +380,14 @@ struct ChatView: View {
               let url = activeServerURL() else { return }
         let message = inputText
         inputText = ""
-        chatService.send(message: message, baseURL: url, modelName: modelIdentifier())
+        guard let session = chatService.session(id: chatService.currentSessionID ?? UUID()) else { return }
+        let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        chatService.send(
+            message: message,
+            baseURL: url,
+            modelName: modelIdentifier(),
+            targets: selectedTargets
+        )
     }
 
     private func activeServerURL() -> URL? {
@@ -354,6 +423,7 @@ struct ChatView: View {
         case .system: return "システム"
         case .user: return "ユーザー"
         case .assistant: return "アシスタント"
+        case .tool: return "ツール"
         }
     }
 

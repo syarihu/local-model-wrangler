@@ -4,6 +4,15 @@ enum ChatRole: String {
     case system
     case user
     case assistant
+    case tool
+}
+
+struct ToolInvocation: Identifiable, Hashable {
+    var id: String // tool_call_id from the LLM
+    var name: String
+    var arguments: String // JSON string
+    var resultText: String?
+    var isError: Bool
 }
 
 struct ChatMessage: Identifiable {
@@ -12,6 +21,8 @@ struct ChatMessage: Identifiable {
     var content: String
     var createdAt: Date
     var completedAt: Date?
+    var toolCalls: [ToolInvocation]?
+    var toolCallID: String?
 }
 
 struct ChatSession: Identifiable {
