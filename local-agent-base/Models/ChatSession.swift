@@ -11,6 +11,7 @@ struct ChatMessage: Identifiable {
     var role: ChatRole
     var content: String
     var createdAt: Date
+    var completedAt: Date?
 }
 
 struct ChatSession: Identifiable {

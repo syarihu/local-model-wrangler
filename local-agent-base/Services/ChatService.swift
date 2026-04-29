@@ -64,12 +64,19 @@ class ChatService: ObservableObject {
     private func streamReply(sessionID: UUID, baseURL: URL, modelName: String) async {
         isStreaming = true
         lastError = nil
-        defer { isStreaming = false }
 
         let assistantID = UUID()
         let assistantMsg = ChatMessage(id: assistantID, role: .assistant, content: "", createdAt: Date())
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else {
+            isStreaming = false
+            return
+        }
         sessions[idx].messages.append(assistantMsg)
+
+        defer {
+            isStreaming = false
+            markCompleted(sessionID: sessionID, messageID: assistantID)
+        }
 
         let payloadMessages: [[String: String]] = sessions[idx].messages.dropLast().map { msg in
             ["role": msg.role.rawValue, "content": msg.content]
@@ -120,6 +127,15 @@ class ChatService: ObservableObject {
             // user cancelled
         } catch {
             lastError = "通信エラー: \(error.localizedDescription)"
+        }
+    }
+
+    private func markCompleted(sessionID: UUID, messageID: UUID) {
+        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        else { return }
+        if sessions[sessionIdx].messages[msgIdx].completedAt == nil {
+            sessions[sessionIdx].messages[msgIdx].completedAt = Date()
         }
     }
 

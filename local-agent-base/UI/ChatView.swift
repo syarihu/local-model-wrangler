@@ -175,6 +175,11 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
+                    if let completedAt = message.completedAt {
+                        Text(formatElapsed(completedAt.timeIntervalSince(message.createdAt)))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                 }
                 Spacer(minLength: 40)
             }
@@ -251,6 +256,18 @@ struct ChatView: View {
         case .system: return "システム"
         case .user: return "ユーザー"
         case .assistant: return "アシスタント"
+        }
+    }
+
+    private func formatElapsed(_ seconds: TimeInterval) -> String {
+        if seconds < 1.0 {
+            return "\(Int((seconds * 1000).rounded()))ms"
+        } else if seconds < 60 {
+            return String(format: "%.1fs", seconds)
+        } else {
+            let minutes = Int(seconds) / 60
+            let remaining = seconds - Double(minutes * 60)
+            return String(format: "%dm %.1fs", minutes, remaining)
         }
     }
 }
