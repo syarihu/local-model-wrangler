@@ -110,22 +110,6 @@ class RepoService: ObservableObject {
                     healthCheckURL: nil,
                     autoStart: false
                 )
-            )),
-            ("local-code-explorer-mcp", RepoConfig(
-                id: "local-code-explorer-mcp",
-                name: "Local Code Explorer MCP",
-                gitURL: "git@github.com:syarihu/local-code-explorer-mcp.git",
-                repoType: .mcpServer,
-                isDefault: true,
-                cloneStatus: .notCloned,
-                serverConfig: MCPServerConfig(
-                    startCommand: "uv run python server.py --http --port 9000",
-                    environmentVariables: [:],
-                    port: 9000,
-                    transportType: .streamableHttp,
-                    healthCheckURL: nil,
-                    autoStart: false
-                )
             ))
         ]
 

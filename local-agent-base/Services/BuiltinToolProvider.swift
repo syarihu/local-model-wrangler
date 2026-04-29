@@ -1,0 +1,416 @@
+import Foundation
+
+/// Native, in-process implementations of the file exploration tools that were
+/// previously provided by Local Code Explorer MCP. Tool names, arguments, and
+/// output formats match the MCP version so the LLM-side prompt and recorded
+/// transcripts stay compatible.
+///
+/// All methods are non-isolated so callers can run them on a background queue
+/// (e.g. inside `withTaskGroup`) without hopping to the MainActor.
+enum BuiltinToolProvider {
+    private static let maxFileSize = 1024 * 1024
+    private static let maxFilesResult = 100
+    private static let maxResultChars = 32 * 1024
+    private static let maxLineChars = 500
+
+    /// Heavy build/dependency directories that we skip by default during
+    /// recursive walks to avoid blowing up tool results with vendored noise.
+    /// Hidden dirs (.git, .build, .venv, etc.) are already excluded via
+    /// `.skipsHiddenFiles` on the enumerator.
+    private static let ignoredDirectoryNames: Set<String> = [
+        "node_modules",
+        "Pods",
+        "build",
+        "dist",
+        "target",
+        "DerivedData",
+        "__pycache__",
+        "vendor"
+    ]
+
+    static let tools: [MCPTool] = [
+        MCPTool(
+            name: "list_directory",
+            description: "List contents of a directory.",
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "path": ["type": "string", "default": "."]
+                ]
+            ]
+        ),
+        MCPTool(
+            name: "read_file",
+            description: "Read the contents of a file.",
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "path": ["type": "string"]
+                ],
+                "required": ["path"]
+            ]
+        ),
+        MCPTool(
+            name: "search_files",
+            description: "Search for files matching a glob pattern.",
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "pattern": ["type": "string"],
+                    "root_path": ["type": "string", "default": "."],
+                    "recursive": ["type": "boolean", "default": true]
+                ],
+                "required": ["pattern"]
+            ]
+        ),
+        MCPTool(
+            name: "search_files_regex",
+            description: "Search for files whose names match a regex pattern.",
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "pattern": ["type": "string"],
+                    "root_path": ["type": "string", "default": "."],
+                    "file_pattern": ["type": "string", "default": "**/*"]
+                ],
+                "required": ["pattern"]
+            ]
+        ),
+        MCPTool(
+            name: "grep",
+            description: "Search for a regex pattern inside file contents (like grep -rn).",
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "pattern": ["type": "string"],
+                    "root_path": ["type": "string", "default": "."],
+                    "file_pattern": ["type": "string", "default": "**/*"],
+                    "max_matches": ["type": "integer", "default": 50]
+                ],
+                "required": ["pattern"]
+            ]
+        )
+    ]
+
+    private static let toolNames: Set<String> = Set(tools.map(\.name))
+
+    static func handles(_ name: String) -> Bool {
+        toolNames.contains(name)
+    }
+
+    static func openAIToolDefinitions() -> [[String: Any]] {
+        tools.map { tool in
+            var function: [String: Any] = ["name": tool.name]
+            if let description = tool.description {
+                function["description"] = description
+            }
+            function["parameters"] = tool.inputSchema
+            return [
+                "type": "function",
+                "function": function
+            ]
+        }
+    }
+
+    static func callTool(name: String, arguments: [String: Any]) -> String {
+        let raw = dispatchTool(name: name, arguments: arguments)
+        return truncateResult(raw)
+    }
+
+    private static func dispatchTool(name: String, arguments: [String: Any]) -> String {
+        switch name {
+        case "list_directory":
+            let path = (arguments["path"] as? String) ?? "."
+            return listDirectory(path: path)
+        case "read_file":
+            guard let path = arguments["path"] as? String else {
+                return "Error: missing required argument 'path'"
+            }
+            return readFile(path: path)
+        case "search_files":
+            guard let pattern = arguments["pattern"] as? String else {
+                return "Error: missing required argument 'pattern'"
+            }
+            let root = (arguments["root_path"] as? String) ?? "."
+            let recursive = (arguments["recursive"] as? Bool) ?? true
+            return searchFiles(pattern: pattern, rootPath: root, recursive: recursive)
+        case "search_files_regex":
+            guard let pattern = arguments["pattern"] as? String else {
+                return "Error: missing required argument 'pattern'"
+            }
+            let root = (arguments["root_path"] as? String) ?? "."
+            let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
+            return searchFilesRegex(pattern: pattern, rootPath: root, filePattern: filePattern)
+        case "grep":
+            guard let pattern = arguments["pattern"] as? String else {
+                return "Error: missing required argument 'pattern'"
+            }
+            let root = (arguments["root_path"] as? String) ?? "."
+            let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
+            let maxMatches = (arguments["max_matches"] as? Int) ?? 50
+            return grep(pattern: pattern, rootPath: root, filePattern: filePattern, maxMatches: maxMatches)
+        default:
+            return "Error: unknown tool '\(name)'"
+        }
+    }
+
+    /// Cap any tool's serialized output so a single call can never blow the
+    /// model's context window. Truncation count is character-based; for ASCII-
+    /// heavy code that maps almost 1:1 to bytes/tokens.
+    private static func truncateResult(_ text: String) -> String {
+        guard text.count > maxResultChars else { return text }
+        let head = String(text.prefix(maxResultChars))
+        return head + "\n... (output truncated at \(maxResultChars) chars; narrow your query)"
+    }
+
+    // MARK: - Tool implementations
+
+    private static func listDirectory(path: String) -> String {
+        let resolved = resolveURL(path)
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue else {
+            return "Error: Path \(path) does not exist."
+        }
+        do {
+            let contents = try fm.contentsOfDirectory(
+                at: resolved,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: []
+            )
+            let items = contents.map { url -> String in
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                return "\(isDir ? "DIR " : "FILE") \(url.lastPathComponent)"
+            }.sorted()
+            return items.joined(separator: "\n")
+        } catch {
+            return "Error: \(error.localizedDescription)"
+        }
+    }
+
+    private static func readFile(path: String) -> String {
+        let resolved = resolveURL(path)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: resolved.path) else {
+            return "Error: File \(path) does not exist."
+        }
+        do {
+            let attrs = try fm.attributesOfItem(atPath: resolved.path)
+            if let size = attrs[.size] as? Int, size > maxFileSize {
+                return "Error: File too large (>1MB)"
+            }
+            let data = try Data(contentsOf: resolved)
+            return String(decoding: data, as: UTF8.self)
+        } catch {
+            return "Error: \(error.localizedDescription)"
+        }
+    }
+
+    private static func searchFiles(pattern: String, rootPath: String, recursive: Bool) -> String {
+        let root = resolveURL(rootPath)
+        // Match Python's glob semantics: when recursive is false, ** acts like *.
+        let regexBody = globToRegex(pattern, recursiveDoubleStar: recursive)
+        guard let regex = try? NSRegularExpression(pattern: "^" + regexBody + "$") else {
+            return "Error: Invalid pattern"
+        }
+        let cwd = FileManager.default.currentDirectoryPath
+        var results: [String] = []
+        walkFiles(root: root, recursive: recursive) { url, relative in
+            if matches(regex: regex, string: relative) {
+                results.append(relativePath(from: cwd, to: url.path))
+                if results.count >= maxFilesResult { return false }
+            }
+            return true
+        }
+        return results.isEmpty ? "No matches found." : results.joined(separator: "\n")
+    }
+
+    private static func searchFilesRegex(pattern: String, rootPath: String, filePattern: String) -> String {
+        let root = resolveURL(rootPath)
+        guard let nameRegex = try? NSRegularExpression(pattern: pattern) else {
+            return "Error: Invalid regex"
+        }
+        let fileGlobBody = globToRegex(filePattern, recursiveDoubleStar: true)
+        guard let fileRegex = try? NSRegularExpression(pattern: "^" + fileGlobBody + "$") else {
+            return "Error: Invalid file_pattern"
+        }
+        let cwd = FileManager.default.currentDirectoryPath
+        var results: [String] = []
+        walkFiles(root: root, recursive: true) { url, relative in
+            guard matches(regex: fileRegex, string: relative) else { return true }
+            let name = url.lastPathComponent
+            if matches(regex: nameRegex, string: name, anchored: false) {
+                results.append(relativePath(from: cwd, to: url.path))
+                if results.count >= maxFilesResult { return false }
+            }
+            return true
+        }
+        return results.isEmpty ? "No matches found." : results.joined(separator: "\n")
+    }
+
+    private static func grep(pattern: String, rootPath: String, filePattern: String, maxMatches: Int) -> String {
+        let root = resolveURL(rootPath)
+        guard let lineRegex = try? NSRegularExpression(pattern: pattern) else {
+            return "Error: Invalid regex"
+        }
+        let fileGlobBody = globToRegex(filePattern, recursiveDoubleStar: true)
+        guard let fileRegex = try? NSRegularExpression(pattern: "^" + fileGlobBody + "$") else {
+            return "Error: Invalid file_pattern"
+        }
+        let cwd = FileManager.default.currentDirectoryPath
+        var results: [String] = []
+        var truncated = false
+
+        walkFiles(root: root, recursive: true) { url, relative in
+            guard matches(regex: fileRegex, string: relative) else { return true }
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+            if let size = values?.fileSize, size > maxFileSize { return true }
+            guard let data = try? Data(contentsOf: url),
+                  let text = String(data: data, encoding: .utf8)
+            else { return true }
+
+            let rel = relativePath(from: cwd, to: url.path)
+            var lineNumber = 0
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                lineNumber += 1
+                let lineString = String(line)
+                if matches(regex: lineRegex, string: lineString, anchored: false) {
+                    let trimmed = lineString.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+                    let lineOut = trimmed.count > maxLineChars
+                        ? String(trimmed.prefix(maxLineChars)) + "... (line truncated)"
+                        : trimmed
+                    results.append("\(rel):\(lineNumber): \(lineOut)")
+                    if results.count >= maxMatches {
+                        truncated = true
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+
+        if truncated {
+            return results.joined(separator: "\n") + "\n... (truncated at \(maxMatches) matches)"
+        }
+        return results.isEmpty ? "No matches found." : results.joined(separator: "\n")
+    }
+
+    // MARK: - Helpers
+
+    private static func resolveURL(_ path: String) -> URL {
+        let expanded = (path as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        return url.resolvingSymlinksInPath()
+    }
+
+    private static func relativePath(from base: String, to target: String) -> String {
+        let baseComponents = (base as NSString).standardizingPath.split(separator: "/").map(String.init)
+        let targetComponents = (target as NSString).standardizingPath.split(separator: "/").map(String.init)
+        var common = 0
+        while common < baseComponents.count, common < targetComponents.count,
+              baseComponents[common] == targetComponents[common] {
+            common += 1
+        }
+        let upCount = baseComponents.count - common
+        let ups = Array(repeating: "..", count: upCount)
+        let downs = Array(targetComponents[common...])
+        let combined = ups + downs
+        return combined.isEmpty ? "." : combined.joined(separator: "/")
+    }
+
+    private static func walkFiles(
+        root: URL,
+        recursive: Bool,
+        visit: (URL, String) -> Bool
+    ) {
+        let fm = FileManager.default
+        let basePath = root.path
+        if recursive {
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            while let url = enumerator.nextObject() as? URL {
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+                if values?.isDirectory == true {
+                    if ignoredDirectoryNames.contains(url.lastPathComponent) {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                guard values?.isRegularFile == true else { continue }
+                let relative = relativePathString(base: basePath, target: url.path)
+                if !visit(url, relative) { return }
+            }
+        } else {
+            let contents = (try? fm.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for url in contents {
+                let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
+                guard isFile else { continue }
+                let relative = url.lastPathComponent
+                if !visit(url, relative) { return }
+            }
+        }
+    }
+
+    private static func relativePathString(base: String, target: String) -> String {
+        let basePrefix = base.hasSuffix("/") ? base : base + "/"
+        if target.hasPrefix(basePrefix) {
+            return String(target.dropFirst(basePrefix.count))
+        }
+        return target
+    }
+
+    private static func matches(regex: NSRegularExpression, string: String, anchored: Bool = true) -> Bool {
+        let range = NSRange(location: 0, length: string.utf16.count)
+        if anchored {
+            if let match = regex.firstMatch(in: string, range: range) {
+                return match.range == range
+            }
+            return false
+        }
+        return regex.firstMatch(in: string, range: range) != nil
+    }
+
+    /// Convert a glob (with ** support) to a regex body. When
+    /// `recursiveDoubleStar` is false, ** behaves as a plain * (single segment),
+    /// matching Python glob's `recursive=False` semantics.
+    private static func globToRegex(_ glob: String, recursiveDoubleStar: Bool) -> String {
+        var result = ""
+        let chars = Array(glob)
+        var idx = 0
+        while idx < chars.count {
+            let char = chars[idx]
+            if char == "*" {
+                if idx + 1 < chars.count, chars[idx + 1] == "*", recursiveDoubleStar {
+                    if idx + 2 < chars.count, chars[idx + 2] == "/" {
+                        // **/ → optional any-depth prefix
+                        result += "(?:.+/)?"
+                        idx += 3
+                        continue
+                    }
+                    result += ".*"
+                    idx += 2
+                    continue
+                }
+                result += "[^/]*"
+                idx += 1
+            } else if char == "?" {
+                result += "[^/]"
+                idx += 1
+            } else if "\\^$.|()[]{}+".contains(char) {
+                result += "\\\(char)"
+                idx += 1
+            } else {
+                result.append(char)
+                idx += 1
+            }
+        }
+        return result
+    }
+}

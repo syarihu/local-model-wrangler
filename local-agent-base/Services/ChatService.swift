@@ -333,22 +333,29 @@ class ChatService: ObservableObject {
         // Set up system prompt + tool definitions when targets are selected.
         var toolDefinitions: [[String: Any]]?
         if !targets.isEmpty {
+            ensureSystemPrompt(sessionID: sessionID, targets: targets)
+
+            var definitions = BuiltinToolProvider.openAIToolDefinitions()
+
+            // Optionally fold in any registered MCP servers. We don't fail the
+            // conversation when MCP is unavailable — the builtin tools alone
+            // are enough for code exploration.
             let client = MCPClient.shared
             if !client.isInitialized {
                 _ = await client.setup()
             }
-            if !client.isInitialized {
-                let detail = client.lastError ?? "サーバー管理タブで Local Code Explorer MCP を起動してください"
-                failConversation(
-                    sessionID: sessionID,
-                    content: "❌ MCPサーバーに接続できません\n\n\(detail)"
-                )
-                return
+            if client.isInitialized, !client.tools.isEmpty {
+                let builtinNames = Set(BuiltinToolProvider.tools.map(\.name))
+                let mcpDefs = client.openAIToolDefinitions().filter { def in
+                    guard let function = def["function"] as? [String: Any],
+                          let name = function["name"] as? String
+                    else { return true }
+                    return !builtinNames.contains(name)
+                }
+                definitions.append(contentsOf: mcpDefs)
             }
-            ensureSystemPrompt(sessionID: sessionID, targets: targets)
-            if !client.tools.isEmpty {
-                toolDefinitions = client.openAIToolDefinitions()
-            }
+
+            toolDefinitions = definitions
         }
 
         var rounds = 0
@@ -485,6 +492,7 @@ class ChatService: ObservableObject {
 
     private func executeToolCalls(sessionID: UUID, assistantID: UUID, calls: [ToolInvocation]) async {
         let client = MCPClient.shared
+        let mcpReady = client.isInitialized
 
         // Append placeholders sequentially so the visual order matches the call order.
         var placeholders: [String: UUID] = [:]
@@ -492,24 +500,25 @@ class ChatService: ObservableObject {
             placeholders[call.id] = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
         }
 
-        guard client.isInitialized else {
-            let err = "MCPサーバーに接続できません（サーバー管理タブで Local Code Explorer MCP を起動してください）"
-            for call in calls {
-                if let mid = placeholders[call.id] {
-                    updateToolMessage(sessionID: sessionID, messageID: mid, content: err)
-                }
-                attachToolResult(sessionID: sessionID, assistantID: assistantID, callID: call.id, result: err, isError: true)
-            }
-            return
-        }
-
-        // Run the calls in parallel. Each await on URLSession releases the MainActor,
-        // so multiple HTTP requests stay in flight at the same time.
+        // Run the calls in parallel. Builtin tools execute synchronously off the
+        // MainActor (closure body is non-isolated); MCP calls await URLSession,
+        // releasing the MainActor for parallel HTTP roundtrips.
         await withTaskGroup(of: ToolOutcome.self) { group in
             for call in calls {
                 group.addTask {
                     let argsData = call.arguments.data(using: .utf8) ?? Data()
                     let args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+
+                    if BuiltinToolProvider.handles(call.name) {
+                        let result = BuiltinToolProvider.callTool(name: call.name, arguments: args)
+                        let isError = result.hasPrefix("Error:")
+                        return ToolOutcome(callID: call.id, text: result, isError: isError)
+                    }
+
+                    guard mcpReady else {
+                        let err = "ツール '\(call.name)' を提供する MCP サーバーが起動していません"
+                        return ToolOutcome(callID: call.id, text: err, isError: true)
+                    }
                     do {
                         let result = try await client.callTool(name: call.name, arguments: args)
                         return ToolOutcome(callID: call.id, text: result, isError: false)

@@ -1,6 +1,6 @@
 import Foundation
 
-struct MCPTool {
+struct MCPTool: @unchecked Sendable {
     let name: String
     let description: String?
     let inputSchema: [String: Any]
