@@ -1,0 +1,957 @@
+import SwiftUI
+
+struct ServerManagementView: View {
+    @ObservedObject var repoService: RepoService
+    @ObservedObject var mcpServerManager: MCPServerManager
+
+    @State private var editTarget: ServerEditTarget?
+    @State private var showAddSheet: Bool = false
+    @State private var isCloningAll: Bool = false
+
+    private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12, alignment: .topLeading)]
+
+    private var dashboardRepos: [(String, RepoConfig)] {
+        repoService.sortedRepos.filter { $0.1.repoType != .other }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                headerBar
+
+                if dashboardRepos.isEmpty {
+                    ContentUnavailableView(
+                        "サーバーがありません",
+                        systemImage: "server.rack",
+                        description: Text("「一括操作 ▸ 初期化」でデフォルトリポジトリを登録できます")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 240)
+                } else {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                        ForEach(dashboardRepos, id: \.0) { id, repo in
+                            ServerCard(
+                                repoID: id,
+                                repo: repo,
+                                repoService: repoService,
+                                mcpServerManager: mcpServerManager,
+                                onEdit: { editTarget = ServerEditTarget(id: id) }
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .sheet(item: $editTarget) { target in
+            ServerEditSheet(
+                repoID: target.id,
+                repoService: repoService,
+                mcpServerManager: mcpServerManager,
+                isPresented: Binding(
+                    get: { editTarget != nil },
+                    set: { if !$0 { editTarget = nil } }
+                )
+            )
+        }
+        .sheet(isPresented: $showAddSheet) {
+            AddServerSheet(repoService: repoService, isPresented: $showAddSheet)
+        }
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        HStack {
+            Spacer()
+
+            Menu {
+                Button {
+                    repoService.initializeDefaults()
+                } label: {
+                    Label("初期化", systemImage: "arrow.counterclockwise")
+                }
+
+                Button {
+                    isCloningAll = true
+                    Task {
+                        await repoService.cloneAll()
+                        isCloningAll = false
+                    }
+                } label: {
+                    Label("一括クローン", systemImage: "arrow.down.circle")
+                }
+
+                Divider()
+
+                Button {
+                    startAllServers()
+                } label: {
+                    Label("全起動", systemImage: "play.fill")
+                }
+
+                Button {
+                    mcpServerManager.stopAll()
+                } label: {
+                    Label("全停止", systemImage: "stop.fill")
+                }
+            } label: {
+                if isCloningAll {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("一括操作")
+                    }
+                } else {
+                    Label("一括操作", systemImage: "ellipsis.circle")
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            Button {
+                showAddSheet = true
+            } label: {
+                Label("追加", systemImage: "plus")
+            }
+        }
+    }
+
+    private func startAllServers() {
+        for (id, repo) in dashboardRepos where repo.serverConfig != nil {
+            mcpServerManager.startServer(repoID: id)
+        }
+    }
+}
+
+// MARK: - Edit Target
+
+private struct ServerEditTarget: Identifiable, Equatable {
+    let id: String
+}
+
+// MARK: - Server Card
+
+private struct ServerCard: View {
+    let repoID: String
+    let repo: RepoConfig
+    @ObservedObject var repoService: RepoService
+    @ObservedObject var mcpServerManager: MCPServerManager
+    let onEdit: () -> Void
+
+    @State private var isCloning: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(repo.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("編集")
+            }
+
+            if let port = repo.serverConfig?.port {
+                Text("127.0.0.1:\(port)")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+            } else {
+                Text(" ")
+                    .font(.caption)
+            }
+
+            HStack(spacing: 6) {
+                Text(repo.repoType.rawValue)
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(typeColor.opacity(0.15))
+                    .foregroundColor(typeColor)
+                    .cornerRadius(4)
+
+                statusBadge
+            }
+
+            Spacer(minLength: 4)
+
+            actionRow
+        }
+        .padding(12)
+        .frame(minHeight: 130, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private var statusBadge: some View {
+        switch repo.cloneStatus {
+        case .notCloned:
+            HStack(spacing: 4) {
+                Image(systemName: "circle")
+                Text("未クローン")
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        case .cloning:
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("クローン中…")
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        case .cloned:
+            if repo.serverConfig != nil {
+                let status = mcpServerManager.status(for: repoID)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(serverStatusColor(status))
+                        .frame(width: 8, height: 8)
+                    Text(serverStatusLabel(status))
+                }
+                .font(.caption2)
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                    Text("クローン済み")
+                }
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            }
+        case .error:
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(.red)
+                Text("エラー")
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        HStack {
+            switch repo.cloneStatus {
+            case .notCloned, .error:
+                Button {
+                    isCloning = true
+                    Task {
+                        await repoService.cloneRepo(id: repoID)
+                        isCloning = false
+                    }
+                } label: {
+                    if isCloning {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Clone", systemImage: "arrow.down.circle")
+                    }
+                }
+                .disabled(isCloning)
+            case .cloning:
+                ProgressView().controlSize(.small)
+            case .cloned:
+                if repo.serverConfig != nil {
+                    serverToggleButton
+                } else {
+                    Text("モデル設定から起動")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            Spacer()
+        }
+    }
+
+    @ViewBuilder
+    private var serverToggleButton: some View {
+        let status = mcpServerManager.status(for: repoID)
+        let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
+
+        Button {
+            if isActive {
+                mcpServerManager.stopServer(repoID: repoID)
+            } else {
+                mcpServerManager.startServer(repoID: repoID)
+            }
+        } label: {
+            Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+        }
+        .tint(isActive ? .red : .green)
+    }
+
+    private var typeColor: Color {
+        switch repo.repoType {
+        case .llamaCpp: return .purple
+        case .mcpServer: return .blue
+        case .proxy: return .orange
+        case .other: return .gray
+        }
+    }
+
+    private func serverStatusColor(_ status: ServerStatus) -> Color {
+        switch status {
+        case .running: return .green
+        case .starting: return .orange
+        case .error: return .red
+        case .stopped: return .secondary
+        }
+    }
+
+    private func serverStatusLabel(_ status: ServerStatus) -> String {
+        switch status {
+        case .running: return "実行中"
+        case .starting: return "起動中"
+        case .error: return "エラー"
+        case .stopped: return "停止中"
+        }
+    }
+}
+
+// MARK: - Server Edit Sheet
+
+private struct ServerEditSheet: View {
+    let repoID: String
+    @ObservedObject var repoService: RepoService
+    @ObservedObject var mcpServerManager: MCPServerManager
+    @Binding var isPresented: Bool
+
+    // Repo fields
+    @State private var editName: String = ""
+    @State private var editGitURL: String = ""
+    @State private var editBranch: String = ""
+    @State private var editLocalPath: String = ""
+    @State private var editRepoType: RepoType = .other
+    @State private var editBuildCommand: String = ""
+
+    // Server fields
+    @State private var hasServerConfig: Bool = false
+    @State private var editStartCommand: String = ""
+    @State private var editWorkingDirectory: String = ""
+    @State private var editPort: String = ""
+    @State private var editTransportType: TransportType = .stdio
+    @State private var editHealthCheckURL: String = ""
+    @State private var editAutoStart: Bool = false
+    @State private var editEnvVars: [(key: String, value: String)] = []
+    @State private var newEnvKey: String = ""
+    @State private var newEnvValue: String = ""
+
+    @State private var isCloning: Bool = false
+    @State private var isPulling: Bool = false
+    @State private var isBuilding: Bool = false
+    @State private var showDeleteConfirm: Bool = false
+    @State private var showXcodeSpaceFix: Bool = false
+
+    private var repo: RepoConfig? {
+        repoService.reposConfig.repos[repoID]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                Text(repo?.name ?? repoID)
+                    .font(.title3.bold())
+                Spacer()
+                Button("閉じる") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            // Form
+            Form {
+                repoInfoSection
+                cloneSection
+
+                if editRepoType == .llamaCpp {
+                    buildSection
+                }
+
+                if hasServerConfig {
+                    serverStatusSection
+                    serverConfigSection
+                    envVarsSection
+                }
+
+                logSection
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            // Footer actions
+            HStack {
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Label("削除", systemImage: "trash")
+                }
+
+                Spacer()
+
+                Button("リセット") { loadFields() }
+                Button("保存") { saveAll() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 720, height: 720)
+        .onAppear { loadFields() }
+        .alert("リポジトリを削除しますか？", isPresented: $showDeleteConfirm) {
+            Button("キャンセル", role: .cancel) {}
+            Button("設定のみ削除") {
+                repoService.deleteRepo(id: repoID)
+                isPresented = false
+            }
+            Button("ファイルも削除", role: .destructive) {
+                repoService.deleteRepo(id: repoID, deleteFiles: true)
+                isPresented = false
+            }
+        } message: {
+            Text("「\(repo?.name ?? repoID)」を削除します。ファイルも一緒に削除しますか？")
+        }
+    }
+
+    // MARK: - Sections
+
+    private var repoInfoSection: some View {
+        Section("リポジトリ情報") {
+            LabeledContent("ID") {
+                Text(repoID)
+                    .textSelection(.enabled)
+                    .foregroundColor(.secondary)
+            }
+            TextField("表示名", text: $editName)
+            TextField("Git URL", text: $editGitURL)
+            TextField("ブランチ", text: $editBranch)
+            TextField("ローカルパス (省略可)", text: $editLocalPath)
+            Picker("タイプ", selection: $editRepoType) {
+                ForEach(RepoType.allCases, id: \.self) { type in
+                    Text(type.rawValue).tag(type)
+                }
+            }
+            Toggle("サーバー設定を持つ", isOn: $hasServerConfig)
+        }
+    }
+
+    @ViewBuilder
+    private var cloneSection: some View {
+        Section("クローン") {
+            if let repo = repo {
+                LabeledContent("状態") {
+                    cloneStatusBadge(repo.cloneStatus)
+                }
+                LabeledContent("ローカルパス") {
+                    Text(repoService.repoLocalURL(for: repo).path)
+                        .textSelection(.enabled)
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                HStack(spacing: 12) {
+                    if repo.cloneStatus == .cloned {
+                        Button {
+                            isPulling = true
+                            Task {
+                                await repoService.pullRepo(id: repoID)
+                                isPulling = false
+                            }
+                        } label: {
+                            if isPulling {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("Pull", systemImage: "arrow.down")
+                            }
+                        }
+                        .disabled(isPulling)
+                    } else {
+                        Button {
+                            isCloning = true
+                            Task {
+                                await repoService.cloneRepo(id: repoID)
+                                isCloning = false
+                            }
+                        } label: {
+                            if isCloning {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("Clone", systemImage: "arrow.down.circle")
+                            }
+                        }
+                        .disabled(isCloning || repo.cloneStatus == .cloning)
+                    }
+                }
+            }
+        }
+    }
+
+    private var buildSection: some View {
+        Section("ビルド") {
+            TextField("ビルドコマンド", text: $editBuildCommand)
+                .font(.system(.body, design: .monospaced))
+
+            Button {
+                guard let repo = repo else { return }
+                isBuilding = true
+                var updated = repo
+                updated.buildCommand = editBuildCommand.isEmpty ? nil : editBuildCommand
+                repoService.updateRepo(updated)
+                Task {
+                    await repoService.buildRepo(id: repoID)
+                    isBuilding = false
+                }
+            } label: {
+                if isBuilding {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("ビルド中…")
+                    }
+                } else {
+                    Label("ビルド", systemImage: "hammer")
+                }
+            }
+            .disabled(isBuilding || repo?.cloneStatus != .cloned)
+        }
+    }
+
+    private var serverStatusSection: some View {
+        Section("サーバー状態") {
+            HStack {
+                serverStatusBadge
+                Spacer()
+                serverStartStopButton
+            }
+        }
+    }
+
+    private var serverConfigSection: some View {
+        Section("サーバー設定") {
+            TextField("起動コマンド", text: $editStartCommand)
+                .font(.system(.body, design: .monospaced))
+            TextField("作業ディレクトリ (省略可)", text: $editWorkingDirectory)
+            LabeledContent("ポート") {
+                TextField("", text: $editPort)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+            }
+            Picker("トランスポート", selection: $editTransportType) {
+                ForEach(TransportType.allCases, id: \.self) { type in
+                    Text(type.displayName).tag(type)
+                }
+            }
+            TextField("ヘルスチェックURL (省略可)", text: $editHealthCheckURL)
+            Toggle("自動起動", isOn: $editAutoStart)
+        }
+    }
+
+    private var envVarsSection: some View {
+        Section("環境変数") {
+            ForEach(Array(editEnvVars.enumerated()), id: \.offset) { index, envVar in
+                HStack {
+                    Text(envVar.key)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(width: 160, alignment: .leading)
+                    TextField("", text: Binding(
+                        get: { editEnvVars[index].value },
+                        set: { editEnvVars[index].value = $0 }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    Button {
+                        editEnvVars.remove(at: index)
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundColor(.red)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+
+            HStack {
+                TextField("キー", text: $newEnvKey)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(width: 160)
+                TextField("値", text: $newEnvValue)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                Button {
+                    guard !newEnvKey.isEmpty else { return }
+                    editEnvVars.append((key: newEnvKey, value: newEnvValue))
+                    newEnvKey = ""
+                    newEnvValue = ""
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundColor(.green)
+                }
+                .buttonStyle(.borderless)
+                .disabled(newEnvKey.isEmpty)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var logSection: some View {
+        let buildLog = repoService.buildLog[repoID] ?? []
+        let serverLogs = mcpServerManager.logs(for: repoID)
+        let serverStatus = mcpServerManager.status(for: repoID)
+
+        if !buildLog.isEmpty {
+            Section("ビルドログ") {
+                logScrollView(lines: buildLog, anchor: "buildLogBottom")
+            }
+
+            if buildLogContainsXcodeSpaceError(buildLog), let xcodeURL = repoService.findSpaceFreeXcode() {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Xcode のパスにスペースが含まれているため、ビルドに失敗しました", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        Text("スペースを含まない Xcode（\(xcodeURL.lastPathComponent)）を使ってリビルドできます。xcode-select の設定は変更しません。")
+                            .font(.callout)
+                        Button {
+                            showXcodeSpaceFix = true
+                        } label: {
+                            Label("DEVELOPER_DIR を指定してリビルド", systemImage: "hammer")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .alert("リビルドしますか？", isPresented: $showXcodeSpaceFix) {
+                    Button("キャンセル", role: .cancel) {}
+                    Button("リビルド") {
+                        isBuilding = true
+                        let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+                        Task {
+                            await repoService.buildRepo(id: repoID, environment: ["DEVELOPER_DIR": devDir])
+                            isBuilding = false
+                        }
+                    }
+                } message: {
+                    let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+                    Text("DEVELOPER_DIR=\(devDir) を設定してビルドコマンドを再実行します。")
+                }
+            } else if buildLogContainsMissingTool(buildLog) {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("ビルドに必要なツールが見つかりません", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        Text("ターミナルで以下のコマンドを実行してください：")
+                            .font(.callout)
+                        Text(missingToolInstallCommand(buildLog))
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.black.opacity(0.05))
+                            .cornerRadius(4)
+                        Button("コマンドをコピー") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(missingToolInstallCommand(buildLog), forType: .string)
+                        }
+                    }
+                }
+            }
+        }
+
+        if !serverLogs.isEmpty {
+            Section("サーバーログ") {
+                logScrollView(lines: serverLogs, anchor: "serverLogBottom")
+            }
+        }
+
+        if serverStatus == .error, let error = mcpServerManager.lastError {
+            Section {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundColor(.red)
+            }
+
+            if error.contains("uv が見つかりません") {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("uv がインストールされていません", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        Text("以下のコマンドでインストールしてください：")
+                            .font(.callout)
+                        Text("curl -LsSf https://astral.sh/uv/install.sh | sh")
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.black.opacity(0.05))
+                            .cornerRadius(4)
+                        Button("コマンドをコピー") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("curl -LsSf https://astral.sh/uv/install.sh | sh", forType: .string)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func logScrollView(lines: [String], anchor: String) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                Text(lines.joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(height: 0).id(anchor)
+            }
+            .onChange(of: lines.count) {
+                withAnimation {
+                    proxy.scrollTo(anchor, anchor: .bottom)
+                }
+            }
+        }
+        .frame(maxHeight: 180)
+        .background(Color.black.opacity(0.05))
+        .cornerRadius(4)
+    }
+
+    // MARK: - Server status helpers
+
+    private var serverStatusBadge: some View {
+        let status = mcpServerManager.status(for: repoID)
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(serverStatusColor(status))
+                .frame(width: 10, height: 10)
+            Text(serverStatusLabel(status))
+        }
+    }
+
+    private var serverStartStopButton: some View {
+        let status = mcpServerManager.status(for: repoID)
+        let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
+
+        return Button {
+            if isActive {
+                mcpServerManager.stopServer(repoID: repoID)
+            } else {
+                mcpServerManager.startServer(repoID: repoID)
+            }
+        } label: {
+            Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(isActive ? .red : .green)
+    }
+
+    private func cloneStatusBadge(_ status: CloneStatus) -> some View {
+        HStack(spacing: 4) {
+            switch status {
+            case .cloned:
+                Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                Text("クローン済み")
+            case .cloning:
+                ProgressView().controlSize(.small)
+                Text("クローン中…")
+            case .notCloned:
+                Image(systemName: "circle").foregroundColor(.secondary)
+                Text("未クローン")
+            case .error:
+                Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red)
+                Text("エラー")
+            }
+        }
+    }
+
+    private func serverStatusColor(_ status: ServerStatus) -> Color {
+        switch status {
+        case .running: return .green
+        case .starting: return .orange
+        case .error: return .red
+        case .stopped: return .secondary
+        }
+    }
+
+    private func serverStatusLabel(_ status: ServerStatus) -> String {
+        switch status {
+        case .running: return "実行中"
+        case .starting: return "起動中"
+        case .error: return "エラー"
+        case .stopped: return "停止中"
+        }
+    }
+
+    // MARK: - Build log analysis
+
+    private func buildLogContainsXcodeSpaceError(_ log: [String]) -> Bool {
+        let joined = log.joined(separator: "\n")
+        return joined.contains("make: /Applications/Xcode") && joined.contains("No such file or directory")
+    }
+
+    private static let toolPatterns: [(pattern: String, install: String)] = [
+        ("cmake: command not found", "brew install cmake"),
+        ("cmake: No such file or directory", "brew install cmake"),
+        ("command not found: cmake", "brew install cmake"),
+        ("make: command not found", "xcode-select --install"),
+        ("command not found: make", "xcode-select --install"),
+        ("xcrun: error: invalid active developer path", "xcode-select --install"),
+        ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
+    ]
+
+    private func buildLogContainsMissingTool(_ log: [String]) -> Bool {
+        let joined = log.joined(separator: "\n")
+        return Self.toolPatterns.contains { joined.localizedCaseInsensitiveContains($0.pattern) }
+    }
+
+    private func missingToolInstallCommand(_ log: [String]) -> String {
+        let joined = log.joined(separator: "\n")
+        var commands: [String] = []
+        for (pattern, install) in Self.toolPatterns {
+            if joined.localizedCaseInsensitiveContains(pattern), !commands.contains(install) {
+                commands.append(install)
+            }
+        }
+
+        if let xcodeURL = repoService.findSpaceFreeXcode() {
+            let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+            commands = commands.map { cmd in
+                if cmd.contains("xcodebuild -license") {
+                    return "sudo DEVELOPER_DIR=\(devDir) xcodebuild -license accept"
+                }
+                return cmd
+            }
+        }
+
+        return commands.joined(separator: "\n")
+    }
+
+    // MARK: - Load / Save
+
+    private func loadFields() {
+        guard let repo = repo else { return }
+        editName = repo.name
+        editGitURL = repo.gitURL
+        editBranch = repo.branch ?? ""
+        editLocalPath = repo.localPath ?? ""
+        editRepoType = repo.repoType
+        editBuildCommand = repo.buildCommand ?? ""
+
+        if let server = repo.serverConfig {
+            hasServerConfig = true
+            editStartCommand = server.startCommand
+            editWorkingDirectory = server.workingDirectory ?? ""
+            editPort = server.port.map { String($0) } ?? ""
+            editTransportType = server.transportType
+            editHealthCheckURL = server.healthCheckURL ?? ""
+            editAutoStart = server.autoStart
+            editEnvVars = server.environmentVariables
+                .sorted(by: { $0.key < $1.key })
+                .map { (key: $0.key, value: $0.value) }
+        } else {
+            hasServerConfig = false
+            editStartCommand = ""
+            editWorkingDirectory = ""
+            editPort = ""
+            editTransportType = .stdio
+            editHealthCheckURL = ""
+            editAutoStart = false
+            editEnvVars = []
+        }
+    }
+
+    private func saveAll() {
+        guard var updated = repo else { return }
+        updated.name = editName
+        updated.gitURL = editGitURL
+        updated.branch = editBranch.isEmpty ? nil : editBranch
+        updated.localPath = editLocalPath.isEmpty ? nil : editLocalPath
+        updated.repoType = editRepoType
+        updated.buildCommand = editBuildCommand.isEmpty ? nil : editBuildCommand
+
+        if hasServerConfig {
+            var envDict: [String: String] = [:]
+            for env in editEnvVars {
+                envDict[env.key] = env.value
+            }
+            updated.serverConfig = MCPServerConfig(
+                startCommand: editStartCommand,
+                workingDirectory: editWorkingDirectory.isEmpty ? nil : editWorkingDirectory,
+                environmentVariables: envDict,
+                port: Int(editPort),
+                transportType: editTransportType,
+                healthCheckURL: editHealthCheckURL.isEmpty ? nil : editHealthCheckURL,
+                autoStart: editAutoStart
+            )
+        } else {
+            updated.serverConfig = nil
+        }
+
+        repoService.updateRepo(updated)
+    }
+}
+
+// MARK: - Add Server Sheet
+
+private struct AddServerSheet: View {
+    @ObservedObject var repoService: RepoService
+    @Binding var isPresented: Bool
+
+    @State private var id: String = ""
+    @State private var name: String = ""
+    @State private var gitURL: String = ""
+    @State private var branch: String = ""
+    @State private var repoType: RepoType = .mcpServer
+    @State private var withServerConfig: Bool = true
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("サーバーを追加")
+                .font(.headline)
+
+            Form {
+                TextField("ID (一意な識別子)", text: $id)
+                TextField("表示名", text: $name)
+                TextField("Git URL", text: $gitURL)
+                TextField("ブランチ (省略可)", text: $branch)
+                Picker("タイプ", selection: $repoType) {
+                    ForEach([RepoType.mcpServer, .proxy, .llamaCpp], id: \.self) { type in
+                        Text(type.rawValue).tag(type)
+                    }
+                }
+                Toggle("サーバー設定を持つ", isOn: $withServerConfig)
+            }
+
+            HStack {
+                Button("キャンセル") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("追加") {
+                    let serverConfig: MCPServerConfig? = withServerConfig ? .empty : nil
+                    let repo = RepoConfig(
+                        id: id,
+                        name: name,
+                        gitURL: gitURL,
+                        branch: branch.isEmpty ? nil : branch,
+                        repoType: repoType,
+                        isDefault: false,
+                        cloneStatus: .notCloned,
+                        serverConfig: serverConfig
+                    )
+                    repoService.addRepo(repo)
+                    isPresented = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(id.isEmpty || name.isEmpty || gitURL.isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 480)
+    }
+}

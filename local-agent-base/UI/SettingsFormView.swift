@@ -3,15 +3,13 @@ import SwiftUI
 enum SettingsDestination: Hashable, CaseIterable {
     case generalSettings
     case modelSettings
-    case repoManagement
-    case mcpServers
+    case serverManagement
 
     var label: (title: String, icon: String) {
         switch self {
         case .generalSettings: return ("一般設定", "gearshape")
         case .modelSettings: return ("モデル設定", "cpu")
-        case .repoManagement: return ("リポジトリ管理", "folder.badge.gearshape")
-        case .mcpServers: return ("MCPサーバー", "point.3.connected.trianglepath.dotted")
+        case .serverManagement: return ("サーバー管理", "server.rack")
         }
     }
 }
@@ -182,10 +180,8 @@ struct SettingsFormView: View {
                 }
             case .generalSettings:
                 GeneralSettingsView(appSettingsService: AppSettingsService.shared, processManager: processManager)
-            case .repoManagement:
-                RepoListView(repoService: RepoService.shared)
-            case .mcpServers:
-                MCPServerListView(repoService: RepoService.shared, mcpServerManager: MCPServerManager.shared)
+            case .serverManagement:
+                ServerManagementView(repoService: RepoService.shared, mcpServerManager: MCPServerManager.shared)
             }
         } else {
             ContentUnavailableView("設定を選択", systemImage: "gearshape")
