@@ -1417,7 +1417,7 @@ private struct EmbeddingServerCard: View {
                 Spacer()
             }
 
-            Text("EmbeddingGemma · 127.0.0.1:\(EmbeddingServerService.port)")
+            Text("EmbeddingGemma · 127.0.0.1:\(String(EmbeddingServerService.port))")
                 .font(.system(.caption, design: .monospaced))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
