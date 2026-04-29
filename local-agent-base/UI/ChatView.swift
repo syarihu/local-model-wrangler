@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ChatView: View {
@@ -182,19 +183,23 @@ struct ChatView: View {
 
     private var inputArea: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("メッセージを入力（Enter で送信、Shift+Enter で改行）", text: $inputText, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1 ... 8)
-                .padding(8)
-                .background(Color.secondary.opacity(0.1))
-                .cornerRadius(8)
-                .onKeyPress(.return) {
-                    if NSEvent.modifierFlags.contains(.shift) {
-                        return .ignored
-                    }
-                    sendMessage()
-                    return .handled
+            ZStack(alignment: .topLeading) {
+                if inputText.isEmpty {
+                    Text("メッセージを入力（Enter で送信、Shift+Enter で改行）")
+                        .foregroundColor(Color.secondary.opacity(0.6))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .allowsHitTesting(false)
                 }
+                ChatTextEditor(text: $inputText) {
+                    sendMessage()
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+            }
+            .frame(minHeight: 36, maxHeight: 160)
+            .background(Color.secondary.opacity(0.1))
+            .cornerRadius(8)
 
             Button {
                 if chatService.isStreaming {
@@ -246,6 +251,79 @@ struct ChatView: View {
         case .system: return "システム"
         case .user: return "ユーザー"
         case .assistant: return "アシスタント"
+        }
+    }
+}
+
+// MARK: - Chat Text Editor (IME-aware)
+
+struct ChatTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    var onSend: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSTextView.scrollableTextView()
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.borderType = .noBorder
+        scrollView.autohidesScrollers = true
+
+        guard let textView = scrollView.documentView as? NSTextView else {
+            return scrollView
+        }
+        textView.delegate = context.coordinator
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.usesFindPanel = false
+        textView.textContainerInset = NSSize(width: 0, height: 4)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context _: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if textView.string != text {
+            textView.string = text
+        }
+    }
+
+    class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ChatTextEditor
+
+        init(_ parent: ChatTextEditor) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                let shiftDown = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
+                if shiftDown {
+                    textView.insertText("\n", replacementRange: textView.selectedRange())
+                    return true
+                }
+                parent.onSend()
+                textView.string = ""
+                parent.text = ""
+                return true
+            }
+            return false
         }
     }
 }
