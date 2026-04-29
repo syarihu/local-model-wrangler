@@ -5,7 +5,7 @@ struct ChatView: View {
     @ObservedObject var chatService: ChatService
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var configService: ConfigService
-    @ObservedObject var targetService: ExplorationTargetService = ExplorationTargetService.shared
+    @ObservedObject var targetService: ExplorationTargetService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -73,10 +73,10 @@ struct ChatView: View {
            let session = chatService.session(id: sessionID) {
             VStack(spacing: 0) {
                 serverStatusBar
-                targetBar(session: session)
                 Divider()
                 messagesArea(session: session)
                 Divider()
+                targetBar(session: session)
                 inputArea
             }
         } else {
