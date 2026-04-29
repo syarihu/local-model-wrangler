@@ -642,8 +642,6 @@ private struct ToolCallView: View {
     let call: ToolInvocation
     @State private var expanded: Bool = false
 
-    private let collapsedLineLimit = 3
-
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -682,7 +680,6 @@ private struct ToolCallView: View {
         .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
-    @ViewBuilder
     private func resultView(_ result: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: call.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
@@ -690,33 +687,35 @@ private struct ToolCallView: View {
                 .font(.caption2)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
-                Text(result)
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(expanded ? nil : collapsedLineLimit)
-                    .truncationMode(.tail)
-                    .textSelection(.enabled)
-
-                if shouldOfferToggle(result) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            expanded.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            Text(expanded ? "折りたたむ" : "全部見る (\(lineCount(result)) 行)")
-                        }
-                        .font(.caption2)
-                        .foregroundColor(.accentColor)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        expanded.toggle()
                     }
-                    .buttonStyle(.borderless)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        if expanded {
+                            Text("折りたたむ")
+                        } else if result.isEmpty {
+                            Text("結果なし")
+                        } else {
+                            Text("結果を表示 (\(lineCount(result)) 行 / \(result.count) 文字)")
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.accentColor)
+                }
+                .buttonStyle(.borderless)
+                .disabled(result.isEmpty)
+
+                if expanded, !result.isEmpty {
+                    Text(result)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
-    }
-
-    private func shouldOfferToggle(_ text: String) -> Bool {
-        lineCount(text) > collapsedLineLimit || text.count > 200
     }
 
     private func lineCount(_ text: String) -> Int {
