@@ -75,6 +75,10 @@ struct ChatView: View {
                 serverStatusBar
                 Divider()
                 messagesArea(session: session)
+                if let startedAt = session.currentTurnStartedAt {
+                    Divider()
+                    liveTurnTimer(startedAt: startedAt)
+                }
                 if session.pendingContinuation, !chatService.isStreaming {
                     Divider()
                     continuationBanner(session: session)
@@ -238,6 +242,7 @@ struct ChatView: View {
     private func messagesArea(session: ChatSession) -> some View {
         let displayMessages = session.messages.filter { $0.role == .user || $0.role == .assistant }
         let lastAssistantID = displayMessages.last(where: { $0.role == .assistant })?.id
+        let showFinalFooter = !chatService.isStreaming && session.lastTurnElapsed != nil
 
         return ScrollViewReader { proxy in
             ScrollView {
@@ -249,6 +254,9 @@ struct ChatView: View {
                             && (message.toolCalls?.isEmpty ?? true)
                         messageBubble(message, isThinking: isThinking)
                             .id(message.id)
+                    }
+                    if showFinalFooter, let elapsed = session.lastTurnElapsed {
+                        finalTurnFooter(elapsed: elapsed)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -263,6 +271,34 @@ struct ChatView: View {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
         }
+    }
+
+    private func liveTurnTimer(startedAt: Date) -> some View {
+        TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("実行中… \(formatElapsed(context.date.timeIntervalSince(startedAt)))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Color.accentColor.opacity(0.06))
+        }
+    }
+
+    private func finalTurnFooter(elapsed: TimeInterval) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark.seal.fill")
+                .foregroundColor(.green)
+                .font(.caption2)
+            Text("合計 \(formatElapsed(elapsed))")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(.top, 4)
     }
 
     private func messageBubble(_ message: ChatMessage, isThinking: Bool) -> some View {
@@ -311,12 +347,6 @@ struct ChatView: View {
                         if let calls = message.toolCalls, !calls.isEmpty {
                             ToolCallsBlockView(calls: calls)
                         }
-                    }
-
-                    if showHeader, let completedAt = message.completedAt {
-                        Text(formatElapsed(completedAt.timeIntervalSince(message.createdAt)))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
                     }
                 }
                 Spacer(minLength: 40)

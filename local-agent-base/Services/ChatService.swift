@@ -61,6 +61,7 @@ class ChatService: ObservableObject {
         guard let sessionID = currentSessionID, !isStreaming else { return }
 
         appendUserMessage(sessionID: sessionID, content: message)
+        startTurn(sessionID: sessionID)
 
         streamTask = Task { @MainActor [weak self] in
             await self?.runConversation(
@@ -75,6 +76,8 @@ class ChatService: ObservableObject {
     func continueConversation(baseURL: URL, modelName: String, targets: [ExplorationTarget]) {
         guard let sessionID = currentSessionID, !isStreaming else { return }
 
+        startTurn(sessionID: sessionID)
+
         streamTask = Task { @MainActor [weak self] in
             await self?.runConversation(
                 sessionID: sessionID,
@@ -88,6 +91,20 @@ class ChatService: ObservableObject {
     private func setPendingContinuation(sessionID: UUID, value: Bool) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         sessions[idx].pendingContinuation = value
+    }
+
+    private func startTurn(sessionID: UUID) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        sessions[idx].currentTurnStartedAt = Date()
+        sessions[idx].lastTurnElapsed = nil
+    }
+
+    private func finishTurn(sessionID: UUID) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        if let startedAt = sessions[idx].currentTurnStartedAt {
+            sessions[idx].lastTurnElapsed = Date().timeIntervalSince(startedAt)
+        }
+        sessions[idx].currentTurnStartedAt = nil
     }
 
     private func failConversation(sessionID: UUID, content: String) {
@@ -308,7 +325,10 @@ class ChatService: ObservableObject {
         isStreaming = true
         lastError = nil
         setPendingContinuation(sessionID: sessionID, value: false)
-        defer { isStreaming = false }
+        defer {
+            isStreaming = false
+            finishTurn(sessionID: sessionID)
+        }
 
         // Set up system prompt + tool definitions when targets are selected.
         var toolDefinitions: [[String: Any]]?

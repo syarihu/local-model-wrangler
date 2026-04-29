@@ -32,4 +32,6 @@ struct ChatSession: Identifiable {
     var messages: [ChatMessage]
     var targetIDs: [UUID]
     var pendingContinuation: Bool = false
+    var currentTurnStartedAt: Date?
+    var lastTurnElapsed: TimeInterval?
 }
