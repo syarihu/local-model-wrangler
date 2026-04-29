@@ -1,15 +1,15 @@
 import SwiftUI
 
 enum SettingsDestination: Hashable, CaseIterable {
-    case generalSettings
-    case modelSettings
     case serverManagement
+    case modelSettings
+    case generalSettings
 
     var label: (title: String, icon: String) {
         switch self {
-        case .generalSettings: return ("一般設定", "gearshape")
-        case .modelSettings: return ("モデル設定", "cpu")
         case .serverManagement: return ("サーバー管理", "server.rack")
+        case .modelSettings: return ("モデル設定", "cpu")
+        case .generalSettings: return ("一般設定", "gearshape")
         }
     }
 }
@@ -18,7 +18,7 @@ struct SettingsFormView: View {
     @ObservedObject var configService: ConfigService
     @ObservedObject var processManager: ProcessManager
 
-    @State private var selectedDestination: SettingsDestination? = .generalSettings
+    @State private var selectedDestination: SettingsDestination? = .serverManagement
     @State private var selectedModelID: String?
     @State private var sidebarVisible: Bool = true
     @State private var showAddModelSheet: Bool = false
