@@ -512,7 +512,7 @@ class ChatService: ObservableObject {
         }
     }
 
-    private struct ToolOutcome: Sendable {
+    private struct ToolOutcome {
         let callID: String
         let text: String
         let isError: Bool
