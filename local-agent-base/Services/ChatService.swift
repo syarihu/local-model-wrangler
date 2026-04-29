@@ -120,9 +120,14 @@ class ChatService: ObservableObject {
             lines.append("- \(target.name): \(target.path)")
         }
         lines.append("")
-        lines.append("Use the provided tools (list_directory, read_file, search_files, search_files_regex, grep) to inspect the repositories.")
+        lines.append("You have access to function tools: list_directory, read_file, search_files, search_files_regex, grep.")
+        lines.append("")
+        lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
+        lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
+        lines.append("After the tool result is returned, keep reasoning, call more tools if needed, then give the final answer.")
+        lines.append("")
         lines.append("Always pass an absolute path that is one of the listed paths or a subpath under them.")
-        lines.append("Answer concisely in Japanese.")
+        lines.append("Reply to the user concisely in Japanese.")
         return lines.joined(separator: "\n")
     }
 
@@ -191,6 +196,97 @@ class ChatService: ObservableObject {
         sessions[sessionIdx].messages[msgIdx].content += text
     }
 
+    private func assistantContent(sessionID: UUID, messageID: UUID) -> String {
+        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        else { return "" }
+        return sessions[sessionIdx].messages[msgIdx].content
+    }
+
+    // MARK: - Text-format tool call fallback
+
+    /// Parse tool calls that the model wrote as plain text (markdown JSON / <tool_call> tags)
+    /// instead of using the tool_calls API field.
+    static func extractToolCallsFromText(_ text: String) -> [ToolInvocation] {
+        var calls: [ToolInvocation] = []
+
+        // Markdown code fences: ```json ... ``` or ``` ... ```
+        let fencePattern = "```(?:json|tool_call|tool_calls)?\\s*\\n([\\s\\S]*?)```"
+        if let regex = try? NSRegularExpression(pattern: fencePattern) {
+            let nsText = text as NSString
+            let range = NSRange(location: 0, length: nsText.length)
+            for match in regex.matches(in: text, range: range) where match.numberOfRanges >= 2 {
+                let block = nsText.substring(with: match.range(at: 1))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let data = block.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                    calls.append(contentsOf: extractCalls(from: parsed))
+                }
+            }
+        }
+
+        // <tool_call>{...}</tool_call> tags
+        let xmlPattern = "<tool_call>\\s*([\\s\\S]*?)\\s*</tool_call>"
+        if let regex = try? NSRegularExpression(pattern: xmlPattern) {
+            let nsText = text as NSString
+            let range = NSRange(location: 0, length: nsText.length)
+            for match in regex.matches(in: text, range: range) where match.numberOfRanges >= 2 {
+                let inner = nsText.substring(with: match.range(at: 1))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let data = inner.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                    calls.append(contentsOf: extractCalls(from: parsed))
+                }
+            }
+        }
+
+        return calls
+    }
+
+    private static func extractCalls(from object: Any) -> [ToolInvocation] {
+        if let array = object as? [[String: Any]] {
+            return array.compactMap { makeToolInvocation(from: $0) }
+        }
+        if let dict = object as? [String: Any] {
+            if let toolCalls = dict["tool_calls"] as? [[String: Any]] {
+                return toolCalls.compactMap { makeToolInvocation(from: $0) }
+            }
+            if let call = makeToolInvocation(from: dict) {
+                return [call]
+            }
+        }
+        return []
+    }
+
+    private static func makeToolInvocation(from dict: [String: Any]) -> ToolInvocation? {
+        // Names appear under several different keys depending on the model.
+        let nestedFunction = dict["function"] as? [String: Any]
+        guard let name = (dict["name"] as? String)
+            ?? (dict["tool"] as? String)
+            ?? (nestedFunction?["name"] as? String)
+        else { return nil }
+
+        var argsJSON = "{}"
+        let argsValue = dict["arguments"] ?? dict["parameters"] ?? dict["args"] ?? nestedFunction?["arguments"]
+        if let argsDict = argsValue as? [String: Any] {
+            if let data = try? JSONSerialization.data(withJSONObject: argsDict),
+               let str = String(data: data, encoding: .utf8) {
+                argsJSON = str
+            }
+        } else if let argsStr = argsValue as? String {
+            argsJSON = argsStr
+        }
+
+        let id = (dict["id"] as? String) ?? "call_fallback_\(UUID().uuidString.prefix(8))"
+        return ToolInvocation(
+            id: id,
+            name: name,
+            arguments: argsJSON,
+            resultText: nil,
+            isError: false
+        )
+    }
+
     // MARK: - Core conversation loop
 
     private func runConversation(
@@ -242,12 +338,20 @@ class ChatService: ObservableObject {
                 return
             }
 
-            if result.toolCalls.isEmpty {
+            var calls = result.toolCalls
+            if calls.isEmpty {
+                // Fallback: some local models emit tool calls as text instead of using
+                // the proper tool_calls field. Try to recover them from the assistant content.
+                let content = assistantContent(sessionID: sessionID, messageID: assistantID)
+                calls = Self.extractToolCallsFromText(content)
+            }
+
+            if calls.isEmpty {
                 return
             }
 
-            attachToolCalls(sessionID: sessionID, messageID: assistantID, calls: result.toolCalls)
-            await executeToolCalls(sessionID: sessionID, assistantID: assistantID, calls: result.toolCalls)
+            attachToolCalls(sessionID: sessionID, messageID: assistantID, calls: calls)
+            await executeToolCalls(sessionID: sessionID, assistantID: assistantID, calls: calls)
         }
 
         // Loop exited due to maxToolRounds — tool calls remain pending.
