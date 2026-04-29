@@ -413,12 +413,18 @@ private struct ServerCard: View {
     }
 
     private var proxyHintView: some View {
-        Toggle("有効化", isOn: Binding(
+        Toggle(isOn: Binding(
             get: { processManager.useMLXProxy },
             set: { processManager.setUseMLXProxy($0) }
-        ))
-        .toggleStyle(.checkbox)
+        )) {
+            Label(
+                processManager.useMLXProxy ? "Proxy 有効" : "Proxy 無効",
+                systemImage: processManager.useMLXProxy ? "checkmark.circle.fill" : "power"
+            )
+        }
+        .toggleStyle(.button)
         .controlSize(.small)
+        .tint(.green)
         .disabled(processManager.status != .stopped)
         .help(processManager.status == .stopped ? "MLXモデル起動時に自動起動" : "サーバー停止中のみ変更可能")
     }
