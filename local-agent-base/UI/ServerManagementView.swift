@@ -37,9 +37,7 @@ struct ServerManagementView: View {
                     )
                     .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
-                    if !llmServers.isEmpty {
-                        serverSection(title: "LLM サーバー", subtitle: "llama.cpp / MLX Proxy", repos: llmServers)
-                    }
+                    llmSection
                     if !mcpServers.isEmpty {
                         serverSection(title: "MCP サーバー", subtitle: nil, repos: mcpServers)
                     }
@@ -123,6 +121,51 @@ struct ServerManagementView: View {
     private func startAllServers() {
         for (id, _) in mcpServers {
             mcpServerManager.startServer(repoID: id)
+        }
+    }
+
+    private var llmSection: some View {
+        let llamaCppRepos = llmServers.filter { $0.1.repoType == .llamaCpp }
+        let proxyRepos = llmServers.filter { $0.1.repoType == .proxy }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("LLM サーバー")
+                    .font(.headline)
+                Text("llama.cpp / mlx_lm.server / MLX Proxy")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(llamaCppRepos, id: \.0) { id, repo in
+                    ServerCard(
+                        repoID: id,
+                        repo: repo,
+                        repoService: repoService,
+                        mcpServerManager: mcpServerManager,
+                        processManager: processManager,
+                        configService: configService,
+                        onEdit: { editTarget = ServerEditTarget(id: id) }
+                    )
+                }
+                MLXBackendCard(
+                    processManager: processManager,
+                    configService: configService,
+                    appSettingsService: AppSettingsService.shared
+                )
+                ForEach(proxyRepos, id: \.0) { id, repo in
+                    ServerCard(
+                        repoID: id,
+                        repo: repo,
+                        repoService: repoService,
+                        mcpServerManager: mcpServerManager,
+                        processManager: processManager,
+                        configService: configService,
+                        onEdit: { editTarget = ServerEditTarget(id: id) }
+                    )
+                }
+            }
         }
     }
 
@@ -387,6 +430,142 @@ private struct ServerCard: View {
         case .mcpServer: return .blue
         case .proxy: return .orange
         case .other: return .gray
+        }
+    }
+
+    private func serverStatusColor(_ status: ServerStatus) -> Color {
+        switch status {
+        case .running: return .green
+        case .starting: return .orange
+        case .error: return .red
+        case .stopped: return .secondary
+        }
+    }
+
+    private func serverStatusLabel(_ status: ServerStatus) -> String {
+        switch status {
+        case .running: return "実行中"
+        case .starting: return "起動中"
+        case .error: return "エラー"
+        case .stopped: return "停止中"
+        }
+    }
+}
+
+// MARK: - MLX Backend Card
+
+private struct MLXBackendCard: View {
+    @ObservedObject var processManager: ProcessManager
+    @ObservedObject var configService: ConfigService
+    @ObservedObject var appSettingsService: AppSettingsService
+
+    private var venvBinaryPath: String {
+        PathResolver.expandTilde(appSettingsService.settings.mlxVenvPath)
+    }
+
+    private var isInstalled: Bool {
+        FileManager.default.fileExists(atPath: venvBinaryPath)
+    }
+
+    private var typeColor: Color { .teal }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("mlx_lm.server")
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            Text("127.0.0.1:8080")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+
+            HStack(spacing: 6) {
+                Text("mlx_lm")
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(typeColor.opacity(0.15))
+                    .foregroundColor(typeColor)
+                    .cornerRadius(4)
+
+                statusBadge
+            }
+
+            Spacer(minLength: 4)
+
+            actionRow
+        }
+        .padding(12)
+        .frame(minHeight: 130, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private var statusBadge: some View {
+        if !isInstalled {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(.orange)
+                Text("未インストール")
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        } else if let model = configService.selectedModel(), model.isMLX {
+            let status = processManager.status
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(serverStatusColor(status))
+                    .frame(width: 8, height: 8)
+                Text(serverStatusLabel(status))
+            }
+            .font(.caption2)
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+                Text("インストール済み")
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        HStack {
+            if !isInstalled {
+                Text("一般設定で venv パスを設定")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if let model = configService.selectedModel(), model.isMLX {
+                let status = processManager.status
+                let isActive = status == .running || status == .starting || (status == .error && processManager.hasProcess)
+
+                Button {
+                    if isActive {
+                        processManager.stop()
+                    } else {
+                        processManager.start(model: model)
+                    }
+                } label: {
+                    Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+                }
+                .tint(isActive ? .red : .green)
+            } else {
+                Text("MLXモデルを選択")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
         }
     }
 
