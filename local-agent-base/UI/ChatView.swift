@@ -372,13 +372,12 @@ struct ChatView: View {
                         .cornerRadius(10)
                     } else {
                         if hasContent {
-                            Text(trimmedContent)
+                            MarkdownText(content: trimmedContent)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(Color.secondary.opacity(0.1))
                                 .cornerRadius(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
                         }
                         if let calls = message.toolCalls, !calls.isEmpty {
                             ToolCallsBlockView(calls: calls)
