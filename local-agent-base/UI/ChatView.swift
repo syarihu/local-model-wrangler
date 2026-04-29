@@ -309,11 +309,7 @@ struct ChatView: View {
                                 .textSelection(.enabled)
                         }
                         if let calls = message.toolCalls, !calls.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(calls) { call in
-                                    toolCallView(call)
-                                }
-                            }
+                            ToolCallsBlockView(calls: calls)
                         }
                     }
 
@@ -633,6 +629,91 @@ private struct ExplorationTargetsManageSheet: View {
         let url = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
         let last = url.lastPathComponent
         return last.isEmpty ? trimmed : last
+    }
+}
+
+// MARK: - Tool Calls Block (collapsible summary for multiple calls)
+
+private struct ToolCallsBlockView: View {
+    let calls: [ToolInvocation]
+    @State private var expanded: Bool = false
+
+    var body: some View {
+        if calls.count <= 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(calls) { call in
+                    ToolCallView(call: call)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if hasInProgress {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "wrench.and.screwdriver.fill")
+                                .foregroundColor(.secondary)
+                                .font(.caption)
+                        }
+                        Text(summaryText)
+                            .font(.caption)
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+
+                if expanded {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(calls) { call in
+                            ToolCallView(call: call)
+                        }
+                    }
+                    .padding(.leading, 12)
+                }
+            }
+        }
+    }
+
+    private var hasInProgress: Bool {
+        calls.contains(where: { $0.resultText == nil })
+    }
+
+    private var summaryText: String {
+        var counts: [String: Int] = [:]
+        for call in calls {
+            counts[call.name, default: 0] += 1
+        }
+        let pairs = counts.sorted { lhs, rhs in
+            if lhs.value == rhs.value {
+                return lhs.key < rhs.key
+            }
+            return lhs.value > rhs.value
+        }
+        var parts: [String] = []
+        for (name, count) in pairs {
+            parts.append(count > 1 ? "\(name) ×\(count)" : name)
+        }
+        let body = parts.joined(separator: ", ")
+        return "\(body) (\(calls.count)件)"
     }
 }
 
