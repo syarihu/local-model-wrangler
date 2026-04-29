@@ -31,4 +31,5 @@ struct ChatSession: Identifiable {
     var createdAt: Date
     var messages: [ChatMessage]
     var targetIDs: [UUID]
+    var pendingContinuation: Bool = false
 }

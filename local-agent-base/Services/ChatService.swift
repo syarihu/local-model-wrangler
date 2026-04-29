@@ -10,7 +10,7 @@ class ChatService: ObservableObject {
     @Published var lastError: String?
 
     private var streamTask: Task<Void, Never>?
-    private let maxToolRounds = 10
+    let maxToolRounds = 30
 
     @discardableResult
     func newSession() -> UUID {
@@ -70,6 +70,24 @@ class ChatService: ObservableObject {
                 targets: targets
             )
         }
+    }
+
+    func continueConversation(baseURL: URL, modelName: String, targets: [ExplorationTarget]) {
+        guard let sessionID = currentSessionID, !isStreaming else { return }
+
+        streamTask = Task { @MainActor [weak self] in
+            await self?.runConversation(
+                sessionID: sessionID,
+                baseURL: baseURL,
+                modelName: modelName,
+                targets: targets
+            )
+        }
+    }
+
+    private func setPendingContinuation(sessionID: UUID, value: Bool) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        sessions[idx].pendingContinuation = value
     }
 
     // MARK: - Message helpers
@@ -183,6 +201,7 @@ class ChatService: ObservableObject {
     ) async {
         isStreaming = true
         lastError = nil
+        setPendingContinuation(sessionID: sessionID, value: false)
         defer { isStreaming = false }
 
         // Set up system prompt + tool definitions when targets are selected.
@@ -230,6 +249,9 @@ class ChatService: ObservableObject {
             attachToolCalls(sessionID: sessionID, messageID: assistantID, calls: result.toolCalls)
             await executeToolCalls(sessionID: sessionID, assistantID: assistantID, calls: result.toolCalls)
         }
+
+        // Loop exited due to maxToolRounds — tool calls remain pending.
+        setPendingContinuation(sessionID: sessionID, value: true)
     }
 
     private struct StreamResult {

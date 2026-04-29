@@ -32,7 +32,7 @@ class MCPClient: ObservableObject {
 
     private var sessionID: String?
     private var requestID: Int = 0
-    private let endpoint: URL = URL(string: "http://127.0.0.1:9000/mcp")!
+    private let endpoint: URL = .init(string: "http://127.0.0.1:9000/mcp")!
 
     private func nextID() -> Int {
         requestID += 1
@@ -145,7 +145,7 @@ class MCPClient: ObservableObject {
 
     // MARK: - HTTP / RPC plumbing
 
-    private func postJSONRPC(_ body: [String: Any], expectsResponse: Bool) async throws -> (Data, URLResponse) {
+    private func postJSONRPC(_ body: [String: Any], expectsResponse _: Bool) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

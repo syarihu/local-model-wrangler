@@ -75,6 +75,10 @@ struct ChatView: View {
                 serverStatusBar
                 Divider()
                 messagesArea(session: session)
+                if session.pendingContinuation, !chatService.isStreaming {
+                    Divider()
+                    continuationBanner(session: session)
+                }
                 Divider()
                 targetBar(session: session)
                 inputArea
@@ -116,6 +120,38 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    private func continuationBanner(session: ChatSession) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle")
+                .foregroundColor(.orange)
+                .font(.caption)
+            Text("ツール呼び出しが上限 (\(chatService.maxToolRounds) 回) に達しました")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Button {
+                continueConversation(session: session)
+            } label: {
+                Label("続ける", systemImage: "arrow.right.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.08))
+    }
+
+    private func continueConversation(session: ChatSession) {
+        guard !chatService.isStreaming, let url = activeServerURL() else { return }
+        let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        chatService.continueConversation(
+            baseURL: url,
+            modelName: modelIdentifier(),
+            targets: selectedTargets
+        )
     }
 
     private func targetBar(session: ChatSession) -> some View {
