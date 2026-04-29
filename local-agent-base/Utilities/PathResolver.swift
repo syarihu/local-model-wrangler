@@ -42,6 +42,10 @@ enum PathResolver {
         configDirectoryURL(for: settings).appendingPathComponent("repos.yaml")
     }
 
+    static func explorationTargetsConfigURL(for settings: AppSettings) -> URL {
+        configDirectoryURL(for: settings).appendingPathComponent("exploration_targets.yaml")
+    }
+
     static func settingsURL(for settings: AppSettings) -> URL {
         configDirectoryURL(for: settings).appendingPathComponent("settings.yaml")
     }

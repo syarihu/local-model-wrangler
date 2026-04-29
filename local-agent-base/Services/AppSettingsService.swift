@@ -38,6 +38,10 @@ class AppSettingsService: ObservableObject {
         PathResolver.reposConfigURL(for: settings)
     }
 
+    var explorationTargetsConfigURL: URL {
+        PathResolver.explorationTargetsConfigURL(for: settings)
+    }
+
     // MARK: - Directory Setup
 
     func ensureDirectoryStructure() {

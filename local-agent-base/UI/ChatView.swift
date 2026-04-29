@@ -5,8 +5,10 @@ struct ChatView: View {
     @ObservedObject var chatService: ChatService
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var configService: ConfigService
+    @ObservedObject var targetService: ExplorationTargetService = ExplorationTargetService.shared
 
     @State private var inputText: String = ""
+    @State private var showManageTargets: Bool = false
 
     var body: some View {
         HSplitView {
@@ -22,6 +24,9 @@ struct ChatView: View {
             if chatService.currentSessionID == nil, chatService.sessions.isEmpty {
                 _ = chatService.newSession()
             }
+        }
+        .sheet(isPresented: $showManageTargets) {
+            ExplorationTargetsManageSheet(service: targetService, isPresented: $showManageTargets)
         }
     }
 
@@ -68,6 +73,7 @@ struct ChatView: View {
            let session = chatService.session(id: sessionID) {
             VStack(spacing: 0) {
                 serverStatusBar
+                targetBar(session: session)
                 Divider()
                 messagesArea(session: session)
                 Divider()
@@ -110,6 +116,81 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    private func targetBar(session: ChatSession) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder")
+                .foregroundColor(.secondary)
+                .font(.caption)
+
+            Menu {
+                Button {
+                    chatService.setTarget(sessionID: session.id, targetID: nil)
+                } label: {
+                    HStack {
+                        if session.targetID == nil {
+                            Image(systemName: "checkmark")
+                        }
+                        Text("対象なし")
+                    }
+                }
+
+                if !targetService.targets.isEmpty {
+                    Divider()
+                    ForEach(targetService.targets) { target in
+                        Button {
+                            chatService.setTarget(sessionID: session.id, targetID: target.id)
+                        } label: {
+                            HStack {
+                                if target.id == session.targetID {
+                                    Image(systemName: "checkmark")
+                                }
+                                Text(target.name)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    showManageTargets = true
+                } label: {
+                    Label("対象を管理…", systemImage: "gearshape")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if let id = session.targetID, let target = targetService.target(id: id) {
+                        Text(target.name)
+                            .fontWeight(.medium)
+                    } else {
+                        Text("対象なし")
+                            .foregroundColor(.secondary)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                .font(.caption)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            Spacer()
+
+            Button {
+                showManageTargets = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .foregroundColor(.secondary)
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("対象を管理")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private func messagesArea(session: ChatSession) -> some View {
@@ -357,5 +438,117 @@ struct ChatTextEditor: NSViewRepresentable {
             }
             return false
         }
+    }
+}
+
+// MARK: - Exploration Targets Manage Sheet
+
+private struct ExplorationTargetsManageSheet: View {
+    @ObservedObject var service: ExplorationTargetService
+    @Binding var isPresented: Bool
+
+    @State private var newName: String = ""
+    @State private var newPath: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("探索対象の管理")
+                    .font(.title3.bold())
+                Spacer()
+                Button("閉じる") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            Form {
+                Section("登録済み") {
+                    if service.targets.isEmpty {
+                        Text("まだ対象がありません")
+                            .foregroundColor(.secondary)
+                            .font(.caption)
+                    } else {
+                        ForEach(service.targets) { target in
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(target.name)
+                                        .fontWeight(.medium)
+                                    Text(target.path)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .textSelection(.enabled)
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    service.delete(id: target.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundColor(.red)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("削除")
+                            }
+                        }
+                    }
+                }
+
+                Section("新規追加") {
+                    TextField("名前", text: $newName)
+                    LabeledContent("パス") {
+                        HStack {
+                            TextField("", text: $newPath)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.body, design: .monospaced))
+                            Button("選択…") {
+                                chooseFolder()
+                            }
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("追加") {
+                            addTarget()
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(newName.isEmpty || newPath.isEmpty)
+                    }
+                }
+
+                if let error = service.lastError {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red)
+                            .font(.caption)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 600, height: 480)
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            newPath = url.path
+        }
+    }
+
+    private func addTarget() {
+        guard !newName.isEmpty, !newPath.isEmpty else { return }
+        let target = ExplorationTarget(id: UUID(), name: newName, path: newPath)
+        service.add(target)
+        newName = ""
+        newPath = ""
     }
 }

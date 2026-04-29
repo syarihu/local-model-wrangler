@@ -17,7 +17,8 @@ class ChatService: ObservableObject {
             id: UUID(),
             title: "新しいチャット",
             createdAt: Date(),
-            messages: []
+            messages: [],
+            targetID: nil
         )
         sessions.insert(session, at: 0)
         currentSessionID = session.id
@@ -33,6 +34,11 @@ class ChatService: ObservableObject {
         if currentSessionID == id {
             currentSessionID = sessions.first?.id
         }
+    }
+
+    func setTarget(sessionID: UUID, targetID: UUID?) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        sessions[idx].targetID = targetID
     }
 
     func cancelStreaming() {
