@@ -74,9 +74,6 @@ struct ChatView: View {
            let session = chatService.session(id: sessionID) {
             VStack(spacing: 0) {
                 serverStatusBar
-                if shouldShowStatsBar {
-                    statsBar
-                }
                 Divider()
                 messagesArea(session: session)
                 if let startedAt = session.currentTurnStartedAt {
@@ -89,6 +86,9 @@ struct ChatView: View {
                 }
                 Divider()
                 targetBar(session: session)
+                if shouldShowStatsBar {
+                    statsBar
+                }
                 inputArea
             }
         } else {
