@@ -116,7 +116,12 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(session.messages) { message in
-                        messageBubble(message)
+                        let isLast = message.id == session.messages.last?.id
+                        let isThinking = isLast
+                            && message.role == .assistant
+                            && message.content.isEmpty
+                            && chatService.isStreaming
+                        messageBubble(message, isThinking: isThinking)
                             .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -134,7 +139,7 @@ struct ChatView: View {
         }
     }
 
-    private func messageBubble(_ message: ChatMessage) -> some View {
+    private func messageBubble(_ message: ChatMessage, isThinking: Bool) -> some View {
         HStack(alignment: .top, spacing: 12) {
             if message.role == .user {
                 Spacer(minLength: 40)
@@ -150,13 +155,25 @@ struct ChatView: View {
                     Text(roleLabel(message.role))
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text(message.content.isEmpty ? " " : message.content)
+                    if isThinking {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("考え中…")
+                                .foregroundColor(.secondary)
+                        }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(Color.secondary.opacity(0.1))
                         .cornerRadius(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
+                    } else {
+                        Text(message.content.isEmpty ? " " : message.content)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.1))
+                            .cornerRadius(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
                 }
                 Spacer(minLength: 40)
             }
@@ -165,12 +182,19 @@ struct ChatView: View {
 
     private var inputArea: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("メッセージを入力（⌘+Enter で送信）", text: $inputText, axis: .vertical)
+            TextField("メッセージを入力（Enter で送信、Shift+Enter で改行）", text: $inputText, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1 ... 8)
                 .padding(8)
                 .background(Color.secondary.opacity(0.1))
                 .cornerRadius(8)
+                .onKeyPress(.return) {
+                    if NSEvent.modifierFlags.contains(.shift) {
+                        return .ignored
+                    }
+                    sendMessage()
+                    return .handled
+                }
 
             Button {
                 if chatService.isStreaming {
@@ -184,7 +208,6 @@ struct ChatView: View {
                     .foregroundColor(chatService.isStreaming ? .red : .accentColor)
             }
             .buttonStyle(.borderless)
-            .keyboardShortcut(.return, modifiers: [.command])
             .disabled(!chatService.isStreaming && (inputText.isEmpty || activeServerURL() == nil))
         }
         .padding(12)
