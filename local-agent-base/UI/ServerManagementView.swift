@@ -10,16 +10,24 @@ struct ServerManagementView: View {
 
     private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12, alignment: .topLeading)]
 
-    private var dashboardRepos: [(String, RepoConfig)] {
-        repoService.sortedRepos.filter { $0.1.repoType != .other }
+    private var llmServers: [(String, RepoConfig)] {
+        repoService.sortedRepos.filter { $0.1.repoType == .llamaCpp || $0.1.repoType == .proxy }
+    }
+
+    private var mcpServers: [(String, RepoConfig)] {
+        repoService.sortedRepos.filter { $0.1.repoType == .mcpServer }
+    }
+
+    private var hasAnyServer: Bool {
+        !llmServers.isEmpty || !mcpServers.isEmpty
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 20) {
                 headerBar
 
-                if dashboardRepos.isEmpty {
+                if !hasAnyServer {
                     ContentUnavailableView(
                         "サーバーがありません",
                         systemImage: "server.rack",
@@ -27,16 +35,11 @@ struct ServerManagementView: View {
                     )
                     .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                        ForEach(dashboardRepos, id: \.0) { id, repo in
-                            ServerCard(
-                                repoID: id,
-                                repo: repo,
-                                repoService: repoService,
-                                mcpServerManager: mcpServerManager,
-                                onEdit: { editTarget = ServerEditTarget(id: id) }
-                            )
-                        }
+                    if !llmServers.isEmpty {
+                        serverSection(title: "LLM サーバー", subtitle: "llama.cpp / MLX Proxy", repos: llmServers)
+                    }
+                    if !mcpServers.isEmpty {
+                        serverSection(title: "MCP サーバー", subtitle: nil, repos: mcpServers)
                     }
                 }
             }
@@ -116,8 +119,35 @@ struct ServerManagementView: View {
     }
 
     private func startAllServers() {
-        for (id, repo) in dashboardRepos where repo.serverConfig != nil && repo.repoType != .proxy {
+        for (id, _) in mcpServers {
             mcpServerManager.startServer(repoID: id)
+        }
+    }
+
+    @ViewBuilder
+    private func serverSection(title: String, subtitle: String?, repos: [(String, RepoConfig)]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.headline)
+                if let subtitle = subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(repos, id: \.0) { id, repo in
+                    ServerCard(
+                        repoID: id,
+                        repo: repo,
+                        repoService: repoService,
+                        mcpServerManager: mcpServerManager,
+                        onEdit: { editTarget = ServerEditTarget(id: id) }
+                    )
+                }
+            }
         }
     }
 }
