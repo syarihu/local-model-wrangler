@@ -3,13 +3,14 @@ import SwiftUI
 struct SettingsFormView: View {
     @ObservedObject var configService: ConfigService
     @ObservedObject var processManager: ProcessManager
+    @ObservedObject var windowState: SettingsWindowState = .shared
 
     @State private var selectedModelID: String?
     @State private var showAddModelSheet: Bool = false
     @State private var showDeleteModelConfirm: Bool = false
 
     var body: some View {
-        TabView {
+        TabView(selection: $windowState.selectedTab) {
             ServerManagementView(
                 repoService: RepoService.shared,
                 mcpServerManager: MCPServerManager.shared,
@@ -19,6 +20,7 @@ struct SettingsFormView: View {
             .tabItem {
                 Label("サーバー管理", systemImage: "server.rack")
             }
+            .tag(SettingsTab.server)
 
             ChatView(
                 chatService: ChatService.shared,
@@ -28,11 +30,13 @@ struct SettingsFormView: View {
             .tabItem {
                 Label("チャット", systemImage: "bubble.left.and.bubble.right")
             }
+            .tag(SettingsTab.chat)
 
             modelSettingsContent
                 .tabItem {
                     Label("モデル設定", systemImage: "cpu")
                 }
+                .tag(SettingsTab.model)
         }
         .onAppear {
             if selectedModelID == nil {

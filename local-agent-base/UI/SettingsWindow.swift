@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+enum SettingsTab: String {
+    case server
+    case chat
+    case model
+}
+
+@MainActor
+class SettingsWindowState: ObservableObject {
+    static let shared = SettingsWindowState()
+    @Published var selectedTab: SettingsTab = .server
+}
+
 class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let processManager: ProcessManager
 

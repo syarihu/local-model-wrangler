@@ -170,6 +170,11 @@ class StatusBarManager: NSObject, ObservableObject {
 
         menu.addItem(NSMenuItem.separator())
 
+        // Chat button (primary entry point for the in-app chat)
+        let chatItem = NSMenuItem(title: "チャット", action: #selector(openChat(_:)), keyEquivalent: "c")
+        chatItem.target = self
+        menu.addItem(chatItem)
+
         // Log viewer button
         let logItem = NSMenuItem(title: "ログ", action: #selector(openLogViewer(_:)), keyEquivalent: "l")
         logItem.target = self
@@ -282,6 +287,15 @@ class StatusBarManager: NSObject, ObservableObject {
 
     @objc
     private func openSettings(_ sender: NSMenuItem) {
+        if settingsWindow == nil {
+            settingsWindow = SettingsWindow(processManager: processManager)
+        }
+        settingsWindow?.showWindow(sender)
+    }
+
+    @objc
+    private func openChat(_ sender: NSMenuItem) {
+        SettingsWindowState.shared.selectedTab = .chat
         if settingsWindow == nil {
             settingsWindow = SettingsWindow(processManager: processManager)
         }
