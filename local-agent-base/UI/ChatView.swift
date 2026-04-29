@@ -325,50 +325,7 @@ struct ChatView: View {
     }
 
     private func toolCallView(_ call: ToolInvocation) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: "wrench.and.screwdriver.fill")
-                    .foregroundColor(.secondary)
-                    .font(.caption)
-                Text(call.name)
-                    .font(.caption.bold())
-                if !call.arguments.isEmpty {
-                    Text(call.arguments)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            if let result = call.resultText {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: call.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
-                        .foregroundColor(call.isError ? .red : .green)
-                        .font(.caption2)
-                        .padding(.top, 2)
-                    Text(result)
-                        .font(.system(.caption, design: .monospaced))
-                        .lineLimit(8)
-                        .truncationMode(.tail)
-                        .textSelection(.enabled)
-                }
-            } else {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text("実行中…")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.05))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        ToolCallView(call: call)
     }
 
     private var inputArea: some View {
@@ -672,5 +629,93 @@ private struct ExplorationTargetsManageSheet: View {
         let url = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
         let last = url.lastPathComponent
         return last.isEmpty ? trimmed : last
+    }
+}
+
+// MARK: - Tool Call View
+
+private struct ToolCallView: View {
+    let call: ToolInvocation
+    @State private var expanded: Bool = false
+
+    private let collapsedLineLimit = 3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "wrench.and.screwdriver.fill")
+                    .foregroundColor(.secondary)
+                    .font(.caption)
+                Text(call.name)
+                    .font(.caption.bold())
+                if !call.arguments.isEmpty {
+                    Text(call.arguments)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            if let result = call.resultText {
+                resultView(result)
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("実行中…")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.05))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder
+    private func resultView(_ result: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: call.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                .foregroundColor(call.isError ? .red : .green)
+                .font(.caption2)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(result)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(expanded ? nil : collapsedLineLimit)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+
+                if shouldOfferToggle(result) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            expanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            Text(expanded ? "折りたたむ" : "全部見る (\(lineCount(result)) 行)")
+                        }
+                        .font(.caption2)
+                        .foregroundColor(.accentColor)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+        }
+    }
+
+    private func shouldOfferToggle(_ text: String) -> Bool {
+        lineCount(text) > collapsedLineLimit || text.count > 200
+    }
+
+    private func lineCount(_ text: String) -> Int {
+        text.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 }
