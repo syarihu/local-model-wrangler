@@ -97,6 +97,7 @@ class ChatService: ObservableObject {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         sessions[idx].currentTurnStartedAt = Date()
         sessions[idx].lastTurnElapsed = nil
+        BackendStatsService.shared.startTurn()
     }
 
     private func finishTurn(sessionID: UUID) {
@@ -422,10 +423,18 @@ class ChatService: ObservableObject {
         var body: [String: Any] = [
             "model": modelName,
             "messages": payloadMessages,
-            "stream": true
+            "stream": true,
+            "stream_options": ["include_usage": true]
         ]
         if let tools = toolDefinitions, !tools.isEmpty {
             body["tools"] = tools
+        }
+
+        // Make sure maxContext is known before the first response arrives so
+        // the stats bar has a denominator to render.
+        let stats = BackendStatsService.shared
+        if stats.maxContext == nil {
+            await stats.refreshMaxContext(serverURL: baseURL, model: ConfigService.shared.selectedModel())
         }
 
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
@@ -454,9 +463,23 @@ class ChatService: ObservableObject {
                 let payload = String(line.dropFirst(6))
                 if payload == "[DONE]" { break }
                 guard let data = payload.data(using: .utf8) else { continue }
-                guard let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data),
-                      let choice = chunk.choices.first
-                else { continue }
+                guard let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data) else { continue }
+
+                if let usage = chunk.usage {
+                    BackendStatsService.shared.setUsage(
+                        promptTokens: usage.prompt_tokens,
+                        completionTokens: usage.completion_tokens,
+                        totalTokens: usage.total_tokens
+                    )
+                }
+
+                guard let choice = chunk.choices.first else { continue }
+
+                let hasContentDelta = !(choice.delta?.content?.isEmpty ?? true)
+                let hasToolCallDelta = !(choice.delta?.tool_calls?.isEmpty ?? true)
+                if hasContentDelta || hasToolCallDelta {
+                    BackendStatsService.shared.recordOutputToken()
+                }
 
                 if let delta = choice.delta?.content, !delta.isEmpty {
                     appendToAssistantMessage(sessionID: sessionID, messageID: assistantID, text: delta)
@@ -592,6 +615,13 @@ class ChatService: ObservableObject {
 
     private struct StreamChunk: Decodable {
         let choices: [Choice]
+        let usage: Usage?
+
+        struct Usage: Decodable {
+            let prompt_tokens: Int
+            let completion_tokens: Int
+            let total_tokens: Int
+        }
 
         struct Choice: Decodable {
             let delta: Delta?

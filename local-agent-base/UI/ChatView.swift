@@ -6,6 +6,7 @@ struct ChatView: View {
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var configService: ConfigService
     @ObservedObject var targetService: ExplorationTargetService = .shared
+    @ObservedObject var statsService: BackendStatsService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -73,6 +74,9 @@ struct ChatView: View {
            let session = chatService.session(id: sessionID) {
             VStack(spacing: 0) {
                 serverStatusBar
+                if shouldShowStatsBar {
+                    statsBar
+                }
                 Divider()
                 messagesArea(session: session)
                 if let startedAt = session.currentTurnStartedAt {
@@ -124,6 +128,38 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    private var shouldShowStatsBar: Bool {
+        statsService.maxContext != nil || statsService.turnOutputTokens > 0 || statsService.displayedTotalContext > 0
+    }
+
+    private var statsBar: some View {
+        HStack(spacing: 14) {
+            if let maxCtx = statsService.maxContext {
+                let used = statsService.displayedTotalContext
+                let pct = maxCtx > 0 ? Double(used) / Double(maxCtx) * 100 : 0
+                Text("Context: \(used.formatted())/\(maxCtx.formatted()) (\(String(format: "%.1f", pct))%)")
+                    .foregroundColor(pct > 85 ? .orange : .secondary)
+            } else if statsService.displayedTotalContext > 0 {
+                Text("Context: \(statsService.displayedTotalContext.formatted())/?")
+                    .foregroundColor(.secondary)
+            }
+
+            Text("Output: \(statsService.turnOutputTokens.formatted())")
+                .foregroundColor(.secondary)
+
+            if let tps = statsService.tokensPerSecond {
+                Text(String(format: "%.1f t/s", tps))
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+        }
+        .font(.system(.caption, design: .monospaced))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .background(Color.secondary.opacity(0.05))
     }
 
     private func continuationBanner(session: ChatSession) -> some View {
