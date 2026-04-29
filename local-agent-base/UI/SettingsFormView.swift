@@ -1,60 +1,29 @@
 import SwiftUI
 
-enum SettingsDestination: Hashable, CaseIterable {
-    case serverManagement
-    case modelSettings
-
-    var label: (title: String, icon: String) {
-        switch self {
-        case .serverManagement: return ("サーバー管理", "server.rack")
-        case .modelSettings: return ("モデル設定", "cpu")
-        }
-    }
-}
-
 struct SettingsFormView: View {
     @ObservedObject var configService: ConfigService
     @ObservedObject var processManager: ProcessManager
 
-    @State private var selectedDestination: SettingsDestination? = .serverManagement
     @State private var selectedModelID: String?
-    @State private var sidebarVisible: Bool = true
     @State private var showAddModelSheet: Bool = false
     @State private var showDeleteModelConfirm: Bool = false
 
     var body: some View {
-        // NavigationSplitView だとサイドバートグルの位置が SwiftUI の列状態に応じて
-        // 動いてしまうため、HSplitView + 自前の表示状態で構築している。
-        // .toolbar をウィンドウのツールバーに初回から登録させるため NavigationStack でラップする
-        NavigationStack {
-            HSplitView {
-                if sidebarVisible {
-                    // 1カラム目: カテゴリ選択 (サイドバー)
-                    List(SettingsDestination.allCases, id: \.self, selection: $selectedDestination) { dest in
-                        Label(dest.label.title, systemImage: dest.label.icon)
-                            .tag(dest)
-                    }
-                    .listStyle(.sidebar)
-                    .frame(minWidth: 160, idealWidth: 180, maxWidth: 240)
-                }
+        TabView {
+            ServerManagementView(
+                repoService: RepoService.shared,
+                mcpServerManager: MCPServerManager.shared,
+                processManager: processManager,
+                configService: configService
+            )
+            .tabItem {
+                Label("サーバー管理", systemImage: "server.rack")
+            }
 
-                // 2カラム目: コンテンツエリア
-                detailContent
-                    .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
-                    .layoutPriority(1)
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            sidebarVisible.toggle()
-                        }
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                    }
-                    .help("サイドバーを表示/非表示")
+            modelSettingsContent
+                .tabItem {
+                    Label("モデル設定", systemImage: "cpu")
                 }
-            }
         }
         .onAppear {
             if selectedModelID == nil {
@@ -63,129 +32,114 @@ struct SettingsFormView: View {
         }
     }
 
-    @ViewBuilder
-    private var detailContent: some View {
-        if let dest = selectedDestination {
-            switch dest {
-            case .modelSettings:
-                HSplitView {
-                    VStack(spacing: 0) {
-                        List(configService.config.models.keys.sorted(), id: \.self, selection: $selectedModelID) { key in
-                            let model = configService.config.models[key]!
-                            let isSelected = key == configService.selectedModelID
-                            HStack {
-                                Label(model.name, systemImage: "cpu")
-                                if isSelected {
-                                    Spacer()
-                                    Text("使用中")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                    Image(systemName: "checkmark")
-                                        .font(.caption.bold())
-                                        .foregroundColor(.accentColor)
-                                }
-                            }
-                            .tag(key)
-                            .contextMenu {
-                                Button("複製") {
-                                    if let newID = configService.duplicateModel(id: key) {
-                                        selectedModelID = newID
-                                    }
-                                }
-                                Divider()
-                                Button("削除", role: .destructive) {
-                                    selectedModelID = key
-                                    showDeleteModelConfirm = true
-                                }
-                            }
-                        }
-                        .listStyle(.sidebar)
-
-                        Divider()
-
-                        HStack {
-                            Button {
-                                showAddModelSheet = true
-                            } label: {
-                                Image(systemName: "plus")
-                            }
-                            .help("モデルを追加")
-
-                            Button {
-                                guard let id = selectedModelID else { return }
-                                if let newID = configService.duplicateModel(id: id) {
-                                    selectedModelID = newID
-                                }
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                            }
-                            .disabled(selectedModelID == nil)
-                            .help("モデルを複製")
-
-                            Button {
-                                showDeleteModelConfirm = true
-                            } label: {
-                                Image(systemName: "minus")
-                            }
-                            .disabled(selectedModelID == nil)
-                            .help("モデルを削除")
-
+    private var modelSettingsContent: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                List(configService.config.models.keys.sorted(), id: \.self, selection: $selectedModelID) { key in
+                    let model = configService.config.models[key]!
+                    let isSelected = key == configService.selectedModelID
+                    HStack {
+                        Label(model.name, systemImage: "cpu")
+                        if isSelected {
                             Spacer()
-
-                            Button {
-                                let url = AppSettingsService.shared.modelsDirectoryURL
-                                NSWorkspace.shared.open(url)
-                            } label: {
-                                Image(systemName: "folder")
-                            }
-                            .help("モデル保存フォルダを開く")
+                            Text("使用中")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Image(systemName: "checkmark")
+                                .font(.caption.bold())
+                                .foregroundColor(.accentColor)
                         }
-                        .padding(8)
                     }
-                    .frame(minWidth: 300, idealWidth: 300)
-                    .layoutPriority(0)
-                    .sheet(isPresented: $showAddModelSheet) {
-                        AddModelSheet(configService: configService, selectedModelID: $selectedModelID, isPresented: $showAddModelSheet)
-                    }
-                    .alert("モデルを削除しますか？", isPresented: $showDeleteModelConfirm) {
-                        Button("キャンセル", role: .cancel) {}
+                    .tag(key)
+                    .contextMenu {
+                        Button("複製") {
+                            if let newID = configService.duplicateModel(id: key) {
+                                selectedModelID = newID
+                            }
+                        }
+                        Divider()
                         Button("削除", role: .destructive) {
-                            if let id = selectedModelID {
-                                configService.deleteModel(id: id)
-                                selectedModelID = configService.config.models.keys.sorted().first
-                            }
+                            selectedModelID = key
+                            showDeleteModelConfirm = true
                         }
-                    } message: {
-                        if let id = selectedModelID, let model = configService.config.models[id] {
-                            Text("「\(model.name)」を削除します。この操作は元に戻せません。")
-                        }
-                    }
-
-                    if let modelID = selectedModelID {
-                        ModelEditForm(
-                            modelID: modelID,
-                            configService: configService,
-                            processManager: processManager
-                        )
-                        .id(modelID)
-                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-                        .layoutPriority(1)
-                    } else {
-                        ContentUnavailableView("モデルを選択", systemImage: "cpu", description: Text("一覧からモデルを選択してください"))
-                            .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-                            .layoutPriority(1)
                     }
                 }
-            case .serverManagement:
-                ServerManagementView(
-                    repoService: RepoService.shared,
-                    mcpServerManager: MCPServerManager.shared,
-                    processManager: processManager,
-                    configService: configService
-                )
+                .listStyle(.sidebar)
+
+                Divider()
+
+                HStack {
+                    Button {
+                        showAddModelSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .help("モデルを追加")
+
+                    Button {
+                        guard let id = selectedModelID else { return }
+                        if let newID = configService.duplicateModel(id: id) {
+                            selectedModelID = newID
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .disabled(selectedModelID == nil)
+                    .help("モデルを複製")
+
+                    Button {
+                        showDeleteModelConfirm = true
+                    } label: {
+                        Image(systemName: "minus")
+                    }
+                    .disabled(selectedModelID == nil)
+                    .help("モデルを削除")
+
+                    Spacer()
+
+                    Button {
+                        let url = AppSettingsService.shared.modelsDirectoryURL
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .help("モデル保存フォルダを開く")
+                }
+                .padding(8)
             }
-        } else {
-            ContentUnavailableView("設定を選択", systemImage: "gearshape")
+            .frame(minWidth: 300, idealWidth: 300)
+            .layoutPriority(0)
+            .sheet(isPresented: $showAddModelSheet) {
+                AddModelSheet(configService: configService, selectedModelID: $selectedModelID, isPresented: $showAddModelSheet)
+            }
+            .alert("モデルを削除しますか？", isPresented: $showDeleteModelConfirm) {
+                Button("キャンセル", role: .cancel) {}
+                Button("削除", role: .destructive) {
+                    if let id = selectedModelID {
+                        configService.deleteModel(id: id)
+                        selectedModelID = configService.config.models.keys.sorted().first
+                    }
+                }
+            } message: {
+                if let id = selectedModelID, let model = configService.config.models[id] {
+                    Text("「\(model.name)」を削除します。この操作は元に戻せません。")
+                }
+            }
+
+            if let modelID = selectedModelID {
+                ModelEditForm(
+                    modelID: modelID,
+                    configService: configService,
+                    processManager: processManager
+                )
+                .id(modelID)
+                .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+            } else {
+                ContentUnavailableView("モデルを選択", systemImage: "cpu", description: Text("一覧からモデルを選択してください"))
+                    .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
+                    .layoutPriority(1)
+            }
         }
     }
 }

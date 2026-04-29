@@ -17,10 +17,6 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
         win.title = "Local Agent Base 設定"
         win.minSize = NSSize(width: 800, height: 550)
         win.center()
-        // SwiftUI の .toolbar を初回レイアウトから NSToolbar に登録させるため、
-        // NSHostingView を contentView に設定する前にツールバーを割り当てる
-        win.toolbar = NSToolbar(identifier: "SettingsToolbar")
-        win.toolbarStyle = .unified
         win.contentView = hostingView
 
         super.init(window: win)
@@ -42,10 +38,6 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
         win.title = "Local Agent Base 設定"
         win.minSize = NSSize(width: 800, height: 550)
         win.center()
-        // SwiftUI の .toolbar を初回レイアウトから NSToolbar に登録させるため、
-        // NSHostingView を contentView に設定する前にツールバーを割り当てる
-        win.toolbar = NSToolbar(identifier: "SettingsToolbar")
-        win.toolbarStyle = .unified
         win.contentView = hostingView
 
         super.init(window: win)
