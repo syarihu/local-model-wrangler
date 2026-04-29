@@ -43,32 +43,6 @@ struct GeneralSettingsView: View {
                 ))
             }
 
-            Section(
-                header: Text("MLX Proxy Settings"),
-                footer: Text("※これらの設定は MLX モデル使用時のみ有効です。")
-            ) {
-                Toggle("MLX Proxy を有効化", isOn: Binding(
-                    get: { processManager.useMLXProxy },
-                    set: { processManager.setUseMLXProxy($0) }
-                ))
-
-                if processManager.useMLXProxy {
-                    Picker("Tool Mode", selection: Binding(
-                        get: { processManager.toolMode },
-                        set: { processManager.setToolMode($0) }
-                    )) {
-                        Text("full").tag("full")
-                        Text("slim").tag("slim")
-                        Text("none").tag("none")
-                    }
-
-                    Toggle("Verbose Log", isOn: Binding(
-                        get: { processManager.verboseProxy },
-                        set: { processManager.setVerboseProxy($0) }
-                    ))
-                }
-            }
-
             if let error = appSettingsService.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")

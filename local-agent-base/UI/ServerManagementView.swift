@@ -50,6 +50,7 @@ struct ServerManagementView: View {
                 repoID: target.id,
                 repoService: repoService,
                 mcpServerManager: mcpServerManager,
+                processManager: processManager,
                 isPresented: Binding(
                     get: { editTarget != nil },
                     set: { if !$0 { editTarget = nil } }
@@ -411,17 +412,15 @@ private struct ServerCard: View {
         }
     }
 
-    @ViewBuilder
     private var proxyHintView: some View {
-        if let model = configService.selectedModel(), model.isMLX, processManager.useMLXProxy {
-            Text("MLXモデル起動時に自動起動")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        } else {
-            Text("MLXモデル + Proxy 有効時に自動起動")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
+        Toggle("有効化", isOn: Binding(
+            get: { processManager.useMLXProxy },
+            set: { processManager.setUseMLXProxy($0) }
+        ))
+        .toggleStyle(.checkbox)
+        .controlSize(.small)
+        .disabled(processManager.status != .stopped)
+        .help(processManager.status == .stopped ? "MLXモデル起動時に自動起動" : "サーバー停止中のみ変更可能")
     }
 
     private var typeColor: Color {
@@ -595,6 +594,7 @@ private struct ServerEditSheet: View {
     let repoID: String
     @ObservedObject var repoService: RepoService
     @ObservedObject var mcpServerManager: MCPServerManager
+    @ObservedObject var processManager: ProcessManager
     @Binding var isPresented: Bool
 
     // Repo fields
@@ -653,12 +653,12 @@ private struct ServerEditSheet: View {
 
                 if hasServerConfig {
                     if editRepoType == .proxy {
-                        proxyAutoStartHintSection
+                        mlxProxySettingsSection
                     } else {
                         serverStatusSection
+                        serverConfigSection
+                        envVarsSection
                     }
-                    serverConfigSection
-                    envVarsSection
                 }
 
                 logSection
@@ -812,11 +812,26 @@ private struct ServerEditSheet: View {
         }
     }
 
-    private var proxyAutoStartHintSection: some View {
-        Section("サーバー状態") {
-            Label("MLXモデルの起動プロセスから自動で立ち上がります（一般設定の MLX Proxy を有効化してください）", systemImage: "info.circle")
-                .font(.callout)
-                .foregroundColor(.secondary)
+    private var mlxProxySettingsSection: some View {
+        Section(
+            header: Text("MLX Proxy 設定"),
+            footer: Text("Proxy 有効化はダッシュボードのカードから切り替えできます。MLXモデル起動時に自動で立ち上がります。")
+        ) {
+            Picker("Tool Mode", selection: Binding(
+                get: { processManager.toolMode },
+                set: { processManager.setToolMode($0) }
+            )) {
+                Text("full").tag("full")
+                Text("slim").tag("slim")
+                Text("none").tag("none")
+            }
+            .disabled(processManager.status != .stopped)
+
+            Toggle("Verbose Log", isOn: Binding(
+                get: { processManager.verboseProxy },
+                set: { processManager.setVerboseProxy($0) }
+            ))
+            .disabled(processManager.status != .stopped)
         }
     }
 
