@@ -8,6 +8,7 @@ struct ServerManagementView: View {
 
     @State private var editTarget: ServerEditTarget?
     @State private var showAddSheet: Bool = false
+    @State private var showSettingsSheet: Bool = false
     @State private var isCloningAll: Bool = false
 
     private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12, alignment: .topLeading)]
@@ -59,6 +60,24 @@ struct ServerManagementView: View {
         }
         .sheet(isPresented: $showAddSheet) {
             AddServerSheet(repoService: repoService, isPresented: $showAddSheet)
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("環境設定")
+                        .font(.title3.bold())
+                    Spacer()
+                    Button("閉じる") { showSettingsSheet = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider()
+
+                GeneralSettingsView(appSettingsService: AppSettingsService.shared)
+            }
+            .frame(width: 600, height: 450)
         }
     }
 
@@ -116,6 +135,13 @@ struct ServerManagementView: View {
             } label: {
                 Label("追加", systemImage: "plus")
             }
+
+            Button {
+                showSettingsSheet = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .help("環境設定")
         }
     }
 

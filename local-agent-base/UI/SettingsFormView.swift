@@ -3,13 +3,11 @@ import SwiftUI
 enum SettingsDestination: Hashable, CaseIterable {
     case serverManagement
     case modelSettings
-    case generalSettings
 
     var label: (title: String, icon: String) {
         switch self {
         case .serverManagement: return ("サーバー管理", "server.rack")
         case .modelSettings: return ("モデル設定", "cpu")
-        case .generalSettings: return ("一般設定", "gearshape")
         }
     }
 }
@@ -178,8 +176,6 @@ struct SettingsFormView: View {
                             .layoutPriority(1)
                     }
                 }
-            case .generalSettings:
-                GeneralSettingsView(appSettingsService: AppSettingsService.shared)
             case .serverManagement:
                 ServerManagementView(
                     repoService: RepoService.shared,
