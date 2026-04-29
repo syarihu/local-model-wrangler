@@ -784,6 +784,11 @@ struct ChatTextEditor: NSViewRepresentable {
         if textView.hasMarkedText() { return }
         if textView.string != text {
             textView.string = text
+            // 親側 binding からテキストを差し替えた直後は cursor を末尾に置く。
+            // デフォルトだと先頭に戻ってしまい、Tab 補完で "/cmd " を入れた直後に
+            // 続けて args をタイプすると `args/cmd ` のように前方挿入されて
+            // スラッシュコマンドとして認識されなくなる。
+            textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
         }
     }
 
