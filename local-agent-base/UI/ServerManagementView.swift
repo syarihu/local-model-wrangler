@@ -3,6 +3,8 @@ import SwiftUI
 struct ServerManagementView: View {
     @ObservedObject var repoService: RepoService
     @ObservedObject var mcpServerManager: MCPServerManager
+    @ObservedObject var processManager: ProcessManager
+    @ObservedObject var configService: ConfigService
 
     @State private var editTarget: ServerEditTarget?
     @State private var showAddSheet: Bool = false
@@ -124,7 +126,6 @@ struct ServerManagementView: View {
         }
     }
 
-    @ViewBuilder
     private func serverSection(title: String, subtitle: String?, repos: [(String, RepoConfig)]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -144,6 +145,8 @@ struct ServerManagementView: View {
                         repo: repo,
                         repoService: repoService,
                         mcpServerManager: mcpServerManager,
+                        processManager: processManager,
+                        configService: configService,
                         onEdit: { editTarget = ServerEditTarget(id: id) }
                     )
                 }
@@ -165,6 +168,8 @@ private struct ServerCard: View {
     let repo: RepoConfig
     @ObservedObject var repoService: RepoService
     @ObservedObject var mcpServerManager: MCPServerManager
+    @ObservedObject var processManager: ProcessManager
+    @ObservedObject var configService: ConfigService
     let onEdit: () -> Void
 
     @State private var isCloning: Bool = false
@@ -238,8 +243,7 @@ private struct ServerCard: View {
             .font(.caption2)
             .foregroundColor(.secondary)
         case .cloned:
-            if repo.serverConfig != nil, repo.repoType != .proxy {
-                let status = mcpServerManager.status(for: repoID)
+            if let status = engineStatus {
                 HStack(spacing: 4) {
                     Circle()
                         .fill(serverStatusColor(status))
@@ -288,14 +292,14 @@ private struct ServerCard: View {
             case .cloning:
                 ProgressView().controlSize(.small)
             case .cloned:
-                if repo.repoType == .proxy {
-                    Text("MLXモデル起動時に自動起動")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                if repo.repoType == .llamaCpp {
+                    llamaCppActionView
+                } else if repo.repoType == .proxy {
+                    proxyHintView
                 } else if repo.serverConfig != nil {
-                    serverToggleButton
+                    mcpToggleButton
                 } else {
-                    Text("モデル設定から起動")
+                    Text("メニューバーから起動")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -305,7 +309,7 @@ private struct ServerCard: View {
     }
 
     @ViewBuilder
-    private var serverToggleButton: some View {
+    private var mcpToggleButton: some View {
         let status = mcpServerManager.status(for: repoID)
         let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
 
@@ -319,6 +323,62 @@ private struct ServerCard: View {
             Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
         }
         .tint(isActive ? .red : .green)
+    }
+
+    /// ProcessManager-driven status (llama.cpp / MLX Proxy)
+    private var engineStatus: ServerStatus? {
+        switch repo.repoType {
+        case .llamaCpp:
+            if let model = configService.selectedModel(), !model.isMLX {
+                return processManager.status
+            }
+            return nil
+        case .proxy:
+            if let model = configService.selectedModel(), model.isMLX, processManager.useMLXProxy {
+                return processManager.status
+            }
+            return nil
+        case .mcpServer:
+            return mcpServerManager.status(for: repoID)
+        case .other:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var llamaCppActionView: some View {
+        if let model = configService.selectedModel(), !model.isMLX {
+            let status = processManager.status
+            let isActive = status == .running || status == .starting || (status == .error && processManager.hasProcess)
+
+            Button {
+                if isActive {
+                    processManager.stop()
+                } else {
+                    processManager.start(model: model)
+                }
+            } label: {
+                Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+            }
+            .tint(isActive ? .red : .green)
+        } else {
+            Text("llama.cpp モデルを選択")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var proxyHintView: some View {
+        if let model = configService.selectedModel(), model.isMLX, processManager.useMLXProxy {
+            Text("MLXモデル起動時に自動起動")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        } else {
+            Text("MLXモデル + Proxy 有効時に自動起動")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
     }
 
     private var typeColor: Color {

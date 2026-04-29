@@ -181,7 +181,12 @@ struct SettingsFormView: View {
             case .generalSettings:
                 GeneralSettingsView(appSettingsService: AppSettingsService.shared, processManager: processManager)
             case .serverManagement:
-                ServerManagementView(repoService: RepoService.shared, mcpServerManager: MCPServerManager.shared)
+                ServerManagementView(
+                    repoService: RepoService.shared,
+                    mcpServerManager: MCPServerManager.shared,
+                    processManager: processManager,
+                    configService: configService
+                )
             }
         } else {
             ContentUnavailableView("設定を選択", systemImage: "gearshape")
