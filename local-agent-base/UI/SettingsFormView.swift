@@ -2,7 +2,6 @@ import SwiftUI
 
 enum SettingsDestination: Hashable, CaseIterable {
     case generalSettings
-    case serverSettings
     case modelSettings
     case repoManagement
     case mcpServers
@@ -10,7 +9,6 @@ enum SettingsDestination: Hashable, CaseIterable {
     var label: (title: String, icon: String) {
         switch self {
         case .generalSettings: return ("一般設定", "gearshape")
-        case .serverSettings: return ("サーバー設定", "server.rack")
         case .modelSettings: return ("モデル設定", "cpu")
         case .repoManagement: return ("リポジトリ管理", "folder.badge.gearshape")
         case .mcpServers: return ("MCPサーバー", "point.3.connected.trianglepath.dotted")
@@ -183,9 +181,7 @@ struct SettingsFormView: View {
                     }
                 }
             case .generalSettings:
-                GeneralSettingsView(appSettingsService: AppSettingsService.shared)
-            case .serverSettings:
-                ServerSettingsView(processManager: processManager, configService: configService)
+                GeneralSettingsView(appSettingsService: AppSettingsService.shared, processManager: processManager)
             case .repoManagement:
                 RepoListView(repoService: RepoService.shared)
             case .mcpServers:
@@ -527,47 +523,3 @@ private struct AddModelSheet: View {
     }
 }
 
-// MARK: - Server Settings View
-
-private struct ServerSettingsView: View {
-    @ObservedObject var processManager: ProcessManager
-    @ObservedObject var configService: ConfigService
-
-    var body: some View {
-        Form {
-            Section("ネットワーク") {
-                Toggle("ネットワーク制限 (Sandbox)", isOn: Binding(
-                    get: { processManager.sandboxEnabled },
-                    set: { processManager.setSandboxEnabled($0) }
-                ))
-            }
-
-            Section(
-                header: Text("MLX Proxy Settings"),
-                footer: Text("※これらの設定は MLX モデル使用時のみ有効です。")
-            ) {
-                Toggle("MLX Proxy を有効化", isOn: Binding(
-                    get: { processManager.useMLXProxy },
-                    set: { processManager.setUseMLXProxy($0) }
-                ))
-
-                if processManager.useMLXProxy {
-                    Picker("Tool Mode", selection: Binding(
-                        get: { processManager.toolMode },
-                        set: { processManager.setToolMode($0) }
-                    )) {
-                        Text("full").tag("full")
-                        Text("slim").tag("slim")
-                        Text("none").tag("none")
-                    }
-
-                    Toggle("Verbose Log", isOn: Binding(
-                        get: { processManager.verboseProxy },
-                        set: { processManager.setVerboseProxy($0) }
-                    ))
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @ObservedObject var appSettingsService: AppSettingsService
+    @ObservedObject var processManager: ProcessManager
 
     @State private var editBaseDirectory: String = ""
     @State private var editUvPath: String = ""
@@ -32,6 +33,39 @@ struct GeneralSettingsView: View {
                 LabeledContent("mlx_lm.server") {
                     TextField("", text: $editMlxVenvPath)
                         .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            Section("ネットワーク") {
+                Toggle("ネットワーク制限 (Sandbox)", isOn: Binding(
+                    get: { processManager.sandboxEnabled },
+                    set: { processManager.setSandboxEnabled($0) }
+                ))
+            }
+
+            Section(
+                header: Text("MLX Proxy Settings"),
+                footer: Text("※これらの設定は MLX モデル使用時のみ有効です。")
+            ) {
+                Toggle("MLX Proxy を有効化", isOn: Binding(
+                    get: { processManager.useMLXProxy },
+                    set: { processManager.setUseMLXProxy($0) }
+                ))
+
+                if processManager.useMLXProxy {
+                    Picker("Tool Mode", selection: Binding(
+                        get: { processManager.toolMode },
+                        set: { processManager.setToolMode($0) }
+                    )) {
+                        Text("full").tag("full")
+                        Text("slim").tag("slim")
+                        Text("none").tag("none")
+                    }
+
+                    Toggle("Verbose Log", isOn: Binding(
+                        get: { processManager.verboseProxy },
+                        set: { processManager.setVerboseProxy($0) }
+                    ))
                 }
             }
 
