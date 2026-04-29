@@ -524,6 +524,14 @@ class ChatService: ObservableObject {
         let client = MCPClient.shared
         let mcpReady = client.isInitialized
 
+        // Snapshot the chat session's selected exploration targets so
+        // semantic_search is scoped to what the user picked in this chat
+        // (otherwise the in-memory index returns chunks across all indexed
+        // repos including ones the user didn't select).
+        let scopedTargetIDs: Set<UUID> = sessions
+            .first(where: { $0.id == sessionID })
+            .map { Set($0.targetIDs) } ?? []
+
         // Append placeholders sequentially so the visual order matches the call order.
         var placeholders: [String: UUID] = [:]
         for call in calls {
@@ -537,7 +545,12 @@ class ChatService: ObservableObject {
             for call in calls {
                 group.addTask {
                     let argsData = call.arguments.data(using: .utf8) ?? Data()
-                    let args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+                    var args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+
+                    // Scope semantic_search to the chat session's selected targets.
+                    if call.name == "semantic_search", !scopedTargetIDs.isEmpty {
+                        args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
+                    }
 
                     if BuiltinToolProvider.handles(call.name) {
                         let result = await BuiltinToolProvider.callTool(name: call.name, arguments: args)

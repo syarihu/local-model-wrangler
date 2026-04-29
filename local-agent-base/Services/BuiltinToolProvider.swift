@@ -162,7 +162,8 @@ enum BuiltinToolProvider {
         if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
             let k = (arguments["k"] as? Int) ?? 8
-            let raw = await callSemanticSearch(query: query, k: k)
+            let targetIDStrings = (arguments["_target_ids"] as? [String]) ?? []
+            let raw = await callSemanticSearch(query: query, k: k, targetIDStrings: targetIDStrings)
             return truncateResult(raw)
         }
         let raw = dispatchTool(name: name, arguments: arguments)
@@ -170,7 +171,7 @@ enum BuiltinToolProvider {
     }
 
     @MainActor
-    private static func callSemanticSearch(query: String, k: Int) async -> String {
+    private static func callSemanticSearch(query: String, k: Int, targetIDStrings: [String]) async -> String {
         if query.isEmpty {
             return "Error: missing required argument 'query'"
         }
@@ -185,8 +186,11 @@ enum BuiltinToolProvider {
         if service.totalChunks == 0 {
             return "Error: インデックスが空です。サーバー管理タブから対象リポジトリをインデックスしてください"
         }
+        let scopedTargetIDs: Set<UUID>? = targetIDStrings.isEmpty
+            ? nil
+            : Set(targetIDStrings.compactMap(UUID.init(uuidString:)))
         do {
-            let results = try await service.search(query: query, k: clampedK)
+            let results = try await service.search(query: query, k: clampedK, targetIDs: scopedTargetIDs)
             if results.isEmpty {
                 return "No matches found."
             }
