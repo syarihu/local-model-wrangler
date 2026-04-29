@@ -336,7 +336,14 @@ class ChatService: ObservableObject {
         if !targets.isEmpty {
             ensureSystemPrompt(sessionID: sessionID, targets: targets)
 
-            var definitions = BuiltinToolProvider.openAIToolDefinitions()
+            let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
+                && EmbeddingServerService.shared.status == .running
+                && SemanticIndexService.shared.totalChunks > 0
+                && !SemanticIndexService.shared.isIndexing
+
+            var definitions = BuiltinToolProvider.openAIToolDefinitions(
+                includingSemanticSearch: semanticEnabled
+            )
 
             // Optionally fold in any registered MCP servers. We don't fail the
             // conversation when MCP is unavailable — the builtin tools alone

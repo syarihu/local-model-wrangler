@@ -34,6 +34,14 @@ enum PathResolver {
         baseDirectoryURL(for: settings).appendingPathComponent("models")
     }
 
+    static func embeddingsDirectoryURL(for settings: AppSettings) -> URL {
+        baseDirectoryURL(for: settings).appendingPathComponent("embeddings")
+    }
+
+    static func embeddingModelURL(for settings: AppSettings) -> URL {
+        embeddingsDirectoryURL(for: settings).appendingPathComponent(settings.embeddingModelVariant.fileName)
+    }
+
     static func modelsConfigURL(for settings: AppSettings) -> URL {
         configDirectoryURL(for: settings).appendingPathComponent("models.yaml")
     }

@@ -222,6 +222,10 @@ struct ServerManagementView: View {
                     configService: configService,
                     appSettingsService: AppSettingsService.shared
                 )
+                EmbeddingServerCard(
+                    service: EmbeddingServerService.shared,
+                    appSettingsService: AppSettingsService.shared
+                )
                 ForEach(proxyRepos, id: \.0) { id, repo in
                     ServerCard(
                         repoID: id,
@@ -1387,5 +1391,392 @@ private struct AddServerSheet: View {
         }
         .padding()
         .frame(width: 480)
+    }
+}
+
+// MARK: - Embedding Server Card
+
+private struct EmbeddingServerCard: View {
+    @ObservedObject var service: EmbeddingServerService
+    @ObservedObject var appSettingsService: AppSettingsService
+    @ObservedObject var indexService: SemanticIndexService = .shared
+
+    @State private var showOptInSheet: Bool = false
+    @State private var showIndexSheet: Bool = false
+
+    private var typeColor: Color {
+        .indigo
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("意味検索")
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            Text("EmbeddingGemma · 127.0.0.1:\(EmbeddingServerService.port)")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+
+            HStack(spacing: 6) {
+                Text("embed")
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(typeColor.opacity(0.15))
+                    .foregroundColor(typeColor)
+                    .cornerRadius(4)
+
+                statusBadge
+            }
+
+            if case let .downloading(progress) = service.status {
+                ProgressView(value: progress)
+                    .controlSize(.small)
+                Text("\(Int(progress * 100))% ダウンロード中")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            actionRow
+        }
+        .padding(12)
+        .frame(minHeight: 130, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .sheet(isPresented: $showOptInSheet) {
+            EmbeddingOptInSheet(
+                service: service,
+                appSettingsService: appSettingsService,
+                isPresented: $showOptInSheet
+            )
+        }
+        .sheet(isPresented: $showIndexSheet) {
+            EmbeddingIndexSheet(
+                indexService: indexService,
+                isPresented: $showIndexSheet
+            )
+        }
+    }
+
+    private var statusBadge: some View {
+        HStack(spacing: 4) {
+            Circle().fill(statusColor).frame(width: 8, height: 8)
+            Text(statusLabel)
+        }
+        .font(.caption2)
+    }
+
+    private var statusLabel: String {
+        switch service.status {
+        case .disabled: "未有効化"
+        case .modelMissing: "モデル未取得"
+        case .downloading: "DL 中"
+        case .downloadFailed: "DL 失敗"
+        case .stopped: "停止中"
+        case .starting: "起動中"
+        case .running: "実行中"
+        case .error: "エラー"
+        }
+    }
+
+    private var statusColor: Color {
+        switch service.status {
+        case .disabled, .stopped: .secondary
+        case .modelMissing: .orange
+        case .downloading: .blue
+        case .downloadFailed, .error: .red
+        case .starting: .yellow
+        case .running: .green
+        }
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        switch service.status {
+        case .disabled:
+            HStack {
+                Button("有効化…") {
+                    showOptInSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+            }
+        case .modelMissing:
+            HStack {
+                Button("ダウンロード") {
+                    Task { await service.downloadModel() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Spacer()
+            }
+        case .downloading:
+            HStack {
+                Button("キャンセル") {
+                    service.cancelDownload()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+            }
+        case let .downloadFailed(message):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+                Button("リトライ") {
+                    Task { await service.downloadModel() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        case .stopped:
+            HStack {
+                Button("起動") {
+                    service.startServer()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Menu {
+                    Button("無効化") { service.decline() }
+                    Divider()
+                    Button("モデルファイルを削除") { service.deleteModel() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+            }
+        case .starting:
+            HStack {
+                ProgressView().controlSize(.mini)
+                Spacer()
+            }
+        case .running:
+            HStack(spacing: 6) {
+                Button("停止") {
+                    service.stopServer()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("インデックス") {
+                    showIndexSheet = true
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                if indexService.totalChunks > 0 {
+                    Text("\(indexService.totalChunks) chunks")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+        case let .error(message):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+                Button("再起動") {
+                    service.startServer()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+}
+
+// MARK: - Embedding Opt-in Sheet
+
+private struct EmbeddingOptInSheet: View {
+    @ObservedObject var service: EmbeddingServerService
+    @ObservedObject var appSettingsService: AppSettingsService
+    @Binding var isPresented: Bool
+
+    @State private var selectedVariant: EmbeddingModelVariant = .q4kM
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("意味検索を有効化")
+                .font(.title3.bold())
+
+            Text("「認証フロー」「キャッシュの実装」のような概念ベースでコードを探せるようになり、ローカル LLM の応答が速く・正確になります。")
+                .font(.callout)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("埋め込みモデル")
+                    .font(.subheadline.bold())
+                Picker("variant", selection: $selectedVariant) {
+                    ForEach(EmbeddingModelVariant.allCases, id: \.self) { variant in
+                        Text(variant.label).tag(variant)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                Text("初回はモデルファイル(数百 MB)をダウンロードします。RAM 使用量は +200MB 程度です。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            HStack {
+                Button("使わない") {
+                    service.decline()
+                    isPresented = false
+                }
+                Spacer()
+                Button("あとで") { isPresented = false }
+                Button("有効化してダウンロード") {
+                    appSettingsService.settings.embeddingModelVariant = selectedVariant
+                    appSettingsService.save()
+                    Task {
+                        await service.enable()
+                    }
+                    isPresented = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 460, height: 320)
+        .onAppear {
+            selectedVariant = appSettingsService.settings.embeddingModelVariant
+        }
+    }
+}
+
+// MARK: - Embedding Index Management Sheet
+
+private struct EmbeddingIndexSheet: View {
+    @ObservedObject var indexService: SemanticIndexService
+    @ObservedObject var targetService: ExplorationTargetService = .shared
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("意味検索インデックス")
+                        .font(.title3.bold())
+                    Text("\(indexService.totalChunks) chunks · \(indexService.indexedTargetIDs.count) 対象")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("閉じる") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            if indexService.isIndexing {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("インデックス中: \(indexService.indexingTargetName ?? "")")
+                            .font(.caption)
+                    }
+                    ProgressView(value: indexService.indexingProgress)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            Divider()
+
+            if targetService.targets.isEmpty {
+                VStack {
+                    Spacer()
+                    Text("探索対象が登録されていません")
+                        .foregroundColor(.secondary)
+                    Text("チャットタブの対象セレクタから追加してください")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(targetService.targets) { target in
+                            targetRow(target)
+                            Divider()
+                        }
+                    }
+                }
+            }
+
+            if let error = indexService.lastError {
+                Divider()
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(8)
+            }
+        }
+        .frame(width: 640, height: 480)
+    }
+
+    private func targetRow(_ target: ExplorationTarget) -> some View {
+        let isIndexed = indexService.indexedTargetIDs.contains(target.id)
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(target.name).fontWeight(.medium)
+                    if isIndexed {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .font(.caption)
+                    }
+                }
+                Text(target.path)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button(isIndexed ? "再インデックス" : "インデックス作成") {
+                Task { await indexService.indexTarget(target) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(indexService.isIndexing)
+            if isIndexed {
+                Button(role: .destructive) {
+                    indexService.removeTarget(target)
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundColor(.red)
+                }
+                .buttonStyle(.borderless)
+                .help("インデックスから削除")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }

@@ -14,11 +14,42 @@ enum StatusBarDisplayMode: String, Codable, CaseIterable {
     }
 }
 
+enum SemanticSearchState: String, Codable {
+    case undecided // まだ提案していない (デフォルト)
+    case enabled // モデル DL 済み + 有効
+    case declined // ユーザーが「使わない」を選択
+}
+
+enum EmbeddingModelVariant: String, Codable, CaseIterable {
+    case q4kM = "Q4_K_M"
+    case q8 = "Q8_0"
+    case q2k = "Q2_K"
+
+    var label: String {
+        switch self {
+        case .q4kM: "Q4_K_M（標準・230MB）"
+        case .q8: "Q8_0（高品質・330MB）"
+        case .q2k: "Q2_K（最小・212MB）"
+        }
+    }
+
+    var fileName: String {
+        "embeddinggemma-300m-\(rawValue).gguf"
+    }
+
+    var downloadURL: URL {
+        // second-state ミラーから複数 variant をまとめて取得できる
+        URL(string: "https://huggingface.co/second-state/embeddinggemma-300m-GGUF/resolve/main/\(fileName)")!
+    }
+}
+
 struct AppSettings: Codable {
     var baseDirectory: String
     var uvPath: String
     var mlxVenvPath: String
     var statusBarDisplayMode: StatusBarDisplayMode
+    var semanticSearchState: SemanticSearchState
+    var embeddingModelVariant: EmbeddingModelVariant
 
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
@@ -29,7 +60,9 @@ struct AppSettings: Codable {
             baseDirectory: defaultBaseDirectory,
             uvPath: defaultUvPath,
             mlxVenvPath: defaultMlxVenvPath,
-            statusBarDisplayMode: .iconOnly
+            statusBarDisplayMode: .iconOnly,
+            semanticSearchState: .undecided,
+            embeddingModelVariant: .q4kM
         )
     }
 
@@ -37,12 +70,16 @@ struct AppSettings: Codable {
         baseDirectory: String,
         uvPath: String,
         mlxVenvPath: String,
-        statusBarDisplayMode: StatusBarDisplayMode
+        statusBarDisplayMode: StatusBarDisplayMode,
+        semanticSearchState: SemanticSearchState,
+        embeddingModelVariant: EmbeddingModelVariant
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
         self.mlxVenvPath = mlxVenvPath
         self.statusBarDisplayMode = statusBarDisplayMode
+        self.semanticSearchState = semanticSearchState
+        self.embeddingModelVariant = embeddingModelVariant
     }
 
     init(from decoder: Decoder) throws {
@@ -51,6 +88,8 @@ struct AppSettings: Codable {
         uvPath = try c.decode(String.self, forKey: .uvPath)
         mlxVenvPath = try c.decode(String.self, forKey: .mlxVenvPath)
         statusBarDisplayMode = try c.decodeIfPresent(StatusBarDisplayMode.self, forKey: .statusBarDisplayMode) ?? .iconOnly
+        semanticSearchState = try c.decodeIfPresent(SemanticSearchState.self, forKey: .semanticSearchState) ?? .undecided
+        embeddingModelVariant = try c.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant) ?? .q4kM
     }
 
     enum CodingKeys: String, CodingKey {
@@ -58,5 +97,7 @@ struct AppSettings: Codable {
         case uvPath = "uv_path"
         case mlxVenvPath = "mlx_venv_path"
         case statusBarDisplayMode = "status_bar_display_mode"
+        case semanticSearchState = "semantic_search_state"
+        case embeddingModelVariant = "embedding_model_variant"
     }
 }

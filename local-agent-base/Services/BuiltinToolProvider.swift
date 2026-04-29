@@ -28,9 +28,47 @@ enum BuiltinToolProvider {
         "vendor"
     ]
 
+    /// Static tool list. `semanticSearchTool` は条件付きで `dynamicTools(...)` 経由で
+    /// 出し入れする。
     static var tools: [MCPTool] {
         fileTools + BuiltinShellTools.tools
     }
+
+    /// `semantic_search` を含めるかどうかは ChatService から有効状態を見て切り替える。
+    static func dynamicTools(includingSemanticSearch: Bool) -> [MCPTool] {
+        var result = fileTools + BuiltinShellTools.tools
+        if includingSemanticSearch {
+            result.append(semanticSearchTool)
+        }
+        return result
+    }
+
+    static let semanticSearchTool = MCPTool(
+        name: "semantic_search",
+        description: """
+        Search indexed code by meaning rather than exact text. Use this for \
+        conceptual queries like "authentication flow", "cache implementation", \
+        or "where errors are logged" — including queries in Japanese. Returns \
+        ranked code chunks with file paths, line ranges, and content. Prefer \
+        this over grep when the user's intent is conceptual; prefer grep when \
+        you know an exact identifier.
+        """,
+        inputSchema: [
+            "type": "object",
+            "properties": [
+                "query": [
+                    "type": "string",
+                    "description": "Natural language query (English or Japanese)"
+                ],
+                "k": [
+                    "type": "integer",
+                    "default": 8,
+                    "description": "Number of results (1-20)"
+                ]
+            ],
+            "required": ["query"]
+        ]
+    )
 
     private static let fileTools: [MCPTool] = [
         MCPTool(
@@ -99,11 +137,11 @@ enum BuiltinToolProvider {
     private static let fileToolNames: Set<String> = Set(fileTools.map(\.name))
 
     static func handles(_ name: String) -> Bool {
-        fileToolNames.contains(name) || BuiltinShellTools.handles(name)
+        fileToolNames.contains(name) || BuiltinShellTools.handles(name) || name == semanticSearchTool.name
     }
 
-    static func openAIToolDefinitions() -> [[String: Any]] {
-        tools.map { tool in
+    static func openAIToolDefinitions(includingSemanticSearch: Bool = false) -> [[String: Any]] {
+        dynamicTools(includingSemanticSearch: includingSemanticSearch).map { tool in
             var function: [String: Any] = ["name": tool.name]
             if let description = tool.description {
                 function["description"] = description
@@ -121,8 +159,44 @@ enum BuiltinToolProvider {
             let raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
             return truncateResult(raw)
         }
+        if name == semanticSearchTool.name {
+            let query = (arguments["query"] as? String) ?? ""
+            let k = (arguments["k"] as? Int) ?? 8
+            let raw = await callSemanticSearch(query: query, k: k)
+            return truncateResult(raw)
+        }
         let raw = dispatchTool(name: name, arguments: arguments)
         return truncateResult(raw)
+    }
+
+    @MainActor
+    private static func callSemanticSearch(query: String, k: Int) async -> String {
+        if query.isEmpty {
+            return "Error: missing required argument 'query'"
+        }
+        let clampedK = max(1, min(20, k))
+        let service = SemanticIndexService.shared
+        if EmbeddingServerService.shared.status != .running {
+            return "Error: 意味検索サーバーが起動していません。サーバー管理タブから有効化してください"
+        }
+        if service.isIndexing {
+            return "Error: インデックス作成中のため意味検索は一時的に利用できません。完了するまで grep 等で代用してください"
+        }
+        if service.totalChunks == 0 {
+            return "Error: インデックスが空です。サーバー管理タブから対象リポジトリをインデックスしてください"
+        }
+        do {
+            let results = try await service.search(query: query, k: clampedK)
+            if results.isEmpty {
+                return "No matches found."
+            }
+            return results.enumerated().map { idx, r in
+                let scoreStr = String(format: "%.2f", r.score)
+                return "[\(idx + 1)] score=\(scoreStr)  \(r.relativePath):\(r.startLine)-\(r.endLine)\n\(r.content)"
+            }.joined(separator: "\n\n---\n\n")
+        } catch {
+            return "Error: 検索に失敗: \(error.localizedDescription)"
+        }
     }
 
     private static func dispatchTool(name: String, arguments: [String: Any]) -> String {

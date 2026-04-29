@@ -28,11 +28,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusBarManager = StatusBarManager()
         statusBarManager?.createStatusBar()
 
+        // 意味検索が有効化済みなら埋め込みサーバーを自動起動
+        let embedding = EmbeddingServerService.shared
+        embedding.refreshStatus()
+        if case .stopped = embedding.status {
+            embedding.startServer()
+        }
+
         setupSignalHandler()
     }
 
     func applicationWillTerminate(_: Notification) {
         statusBarManager?.stopServer()
+        EmbeddingServerService.shared.stopServer()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
