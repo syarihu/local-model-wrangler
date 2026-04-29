@@ -6,6 +6,7 @@ struct GeneralSettingsView: View {
     @State private var editBaseDirectory: String = ""
     @State private var editUvPath: String = ""
     @State private var editMlxVenvPath: String = ""
+    @State private var editStatusBarDisplayMode: StatusBarDisplayMode = .iconOnly
 
     var body: some View {
         Form {
@@ -35,6 +36,18 @@ struct GeneralSettingsView: View {
                 }
             }
 
+            Section("メニューバー表示") {
+                Picker("表示モード", selection: $editStatusBarDisplayMode) {
+                    ForEach(StatusBarDisplayMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                Text("画面が狭くてアイコンが隠れる場合は「アイコンのみ」を推奨")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
             if let error = appSettingsService.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -60,12 +73,14 @@ struct GeneralSettingsView: View {
         editBaseDirectory = appSettingsService.settings.baseDirectory
         editUvPath = appSettingsService.settings.uvPath
         editMlxVenvPath = appSettingsService.settings.mlxVenvPath
+        editStatusBarDisplayMode = appSettingsService.settings.statusBarDisplayMode
     }
 
     private func saveSettings() {
         appSettingsService.settings.baseDirectory = editBaseDirectory
         appSettingsService.settings.uvPath = editUvPath
         appSettingsService.settings.mlxVenvPath = editMlxVenvPath
+        appSettingsService.settings.statusBarDisplayMode = editStatusBarDisplayMode
         appSettingsService.save()
     }
 

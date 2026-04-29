@@ -8,6 +8,7 @@ class StatusBarManager: NSObject, ObservableObject {
     let processManager = ProcessManager()
     let mcpServerManager = MCPServerManager.shared
     let repoService = RepoService.shared
+    let appSettingsService = AppSettingsService.shared
 
     private var statusItem: NSStatusItem?
     private var settingsWindow: SettingsWindow?
@@ -38,6 +39,13 @@ class StatusBarManager: NSObject, ObservableObject {
             .sink { [weak self] _ in
                 self?.updateIcon()
                 self?.updateMenu()
+            }
+            .store(in: &cancellables)
+
+        appSettingsService.$settings
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateIcon()
             }
             .store(in: &cancellables)
     }
@@ -189,8 +197,6 @@ class StatusBarManager: NSObject, ObservableObject {
     private func updateIcon() {
         guard let button = statusItem?.button else { return }
 
-        button.image = nil
-
         let dotColor: NSColor
         switch processManager.status {
         case .running:
@@ -203,12 +209,27 @@ class StatusBarManager: NSObject, ObservableObject {
             dotColor = .systemRed
         }
 
-        let modelName = configService.selectedModel()?.alias ?? configService.selectedModel()?.name ?? ""
-        let title = NSMutableAttributedString(string: "\u{25CF} ", attributes: [.foregroundColor: dotColor])
-        if !modelName.isEmpty {
-            title.append(NSAttributedString(string: modelName))
+        let symbolConfig = NSImage.SymbolConfiguration(paletteColors: [dotColor])
+        let baseImage = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Local Agent Base")
+        button.image = baseImage?.withSymbolConfiguration(symbolConfig)
+        button.imagePosition = .imageLeading
+
+        switch appSettingsService.settings.statusBarDisplayMode {
+        case .iconOnly:
+            button.attributedTitle = NSAttributedString(string: "")
+        case .iconAndDot:
+            button.attributedTitle = NSAttributedString(
+                string: " \u{25CF}",
+                attributes: [.foregroundColor: dotColor]
+            )
+        case .iconAndModelName:
+            let modelName = configService.selectedModel()?.alias ?? configService.selectedModel()?.name ?? ""
+            let title = NSMutableAttributedString(string: " \u{25CF} ", attributes: [.foregroundColor: dotColor])
+            if !modelName.isEmpty {
+                title.append(NSAttributedString(string: modelName))
+            }
+            button.attributedTitle = title
         }
-        button.attributedTitle = title
     }
 
     // MARK: - Actions
