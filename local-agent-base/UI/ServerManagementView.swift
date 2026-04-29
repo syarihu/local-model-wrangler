@@ -155,7 +155,7 @@ private struct ServerCard: View {
             }
 
             if let port = repo.serverConfig?.port {
-                Text("127.0.0.1:\(port)")
+                Text("127.0.0.1:\(String(port))")
                     .font(.system(.caption, design: .monospaced))
                     .foregroundColor(.secondary)
             } else {
