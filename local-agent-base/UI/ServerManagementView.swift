@@ -237,7 +237,6 @@ private struct ServerCard: View {
         }
     }
 
-    @ViewBuilder
     private var actionRow: some View {
         HStack {
             switch repo.cloneStatus {
@@ -447,7 +446,6 @@ private struct ServerEditSheet: View {
         }
     }
 
-    @ViewBuilder
     private var cloneSection: some View {
         Section("クローン") {
             if let repo = repo {
