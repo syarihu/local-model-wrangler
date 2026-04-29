@@ -90,6 +90,16 @@ class ChatService: ObservableObject {
         sessions[idx].pendingContinuation = value
     }
 
+    private func failConversation(sessionID: UUID, content: String) {
+        let id = appendAssistantPlaceholder(sessionID: sessionID)
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let mIdx = sessions[idx].messages.firstIndex(where: { $0.id == id })
+        else { return }
+        sessions[idx].messages[mIdx].content = content
+        sessions[idx].messages[mIdx].completedAt = Date()
+        lastError = content
+    }
+
     // MARK: - Message helpers
 
     private func appendUserMessage(sessionID: UUID, content: String) {
@@ -303,13 +313,20 @@ class ChatService: ObservableObject {
         // Set up system prompt + tool definitions when targets are selected.
         var toolDefinitions: [[String: Any]]?
         if !targets.isEmpty {
-            ensureSystemPrompt(sessionID: sessionID, targets: targets)
-
             let client = MCPClient.shared
             if !client.isInitialized {
                 _ = await client.setup()
             }
-            if client.isInitialized, !client.tools.isEmpty {
+            if !client.isInitialized {
+                let detail = client.lastError ?? "サーバー管理タブで Local Code Explorer MCP を起動してください"
+                failConversation(
+                    sessionID: sessionID,
+                    content: "❌ MCPサーバーに接続できません\n\n\(detail)"
+                )
+                return
+            }
+            ensureSystemPrompt(sessionID: sessionID, targets: targets)
+            if !client.tools.isEmpty {
                 toolDefinitions = client.openAIToolDefinitions()
             }
         }
@@ -456,7 +473,7 @@ class ChatService: ObservableObject {
         }
 
         guard client.isInitialized else {
-            let err = "MCPサーバーに接続できません"
+            let err = "MCPサーバーに接続できません（サーバー管理タブで Local Code Explorer MCP を起動してください）"
             for call in calls {
                 if let mid = placeholders[call.id] {
                     updateToolMessage(sessionID: sessionID, messageID: mid, content: err)
