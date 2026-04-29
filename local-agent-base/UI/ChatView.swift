@@ -96,9 +96,9 @@ struct ChatView: View {
                 if shouldShowStatsBar {
                     statsBar
                 }
-                if let suggestions = slashSuggestions(for: session), !suggestions.isEmpty {
+                if !currentSlashSuggestions.isEmpty {
                     Divider()
-                    slashSuggestionsView(suggestions: suggestions, session: session)
+                    slashSuggestionsView(suggestions: currentSlashSuggestions, session: session)
                 }
                 inputArea
             }
@@ -438,9 +438,14 @@ struct ChatView: View {
                         .padding(.vertical, 6)
                         .allowsHitTesting(false)
                 }
-                ChatTextEditor(text: $inputText) {
-                    sendMessage()
-                }
+                ChatTextEditor(
+                    text: $inputText,
+                    onSend: { sendMessage() },
+                    slashActive: !currentSlashSuggestions.isEmpty,
+                    onSlashMove: { delta in moveSlashHighlight(by: delta) },
+                    onSlashCommit: { commitHighlightedSlash() },
+                    onSlashTab: { completeHighlightedSlash() }
+                )
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
             }
@@ -528,58 +533,130 @@ struct ChatView: View {
         return nil
     }
 
-    private func slashSuggestions(for session: ChatSession) -> [SlashCommand]? {
-        guard let parsed = slashQuery(in: inputText) else { return nil }
-        return slashCommands.match(query: parsed.name, targetIDs: session.targetIDs, limit: 8)
+    /// 現在の入力テキストとチャット session に対するサジェスト一覧。
+    /// `/cmd ` のように空白以降が始まっていて、cmd 部分が登録済みコマンド名と
+    /// 完全一致する場合は「ユーザーは選び終わって引数入力中」と判定して
+    /// サジェストを非表示にする (Tab 補完後の自然な挙動)。
+    private var currentSlashSuggestions: [SlashCommand] {
+        guard let sid = chatService.currentSessionID,
+              let session = chatService.session(id: sid),
+              let parsed = slashQuery(in: inputText) else { return [] }
+        let allCommands = slashCommands.commands(forTargetIDs: session.targetIDs)
+        let hasSpace = inputText.dropFirst().contains(where: { $0.isWhitespace })
+        if hasSpace, allCommands.contains(where: { $0.slashName == parsed.name }) {
+            return []
+        }
+        return slashCommands.match(query: parsed.name, targetIDs: session.targetIDs, limit: 200)
+    }
+
+    /// 候補数より大きくならないよう clamp した highlight。
+    private var clampedSlashHighlight: Int {
+        let count = currentSlashSuggestions.count
+        guard count > 0 else { return 0 }
+        return min(max(slashHighlightIndex, 0), count - 1)
+    }
+
+    /// 矢印キー上下で highlight を巻きまわしながら移動する。
+    private func moveSlashHighlight(by delta: Int) {
+        let count = currentSlashSuggestions.count
+        guard count > 0 else { return }
+        let base = clampedSlashHighlight
+        slashHighlightIndex = ((base + delta) % count + count) % count
+    }
+
+    /// Enter で highlight 中の候補を確定して送信する。サジェスト無しの時は false を
+    /// 返して呼び出し元 (ChatTextEditor) に通常の送信フローを継続させる。
+    private func commitHighlightedSlash() -> Bool {
+        let suggestions = currentSlashSuggestions
+        guard !suggestions.isEmpty else { return false }
+        guard let sid = chatService.currentSessionID,
+              let session = chatService.session(id: sid) else { return false }
+        let cmd = suggestions[clampedSlashHighlight]
+        selectSlashCommand(cmd, session: session)
+        return true
+    }
+
+    /// Tab で highlight 中のコマンド名を入力欄に補完。送信はせず、引数入力に
+    /// 移れるよう末尾に空白を入れる。空白入りの状態では currentSlashSuggestions が
+    /// 自動的に空配列を返すのでサジェストも閉じる。
+    private func completeHighlightedSlash() -> Bool {
+        let suggestions = currentSlashSuggestions
+        guard !suggestions.isEmpty else { return false }
+        let cmd = suggestions[clampedSlashHighlight]
+        inputText = "/\(cmd.slashName) "
+        slashHighlightIndex = 0
+        return true
     }
 
     private func slashSuggestionsView(suggestions: [SlashCommand], session: ChatSession) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, cmd in
-                Button {
-                    selectSlashCommand(cmd, session: session)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("/\(cmd.slashName)")
-                            .font(.system(.caption, design: .monospaced).bold())
-                            .foregroundColor(.primary)
-                        if let hint = cmd.argumentHint, !hint.isEmpty {
-                            Text(hint)
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundColor(.secondary)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, cmd in
+                        Button {
+                            selectSlashCommand(cmd, session: session)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("/\(cmd.slashName)")
+                                    .font(.system(.caption, design: .monospaced).bold())
+                                    .foregroundColor(.primary)
+                                if let hint = cmd.argumentHint, !hint.isEmpty {
+                                    Text(hint)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                }
+                                if cmd.scopeLabel == "project" {
+                                    Text("project")
+                                        .font(.caption2)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Color.accentColor.opacity(0.15))
+                                        .foregroundColor(.accentColor)
+                                        .cornerRadius(3)
+                                }
+                                Spacer()
+                                if let desc = cmd.description, !desc.isEmpty {
+                                    Text(desc)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(idx == clampedSlashHighlight ? Color.accentColor.opacity(0.15) : Color.clear)
+                            .contentShape(Rectangle())
                         }
-                        if cmd.scopeLabel == "project" {
-                            Text("project")
-                                .font(.caption2)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.15))
-                                .foregroundColor(.accentColor)
-                                .cornerRadius(3)
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            if hovering { slashHighlightIndex = idx }
                         }
-                        Spacer()
-                        if let desc = cmd.description, !desc.isEmpty {
-                            Text(desc)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
+                        .id(cmd.id)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(idx == slashHighlightIndex ? Color.accentColor.opacity(0.15) : Color.clear)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    if hovering { slashHighlightIndex = idx }
+                .padding(.vertical, 4)
+            }
+            .frame(maxHeight: 240)
+            .background(Color.secondary.opacity(0.05))
+            .onChange(of: slashHighlightIndex) { _, _ in
+                // 矢印キーで動かしたとき、ハイライト中の項目が常に画面内に
+                // 入るよう自動スクロールさせる。
+                let clamped = min(max(slashHighlightIndex, 0), suggestions.count - 1)
+                guard clamped >= 0, clamped < suggestions.count else { return }
+                withAnimation(.easeInOut(duration: 0.1)) {
+                    proxy.scrollTo(suggestions[clamped].id, anchor: .center)
+                }
+            }
+            .onChange(of: inputText) {
+                // クエリが変わって候補が縮んだら highlight を先頭に戻す。
+                slashHighlightIndex = 0
+                if let first = suggestions.first {
+                    proxy.scrollTo(first.id, anchor: .top)
                 }
             }
         }
-        .padding(.vertical, 4)
-        .background(Color.secondary.opacity(0.05))
     }
 
     private func selectSlashCommand(_ cmd: SlashCommand, session: ChatSession) {
@@ -653,6 +730,16 @@ struct ChatView: View {
 struct ChatTextEditor: NSViewRepresentable {
     @Binding var text: String
     var onSend: () -> Void
+    /// true の間、矢印キー上下と Enter は親の slash サジェスト操作にハイジャック
+    /// される。サジェストが消えてる時は通常のキー挙動 (cursor 移動・送信) に戻る。
+    var slashActive: Bool = false
+    /// delta = -1 (Up) / +1 (Down)。
+    var onSlashMove: (Int) -> Void = { _ in }
+    /// Enter で確定。true を返したら親が消費したと見なし、textView を空にする。
+    var onSlashCommit: () -> Bool = { false }
+    /// Tab で入力欄に補完。true を返したら親が消費したと見なす。textView の中身は
+    /// 親側 (binding) で書き換える前提なので、updateNSView の同期に任せる。
+    var onSlashTab: () -> Bool = { false }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -685,7 +772,13 @@ struct ChatTextEditor: NSViewRepresentable {
         return scrollView
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context _: Context) {
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        // SwiftUI は state 変更ごとにこの struct を作り直すが、Coordinator は
+        // makeCoordinator() の時の古い参照を保持し続ける。slashActive や
+        // onSlashCommit などの最新クロージャを反映させるため毎フレーム
+        // 上書きしないと矢印キー / Enter のハイジャックが効かない。
+        context.coordinator.parent = self
+
         guard let textView = scrollView.documentView as? NSTextView else { return }
         // IME変換中は書き戻しを止める（marked text を破壊して文字消失するため）
         if textView.hasMarkedText() { return }
@@ -709,6 +802,33 @@ struct ChatTextEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            // サジェスト表示中は矢印キー / Enter / Tab を親に流す。
+            if parent.slashActive {
+                switch commandSelector {
+                case #selector(NSResponder.moveUp(_:)):
+                    parent.onSlashMove(-1)
+                    return true
+                case #selector(NSResponder.moveDown(_:)):
+                    parent.onSlashMove(1)
+                    return true
+                case #selector(NSResponder.insertTab(_:)):
+                    if parent.onSlashTab() {
+                        return true
+                    }
+                case #selector(NSResponder.insertNewline(_:)):
+                    let shiftDown = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
+                    if shiftDown {
+                        textView.insertText("\n", replacementRange: textView.selectedRange())
+                        return true
+                    }
+                    if parent.onSlashCommit() {
+                        textView.string = ""
+                        parent.text = ""
+                        return true
+                    }
+                default: break
+                }
+            }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) {
                 let shiftDown = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
                 if shiftDown {
