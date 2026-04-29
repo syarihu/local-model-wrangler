@@ -472,6 +472,24 @@ private struct ServerCard: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
+        sandboxToggle
+    }
+
+    private var sandboxToggle: some View {
+        Toggle(isOn: Binding(
+            get: { processManager.sandboxEnabled },
+            set: { processManager.setSandboxEnabled($0) }
+        )) {
+            Label(
+                processManager.sandboxEnabled ? "Sandbox 有効" : "Sandbox 無効",
+                systemImage: processManager.sandboxEnabled ? "lock.shield.fill" : "lock.open"
+            )
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .tint(.blue)
+        .disabled(processManager.status != .stopped)
+        .help(processManager.status == .stopped ? "ネットワーク制限 (localhost のみ許可)" : "サーバー停止中のみ変更可能")
     }
 
     private var proxyHintView: some View {

@@ -179,7 +179,7 @@ struct SettingsFormView: View {
                     }
                 }
             case .generalSettings:
-                GeneralSettingsView(appSettingsService: AppSettingsService.shared, processManager: processManager)
+                GeneralSettingsView(appSettingsService: AppSettingsService.shared)
             case .serverManagement:
                 ServerManagementView(
                     repoService: RepoService.shared,

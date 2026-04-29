@@ -2,7 +2,6 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @ObservedObject var appSettingsService: AppSettingsService
-    @ObservedObject var processManager: ProcessManager
 
     @State private var editBaseDirectory: String = ""
     @State private var editUvPath: String = ""
@@ -34,13 +33,6 @@ struct GeneralSettingsView: View {
                     TextField("", text: $editMlxVenvPath)
                         .textFieldStyle(.roundedBorder)
                 }
-            }
-
-            Section("ネットワーク") {
-                Toggle("ネットワーク制限 (Sandbox)", isOn: Binding(
-                    get: { processManager.sandboxEnabled },
-                    set: { processManager.setSandboxEnabled($0) }
-                ))
             }
 
             if let error = appSettingsService.lastError {
