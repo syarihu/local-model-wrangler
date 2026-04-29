@@ -257,6 +257,25 @@ class EmbeddingServerService: ObservableObject {
         appendLog("[server] stopped")
     }
 
+    /// 同期版 — `applicationWillTerminate` 等、戻る前に確実に子プロセスを
+    /// 終了させたい場面用。`stopServer` の async dispatch だとアプリ終了に
+    /// レースで負けて孤立プロセスが残るリスクがあるため。
+    func stopServerSync(timeout: TimeInterval = 2.0) {
+        guard let proc = process else { return }
+        process = nil
+        status = .stopped
+        let pid = proc.processIdentifier
+        guard proc.isRunning else { return }
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(timeout)
+        while proc.isRunning, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            kill(pid, SIGKILL)
+        }
+    }
+
     // MARK: - Health
 
     private func checkHealth() async -> Bool {

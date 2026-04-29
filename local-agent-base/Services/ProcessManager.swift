@@ -208,6 +208,37 @@ class ProcessManager: ObservableObject {
         }
     }
 
+    /// 同期版 — `applicationWillTerminate` などアプリ終了前に確実に子プロセスを
+    /// 落としたい場面用。`stop` の async dispatch はアプリ自体が消えるとレースで
+    /// 負けて孤立プロセスが残るため、シャットダウン時はこちらを使う。
+    func stopSync(timeout: TimeInterval = 2.0) {
+        healthMonitor.stopMonitoring()
+        status = .stopped
+
+        let perProc = max(timeout / 2, 0.5)
+        if let proc = process {
+            process = nil
+            Self.terminateSync(proc, timeout: perProc)
+        }
+        if let backend = backendProcess {
+            backendProcess = nil
+            Self.terminateSync(backend, timeout: perProc)
+        }
+    }
+
+    private nonisolated static func terminateSync(_ proc: Process, timeout: TimeInterval) {
+        let pid = proc.processIdentifier
+        guard proc.isRunning else { return }
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(timeout)
+        while proc.isRunning, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            kill(pid, SIGKILL)
+        }
+    }
+
     private func cleanupProcess() {
         if let proc = process {
             process = nil

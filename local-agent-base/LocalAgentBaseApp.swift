@@ -39,8 +39,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_: Notification) {
-        statusBarManager?.stopServer()
-        EmbeddingServerService.shared.stopServer()
+        // アプリが消える前に子プロセスを確実に終了させる。各サブシステムには
+        // 1.5 秒の budget を渡し、合計でも 5 秒以内に収まるようにする
+        // (macOS の applicationWillTerminate のタイムアウトは 5-10 秒程度)。
+        EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
+        statusBarManager?.stopServerSync(timeout: 3.0)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {

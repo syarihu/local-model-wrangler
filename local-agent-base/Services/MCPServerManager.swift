@@ -157,6 +157,32 @@ class MCPServerManager: ObservableObject {
         }
     }
 
+    /// 同期版 — `applicationWillTerminate` で全 MCP サーバーを確実に落とす。
+    func stopAllSync(timeout: TimeInterval = 2.0) {
+        let count = max(processes.count, 1)
+        let perProc = max(timeout / Double(count), 0.3)
+        for repoID in Array(processes.keys) {
+            healthMonitor.stopMonitoring(id: "mcp-\(repoID)")
+            if let proc = processes.removeValue(forKey: repoID) {
+                serverStatuses[repoID] = .stopped
+                Self.terminateSync(proc, timeout: perProc)
+            }
+        }
+    }
+
+    private nonisolated static func terminateSync(_ proc: Process, timeout: TimeInterval) {
+        let pid = proc.processIdentifier
+        guard proc.isRunning else { return }
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(timeout)
+        while proc.isRunning, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            kill(pid, SIGKILL)
+        }
+    }
+
     // MARK: - Status
 
     func status(for repoID: String) -> ServerStatus {

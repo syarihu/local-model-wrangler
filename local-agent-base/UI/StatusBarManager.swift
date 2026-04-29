@@ -57,6 +57,15 @@ class StatusBarManager: NSObject, ObservableObject {
         mcpServerManager.stopAll()
     }
 
+    /// アプリ終了時に呼ぶ同期版。子プロセスを孤立させずに確実に終了させる。
+    func stopServerSync(timeout: TimeInterval = 2.0) {
+        let half = timeout / 2
+        if processManager.status == .running || processManager.status == .starting || processManager.status == .error {
+            processManager.stopSync(timeout: half)
+        }
+        mcpServerManager.stopAllSync(timeout: half)
+    }
+
     // MARK: - Menu
 
     private func createMenu() -> NSMenu {
