@@ -20,6 +20,15 @@ struct SettingsFormView: View {
                 Label("サーバー管理", systemImage: "server.rack")
             }
 
+            ChatView(
+                chatService: ChatService.shared,
+                processManager: processManager,
+                configService: configService
+            )
+            .tabItem {
+                Label("チャット", systemImage: "bubble.left.and.bubble.right")
+            }
+
             modelSettingsContent
                 .tabItem {
                     Label("モデル設定", systemImage: "cpu")
