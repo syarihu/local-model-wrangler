@@ -125,6 +125,45 @@ struct ServerManagementView: View {
         }
     }
 
+    @ViewBuilder
+    private var modelPicker: some View {
+        let modelEntries = configService.config.models.sorted { $0.value.name < $1.value.name }
+        Menu {
+            ForEach(modelEntries, id: \.key) { id, model in
+                Button {
+                    configService.selectModel(id)
+                } label: {
+                    HStack {
+                        if id == configService.selectedModelID {
+                            Image(systemName: "checkmark")
+                        }
+                        Text(model.name)
+                        Spacer()
+                        Text(model.isMLX ? "MLX" : "llama.cpp")
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "cpu")
+                    .foregroundColor(.accentColor)
+                if let model = configService.selectedModel() {
+                    Text(model.name)
+                        .fontWeight(.medium)
+                    Text(model.isMLX ? "MLX" : "llama.cpp")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("起動モデルを選択")
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
     private var llmSection: some View {
         let llamaCppRepos = llmServers.filter { $0.1.repoType == .llamaCpp }
         let proxyRepos = llmServers.filter { $0.1.repoType == .proxy }
@@ -136,6 +175,8 @@ struct ServerManagementView: View {
                 Text("llama.cpp / mlx_lm.server / MLX Proxy")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                Spacer()
+                modelPicker
             }
 
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
@@ -224,6 +265,15 @@ private struct ServerCard: View {
                 Text(repo.name)
                     .font(.headline)
                     .lineLimit(1)
+                if isActiveEngine {
+                    Text("使用中")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.15))
+                        .foregroundColor(.accentColor)
+                        .cornerRadius(4)
+                }
                 Spacer()
                 Button(action: onEdit) {
                     Image(systemName: "pencil")
@@ -264,9 +314,21 @@ private struct ServerCard: View {
         .background(Color(nsColor: .controlBackgroundColor))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                .stroke(
+                    isActiveEngine ? Color.accentColor : Color.secondary.opacity(0.25),
+                    lineWidth: isActiveEngine ? 1.5 : 1
+                )
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var isActiveEngine: Bool {
+        guard let model = configService.selectedModel() else { return false }
+        switch repo.repoType {
+        case .llamaCpp: return !model.isMLX
+        case .proxy: return model.isMLX && processManager.useMLXProxy
+        case .mcpServer, .other: return false
+        }
     }
 
     @ViewBuilder
@@ -482,6 +544,15 @@ private struct MLXBackendCard: View {
                 Text("mlx_lm.server")
                     .font(.headline)
                     .lineLimit(1)
+                if isActiveEngine {
+                    Text("使用中")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.15))
+                        .foregroundColor(.accentColor)
+                        .cornerRadius(4)
+                }
                 Spacer()
             }
 
@@ -511,9 +582,16 @@ private struct MLXBackendCard: View {
         .background(Color(nsColor: .controlBackgroundColor))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                .stroke(
+                    isActiveEngine ? Color.accentColor : Color.secondary.opacity(0.25),
+                    lineWidth: isActiveEngine ? 1.5 : 1
+                )
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var isActiveEngine: Bool {
+        configService.selectedModel()?.isMLX == true
     }
 
     @ViewBuilder
