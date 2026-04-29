@@ -116,7 +116,7 @@ struct ServerManagementView: View {
     }
 
     private func startAllServers() {
-        for (id, repo) in dashboardRepos where repo.serverConfig != nil {
+        for (id, repo) in dashboardRepos where repo.serverConfig != nil && repo.repoType != .proxy {
             mcpServerManager.startServer(repoID: id)
         }
     }
@@ -208,7 +208,7 @@ private struct ServerCard: View {
             .font(.caption2)
             .foregroundColor(.secondary)
         case .cloned:
-            if repo.serverConfig != nil {
+            if repo.serverConfig != nil, repo.repoType != .proxy {
                 let status = mcpServerManager.status(for: repoID)
                 HStack(spacing: 4) {
                     Circle()
@@ -258,7 +258,11 @@ private struct ServerCard: View {
             case .cloning:
                 ProgressView().controlSize(.small)
             case .cloned:
-                if repo.serverConfig != nil {
+                if repo.repoType == .proxy {
+                    Text("MLXモデル起動時に自動起動")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else if repo.serverConfig != nil {
                     serverToggleButton
                 } else {
                     Text("モデル設定から起動")
@@ -378,7 +382,11 @@ private struct ServerEditSheet: View {
                 }
 
                 if hasServerConfig {
-                    serverStatusSection
+                    if editRepoType == .proxy {
+                        proxyAutoStartHintSection
+                    } else {
+                        serverStatusSection
+                    }
                     serverConfigSection
                     envVarsSection
                 }
@@ -531,6 +539,14 @@ private struct ServerEditSheet: View {
                 Spacer()
                 serverStartStopButton
             }
+        }
+    }
+
+    private var proxyAutoStartHintSection: some View {
+        Section("サーバー状態") {
+            Label("MLXモデルの起動プロセスから自動で立ち上がります（一般設定の MLX Proxy を有効化してください）", systemImage: "info.circle")
+                .font(.callout)
+                .foregroundColor(.secondary)
         }
     }
 
