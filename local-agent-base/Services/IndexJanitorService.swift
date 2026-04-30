@@ -131,6 +131,23 @@ class IndexJanitorService: ObservableObject {
         }
     }
 
+    /// 指定 target に対して、ディスクの現状と既存チャンクの mtime を比較して
+    /// 「変わった / 新規 / 削除」のファイルを検出し、dirty queue に積む。
+    /// 重い処理 (全ファイル走査) なので detached で動かして MainActor を専有しない。
+    private func scheduleStaleCheck(for target: ExplorationTarget) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let stale = await self.indexService.detectStaleFiles(in: target)
+            guard !stale.isEmpty else { return }
+            for url in stale {
+                self.dirtyFiles[target.id, default: []].insert(url)
+            }
+            // 編集の波 settle 判定をスキップさせるため、lastEventAt は意図的に
+            // 「十分過去」に倒す。次の tick で即 drain される。
+            self.lastEventAt[target.id] = Date(timeIntervalSinceNow: -3600)
+        }
+    }
+
     private static func relativePath(from root: URL, to file: URL) -> String {
         let rootPath = root.standardizedFileURL.path
         let filePath = file.standardizedFileURL.path
@@ -161,6 +178,11 @@ class IndexJanitorService: ObservableObject {
             }
             watcher.start()
             watchers[target.id] = watcher
+
+            // 新しく watch を始める = 「アプリ起動直後」or「target が今 indexed になった」
+            // タイミングなので、ディスクと保存済みチャンクの mtime を突き合わせて、
+            // FSEvents が拾えなかった変更を dirty queue に積む。
+            scheduleStaleCheck(for: target)
         }
         // indexed じゃなくなった / target 自体消えた → watcher 停止
         let activeIDs = Set(targetService.targets

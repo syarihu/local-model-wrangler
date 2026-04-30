@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// プロジェクト探索対象のコードを意味検索可能にするインデックスサービス。
@@ -132,6 +133,10 @@ class SemanticIndexService: ObservableObject {
             indexingChunkCount = 0
         }
 
+        // 既存のチャンクから content hash → vector のキャッシュを先に作っておく。
+        // ブランチ切替後の再インデックス等で、内容が同じチャンクは embed を省ける。
+        let hashCache = buildHashCache()
+
         // 既存のチャンクを削除して再インデックス
         chunks.removeAll { $0.targetID == target.id }
 
@@ -154,7 +159,8 @@ class SemanticIndexService: ObservableObject {
                 let chunksFromFile = try await indexFile(
                     fileURL: fileURL,
                     rootURL: rootURL,
-                    targetID: target.id
+                    targetID: target.id,
+                    cache: hashCache
                 )
                 newChunks.append(contentsOf: chunksFromFile)
                 indexingChunkCount += chunksFromFile.count
@@ -206,6 +212,11 @@ class SemanticIndexService: ObservableObject {
         isReindexingIncremental = true
         defer { isReindexingIncremental = false }
 
+        // 差分 reindex でもハッシュキャッシュを使う。たとえばファイルを編集して
+        // 戻した (revert) 場合、旧チャンクの hash と新チャンクの hash が一致するので
+        // embed call ゼロで済む。
+        let hashCache = buildHashCache()
+
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
         var produced: [IndexedChunk] = []
         for fileURL in urls {
@@ -224,7 +235,8 @@ class SemanticIndexService: ObservableObject {
                 let chunksFromFile = try await indexFile(
                     fileURL: fileURL,
                     rootURL: rootURL,
-                    targetID: target.id
+                    targetID: target.id,
+                    cache: hashCache
                 )
                 produced.append(contentsOf: chunksFromFile)
             } catch {
@@ -236,6 +248,66 @@ class SemanticIndexService: ObservableObject {
         chunks.append(contentsOf: produced)
         totalChunks = chunks.count
         save()
+    }
+
+    /// アプリ起動時 / target が再 indexed になった直後等に、ディスクの現状と保持
+    /// チャンクの mtime を比較して「アプリ落ちてた間に変わった / 新しく増えた / 削除
+    /// された」ファイルを検出する。実 reindex はせず、対象 URL の配列を返すので、
+    /// 呼び出し側は `IndexJanitorService` の dirty queue に積んで通常の idle 経路で
+    /// 処理させる。
+    /// - 重い (大規模リポでファイル走査) ので detached で呼ぶこと
+    func detectStaleFiles(in target: ExplorationTarget) async -> [URL] {
+        guard indexedTargetIDs.contains(target.id) else { return [] }
+        let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
+
+        // target に紐付く chunks から「ファイル毎の (代表的な) mtime」を構築。
+        // 同一ファイル内の chunks は同じ mtime のはずだが、整合性が崩れててもよう
+        // 最大値を採用する。
+        var storedMtime: [String: TimeInterval] = [:]
+        for chunk in chunks where chunk.targetID == target.id {
+            if let mtime = chunk.fileMtime {
+                let current = storedMtime[chunk.relativePath] ?? 0
+                if mtime > current { storedMtime[chunk.relativePath] = mtime }
+            } else if storedMtime[chunk.relativePath] == nil {
+                // mtime 未保存の旧チャンクはとにかく再評価対象なので 0 を入れて
+                // 後段で必ず差分扱いにする
+                storedMtime[chunk.relativePath] = 0
+            }
+        }
+
+        let snapshot = storedMtime
+        let files = await Task.detached(priority: .utility) {
+            Self.collectFilesNonIsolated(under: rootURL)
+        }.value
+
+        var stale: [URL] = []
+        var seenPaths: Set<String> = []
+        for fileURL in files {
+            let rel = relativePath(from: rootURL, to: fileURL)
+            seenPaths.insert(rel)
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                  let date = attrs[.modificationDate] as? Date
+            else {
+                // 取れないファイルはとりあえず差分扱いにして再 embed させる
+                stale.append(fileURL)
+                continue
+            }
+            let currentMtime = date.timeIntervalSince1970
+            if let stored = snapshot[rel] {
+                // mtime 一致なら未変更とみなす
+                if abs(stored - currentMtime) < 0.001 { continue }
+                stale.append(fileURL)
+            } else {
+                // 既存チャンクが無い = 新規ファイル
+                stale.append(fileURL)
+            }
+        }
+
+        // 削除検知: 既存チャンクのパスがディスクに無い → reindex 対象 (削除のため)
+        for path in snapshot.keys where !seenPaths.contains(path) {
+            stale.append(rootURL.appendingPathComponent(path))
+        }
+        return stale
     }
 
     func removeTarget(_ target: ExplorationTarget) {
@@ -252,9 +324,15 @@ class SemanticIndexService: ObservableObject {
         save()
     }
 
-    private func indexFile(fileURL: URL, rootURL: URL, targetID: UUID) async throws -> [IndexedChunk] {
+    private func indexFile(
+        fileURL: URL,
+        rootURL: URL,
+        targetID: UUID,
+        cache: [String: [Float]] = [:]
+    ) async throws -> [IndexedChunk] {
         let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         if let size = attrs[.size] as? Int, size > Self.maxFileBytes { return [] }
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970
 
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
         // バイナリ検出 (頭8KBに NUL byte があれば skip)
@@ -283,8 +361,16 @@ class SemanticIndexService: ObservableObject {
                 if lineEnd >= lines.count { break }
                 continue
             }
-            // 埋め込み生成
-            let vector = try await embed(chunkText)
+            // コンテンツハッシュキャッシュ — 同じ内容のチャンクが既存 DB にあれば
+            // vector を再利用して embed call を省く。ブランチ切替・revert・worktree
+            // 跨ぎでヒット率が高くなる。
+            let hash = Self.sha256(chunkText)
+            let vector: [Float]
+            if let cached = cache[hash] {
+                vector = cached
+            } else {
+                vector = try await embed(chunkText)
+            }
             let chunk = IndexedChunk(
                 id: UUID(),
                 targetID: targetID,
@@ -293,13 +379,36 @@ class SemanticIndexService: ObservableObject {
                 startLine: lineStart + 1,
                 endLine: lineEnd,
                 content: chunkText,
-                vector: vector
+                vector: vector,
+                contentHash: hash,
+                fileMtime: mtime
             )
             chunks.append(chunk)
             lineStart += Self.chunkLines - Self.overlapLines
             if lineEnd >= lines.count { break }
         }
         return chunks
+    }
+
+    /// 既存 chunks 全体から `contentHash → vector` の辞書を作る。`indexFile` 呼び出し
+    /// 前に 1 度作って渡すと、O(N) ルックアップで embed call を skip できる。target を
+    /// 跨いで共有 (別 target で同じファイル内容があれば再利用) するため target で絞らない。
+    private func buildHashCache() -> [String: [Float]] {
+        var cache: [String: [Float]] = [:]
+        cache.reserveCapacity(chunks.count)
+        for chunk in chunks {
+            guard let hash = chunk.contentHash else { continue }
+            if cache[hash] == nil {
+                cache[hash] = chunk.vector
+            }
+        }
+        return cache
+    }
+
+    /// SHA256 を 16 進文字列で返す。CryptoKit は macOS 10.15+。
+    nonisolated static func sha256(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Search
@@ -568,6 +677,53 @@ struct IndexedChunk: Codable {
     let endLine: Int
     let content: String
     let vector: [Float]
+    /// チャンク本文の SHA256 (16 進)。コンテンツハッシュキャッシュ用 — 同じ内容の
+    /// チャンクが既に index されてれば vector 再利用で embed call 不要。古いデータ
+    /// との互換のため optional。nil のチャンクは cache miss 扱いで再 embed まで保持。
+    let contentHash: String?
+    /// 取り込み時のファイル mtime (epoch 秒)。起動時 catchup で「アプリ落ちてた間に
+    /// 変わったファイル」を検出するのに使う。古いデータとの互換のため optional。
+    let fileMtime: TimeInterval?
+
+    init(
+        id: UUID,
+        targetID: UUID,
+        relativePath: String,
+        absolutePath: String,
+        startLine: Int,
+        endLine: Int,
+        content: String,
+        vector: [Float],
+        contentHash: String? = nil,
+        fileMtime: TimeInterval? = nil
+    ) {
+        self.id = id
+        self.targetID = targetID
+        self.relativePath = relativePath
+        self.absolutePath = absolutePath
+        self.startLine = startLine
+        self.endLine = endLine
+        self.content = content
+        self.vector = vector
+        self.contentHash = contentHash
+        self.fileMtime = fileMtime
+    }
+
+    init(from decoder: Decoder) throws {
+        // 古い JSON (contentHash / fileMtime なし) を decode するため、新規フィールドは
+        // `decodeIfPresent` で nil 許容。
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        targetID = try c.decode(UUID.self, forKey: .targetID)
+        relativePath = try c.decode(String.self, forKey: .relativePath)
+        absolutePath = try c.decode(String.self, forKey: .absolutePath)
+        startLine = try c.decode(Int.self, forKey: .startLine)
+        endLine = try c.decode(Int.self, forKey: .endLine)
+        content = try c.decode(String.self, forKey: .content)
+        vector = try c.decode([Float].self, forKey: .vector)
+        contentHash = try c.decodeIfPresent(String.self, forKey: .contentHash)
+        fileMtime = try c.decodeIfPresent(TimeInterval.self, forKey: .fileMtime)
+    }
 }
 
 struct SearchResult {
