@@ -137,6 +137,13 @@ struct LogPanelView: View {
                     .id("logTail")
             }
             .background(Color(nsColor: .textBackgroundColor))
+            .task {
+                // パネルを開いた直後は最後の行が見える状態で表示。`onAppear` だと
+                // ScrollView の layout が完了してない瞬間に発火することがあって
+                // scroll が効かないので、1 フレーム待ってから呼ぶ。
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                proxy.scrollTo("logTail", anchor: .bottom)
+            }
             .onChange(of: currentLines.count) { _, _ in
                 withAnimation(.linear(duration: 0.1)) {
                     proxy.scrollTo("logTail", anchor: .bottom)
