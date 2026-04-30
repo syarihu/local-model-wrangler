@@ -13,12 +13,11 @@ class SemanticIndexService: ObservableObject {
     private static let chunkLines = 50
     private static let overlapLines = 5
     private static let maxFileBytes = 500 * 1024
-    /// 1 チャンクの上限文字数。EmbeddingGemma の context 上限が ~2048 token な
-    /// ので、英語平均 6 chars/token で 12K chars だと上限ギリギリ、日本語・CJK・
-    /// 記号多めのコードでは余裕で超えて 500 になる。1024 token 相当に抑えて
-    /// 全チャンクが安全に通るようにしておく。minified JS / base64 / 1 行数千
-    /// 文字みたいな極端入力は引き続きこのフィルタでスキップ。
-    private static let maxChunkChars = 6 * 1024
+    /// 1 チャンクの上限文字数。embedding server (`--ctx-size 8192` 相当) を
+    /// 超える長文を投げ込むとサーバーがストールするケースがあるので、
+    /// minified JS / base64 / 1行数千文字のテストデータみたいな入力で
+    /// indexing が固まらないよう事前にスキップする。
+    private static let maxChunkChars = 12 * 1024
     nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
@@ -120,17 +119,6 @@ class SemanticIndexService: ObservableObject {
         indexingFilesTotal = 0
         indexingChunkCount = 0
         lastError = nil
-
-        // フルインデックスは CPU 実行が分単位で重いので、開始/終了の前後で
-        // 埋め込みサーバーを GPU モードに昇格させる。VRAM をチャットと取り合う
-        // のを避けるため、チャット llama-server は indexing 中だけ stop し、
-        // 終わったら復帰させる (ユーザーが起動状態だった場合のみ)。
-        let chatModel = ConfigService.shared.selectedModel()
-        let chatProcessManager = ProcessManager.shared
-        let chatWasRunning = chatProcessManager.status == .running ||
-            chatProcessManager.status == .starting
-
-        // GPU 起動失敗時の早期 return でも cleanup が走るよう defer を先に登録。
         defer {
             isIndexing = false
             indexingTargetName = nil
@@ -139,36 +127,7 @@ class SemanticIndexService: ObservableObject {
             indexingFilesDone = 0
             indexingFilesTotal = 0
             indexingChunkCount = 0
-
-            // CPU モード復帰 + chat 再起動を fire-and-forget。失敗しても
-            // ユーザーは UI から手動再起動できるので block しない。
-            Task { @MainActor in
-                await EmbeddingServerService.shared.restartInMode(.cpu)
-                if chatWasRunning, let model = chatModel {
-                    chatProcessManager.start(model: model)
-                }
-            }
         }
-
-        if chatWasRunning {
-            indexingCurrentFile = "チャットサーバーを停止中..."
-            chatProcessManager.stop()
-            // 子プロセスが Metal を解放するまでの猶予。stop は async dispatch で
-            // 終了するので、即 GPU で起動すると VRAM が一瞬重なってロード失敗
-            // するケースを避ける。
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-        }
-        indexingCurrentFile = "埋め込みサーバーを GPU モードで起動中..."
-        await EmbeddingServerService.shared.restartInMode(.gpu)
-        if EmbeddingServerService.shared.status != .running {
-            if case let .error(msg) = EmbeddingServerService.shared.status {
-                lastError = "埋め込みサーバーの GPU 起動に失敗: \(msg)"
-            } else {
-                lastError = "埋め込みサーバーが GPU モードで起動しませんでした"
-            }
-            return
-        }
-        indexingCurrentFile = "ファイル一覧を収集中..."
 
         // 既存のチャンクを削除して再インデックス
         chunks.removeAll { $0.targetID == target.id }

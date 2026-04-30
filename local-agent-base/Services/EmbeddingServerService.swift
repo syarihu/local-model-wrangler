@@ -11,14 +11,6 @@ enum EmbeddingServerStatus: Equatable {
     case error(String)
 }
 
-/// 埋め込みサーバーの GPU/CPU 切替モード。
-/// 普段は `.cpu` で常駐し (チャット側 GPU と取り合わない)、フルインデックス
-/// 実行時のみ `.gpu` に昇格させて高速化する。
-enum EmbeddingMode {
-    case cpu
-    case gpu
-}
-
 /// 埋め込み専用 llama-server プロセスのライフサイクル管理。
 ///
 /// チャット用 llama.cpp とは別ポート (8081) で常駐し、`/v1/embeddings` 経由
@@ -31,7 +23,6 @@ class EmbeddingServerService: ObservableObject {
     static let port = 8081
 
     @Published private(set) var status: EmbeddingServerStatus = .disabled
-    @Published private(set) var mode: EmbeddingMode = .cpu
     @Published private(set) var lastError: String?
     @Published private(set) var logLines: [String] = []
 
@@ -175,7 +166,7 @@ class EmbeddingServerService: ObservableObject {
 
     // MARK: - Server lifecycle
 
-    func startServer(mode: EmbeddingMode = .cpu) {
+    func startServer() {
         guard process?.isRunning != true else { return }
         let settings = appSettings.settings
         guard settings.semanticSearchState == .enabled else { return }
@@ -194,11 +185,6 @@ class EmbeddingServerService: ObservableObject {
 
         clearPort(Self.port)
 
-        // モード別の `--n-gpu-layers`。GPU モードは Metal にフル offload して
-        // フルインデックスを高速化、CPU モードはチャット側 Metal と取り合わない。
-        let nGpuLayers: String = (mode == .gpu) ? "999" : "0"
-        self.mode = mode
-
         let proc = Process()
         proc.executableURL = serverURL
         proc.arguments = [
@@ -206,7 +192,7 @@ class EmbeddingServerService: ObservableObject {
             "--port", String(Self.port),
             "--embeddings",
             "--threads", "4",
-            "--n-gpu-layers", nGpuLayers,
+            "--n-gpu-layers", "0", // CPU 専用でチャット用 GPU と取り合わない
             "--ctx-size", "8192"
         ]
 
@@ -223,7 +209,7 @@ class EmbeddingServerService: ObservableObject {
             try proc.run()
             process = proc
             status = .starting
-            appendLog("[server] starting on port \(Self.port) with \(modelURL.lastPathComponent) (mode: \(mode == .gpu ? "GPU" : "CPU"))")
+            appendLog("[server] starting on port \(Self.port) with \(modelURL.lastPathComponent)")
 
             // 軽くヘルスチェックして running に遷移
             Task { @MainActor in
@@ -245,31 +231,6 @@ class EmbeddingServerService: ObservableObject {
         } catch {
             status = .error("起動に失敗しました: \(error.localizedDescription)")
             process = nil
-        }
-    }
-
-    /// 指定モードへの切替が必要な場合のみ stop → start し、ヘルスチェックが通る
-    /// (もしくはエラー確定する) まで await する。フルインデックス開始/終了の
-    /// タイミングで `SemanticIndexService` から呼ぶ。
-    func restartInMode(_ mode: EmbeddingMode, healthTimeout: TimeInterval = 30) async {
-        let needsRestart = (process?.isRunning != true) || self.mode != mode
-        if !needsRestart { return }
-
-        if process?.isRunning == true {
-            stopServer()
-            // stopServer() は内部で async dispatch して terminate するので、
-            // 子プロセスが実際に消えるまで少し待つ。port が握られたままだと
-            // 直後の startServer の bind が失敗する。
-            try? await Task.sleep(nanoseconds: 800_000_000)
-        }
-
-        startServer(mode: mode)
-
-        let deadline = Date().addingTimeInterval(healthTimeout)
-        while Date() < deadline {
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            if status == .running { return }
-            if case .error = status { return }
         }
     }
 
