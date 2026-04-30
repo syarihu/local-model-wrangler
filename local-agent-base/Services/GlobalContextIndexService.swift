@@ -62,17 +62,27 @@ final class GlobalContextIndexService: ObservableObject {
         }
     }
 
+    /// SemanticIndexService の save() と同じく、JSON エンコード+書き込みを
+    /// バックグラウンドに逃がす。CLAUDE.md だけならサイズ小さいけど global+多数
+    /// プロジェクトの index がたまるとそれなりに重くなるので念のため対称的に。
     private func save() {
+        let snapshot = chunks
+        let url = storeURL
         let dir = PathResolver.embeddingsDirectoryURL(for: appSettings.settings)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        do {
-            let store = ContextStore(version: 1, chunks: chunks)
-            let data = try JSONEncoder().encode(store)
-            try data.write(to: storeURL, options: .atomic)
-        } catch {
-            lastError = "グローバルインデックスの保存に失敗: \(error.localizedDescription)"
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                if !FileManager.default.fileExists(atPath: dir.path) {
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                }
+                let store = ContextStore(version: 1, chunks: snapshot)
+                let data = try JSONEncoder().encode(store)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                let message = "グローバルインデックスの保存に失敗: \(error.localizedDescription)"
+                await MainActor.run { [weak self] in
+                    self?.lastError = message
+                }
+            }
         }
     }
 

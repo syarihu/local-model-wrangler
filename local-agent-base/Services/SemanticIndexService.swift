@@ -18,7 +18,7 @@ class SemanticIndexService: ObservableObject {
     /// minified JS / base64 / 1行数千文字のテストデータみたいな入力で
     /// indexing が固まらないよう事前にスキップする。
     private static let maxChunkChars = 12 * 1024
-    private static let allowedExtensions: Set<String> = [
+    nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
         "md", "yaml", "yml", "toml", "json", "txt", "sh"
@@ -69,17 +69,29 @@ class SemanticIndexService: ObservableObject {
         }
     }
 
+    /// 巨大な chunks 配列を JSON にエンコードしてディスクに書く処理は数百MB
+    /// 規模になるとメインスレッドを数秒固める。snapshot をとってバックグラウンド
+    /// に投げる fire-and-forget 方式にし、UI を止めない。100 チャンクごとに
+    /// 走るので一部 race して旧 snapshot が後勝ちする可能性は理論上あるが、
+    /// 直後の save がすぐ正しい状態を上書きするので実害は無視できる。
     private func save() {
+        let snapshot = chunks
+        let url = storeURL
         let dir = PathResolver.embeddingsDirectoryURL(for: appSettings.settings)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        do {
-            let store = IndexStore(version: 1, chunks: chunks)
-            let data = try JSONEncoder().encode(store)
-            try data.write(to: storeURL, options: .atomic)
-        } catch {
-            lastError = "インデックスの保存に失敗: \(error.localizedDescription)"
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                if !FileManager.default.fileExists(atPath: dir.path) {
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                }
+                let store = IndexStore(version: 1, chunks: snapshot)
+                let data = try JSONEncoder().encode(store)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                let message = "インデックスの保存に失敗: \(error.localizedDescription)"
+                await MainActor.run { [weak self] in
+                    self?.lastError = message
+                }
+            }
         }
     }
 
@@ -105,7 +117,11 @@ class SemanticIndexService: ObservableObject {
         chunks.removeAll { $0.targetID == target.id }
 
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
-        let files = collectFiles(under: rootURL)
+        // collectFiles は git ls-files を waitUntilExit() で同期待ちするので、
+        // 大規模リポだとメインスレッドが数秒固まる。バックグラウンドに逃がす。
+        let files = await Task.detached(priority: .utility) {
+            Self.collectFilesNonIsolated(under: rootURL)
+        }.value
 
         var newChunks: [IndexedChunk] = []
         var sinceLastSave = 0
@@ -292,18 +308,18 @@ class SemanticIndexService: ObservableObject {
         return filePath
     }
 
-    private func collectFiles(under root: URL) -> [URL] {
-        // git リポジトリなら `git ls-files` で gitignore を尊重した一覧を取得。
-        // 非 git ディレクトリでは従来の FileManager 走査にフォールバック。
-        if let gitFiles = gitTrackedFiles(under: root) {
+    /// メインスレッドからもバックグラウンドからも呼べる版。グローバル状態を
+    /// 触らないので nonisolated にして Task.detached から呼べるようにする。
+    nonisolated static func collectFilesNonIsolated(under root: URL) -> [URL] {
+        if let gitFiles = gitTrackedFilesNonIsolated(under: root) {
             return gitFiles
         }
-        return fallbackFileWalk(under: root)
+        return fallbackFileWalkNonIsolated(under: root)
     }
 
     /// `git ls-files -co --exclude-standard` で「追跡 + 未追跡だが gitignore 対象外」の
     /// ファイル一覧を取得。.gitignore / .git/info/exclude / グローバル gitignore すべて尊重。
-    private func gitTrackedFiles(under root: URL) -> [URL]? {
+    nonisolated static func gitTrackedFilesNonIsolated(under root: URL) -> [URL]? {
         let gitDir = root.appendingPathComponent(".git")
         guard FileManager.default.fileExists(atPath: gitDir.path) else { return nil }
 
@@ -340,7 +356,7 @@ class SemanticIndexService: ObservableObject {
         return files
     }
 
-    private func fallbackFileWalk(under root: URL) -> [URL] {
+    nonisolated static func fallbackFileWalkNonIsolated(under root: URL) -> [URL] {
         let ignored: Set = [
             "node_modules", "Pods", "build", "dist", "target",
             "DerivedData", "__pycache__", "vendor"
