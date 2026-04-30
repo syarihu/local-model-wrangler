@@ -40,6 +40,14 @@ class SemanticIndexService: ObservableObject {
     @Published private(set) var isIndexing: Bool = false
     @Published private(set) var indexingTargetName: String?
     @Published private(set) var indexingProgress: Double = 0
+    /// 今 embed してるファイル (target からの相対パス)。UI で「動いてる」が
+    /// 見えるようリアルタイム更新する。
+    @Published private(set) var indexingCurrentFile: String?
+    /// 今回の indexing run で処理したファイル数 / 全ファイル数。
+    @Published private(set) var indexingFilesDone: Int = 0
+    @Published private(set) var indexingFilesTotal: Int = 0
+    /// 今回の run で追加したチャンク数。
+    @Published private(set) var indexingChunkCount: Int = 0
     @Published private(set) var lastError: String?
 
     private var chunks: [IndexedChunk] = []
@@ -106,11 +114,19 @@ class SemanticIndexService: ObservableObject {
         isIndexing = true
         indexingTargetName = target.name
         indexingProgress = 0
+        indexingCurrentFile = nil
+        indexingFilesDone = 0
+        indexingFilesTotal = 0
+        indexingChunkCount = 0
         lastError = nil
         defer {
             isIndexing = false
             indexingTargetName = nil
             indexingProgress = 0
+            indexingCurrentFile = nil
+            indexingFilesDone = 0
+            indexingFilesTotal = 0
+            indexingChunkCount = 0
         }
 
         // 既存のチャンクを削除して再インデックス
@@ -123,11 +139,14 @@ class SemanticIndexService: ObservableObject {
             Self.collectFilesNonIsolated(under: rootURL)
         }.value
 
+        indexingFilesTotal = files.count
         var newChunks: [IndexedChunk] = []
         var sinceLastSave = 0
         for (idx, fileURL) in files.enumerated() {
             if Task.isCancelled { break }
             indexingProgress = Double(idx) / Double(max(files.count, 1))
+            indexingFilesDone = idx
+            indexingCurrentFile = relativePath(from: rootURL, to: fileURL)
             do {
                 let chunksFromFile = try await indexFile(
                     fileURL: fileURL,
@@ -135,6 +154,7 @@ class SemanticIndexService: ObservableObject {
                     targetID: target.id
                 )
                 newChunks.append(contentsOf: chunksFromFile)
+                indexingChunkCount += chunksFromFile.count
                 sinceLastSave += chunksFromFile.count
                 // 大規模リポでクラッシュ / 強制終了しても進捗が消えないよう、
                 // 100 チャンクごとに中間 save。
@@ -152,6 +172,7 @@ class SemanticIndexService: ObservableObject {
                 continue
             }
         }
+        indexingFilesDone = files.count
 
         chunks.append(contentsOf: newChunks)
         totalChunks = chunks.count

@@ -1709,10 +1709,26 @@ private struct EmbeddingIndexSheet: View {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text("インデックス中: \(indexService.indexingTargetName ?? "")")
-                            .font(.caption)
+                            .font(.caption.bold())
+                        Spacer()
+                        if indexService.indexingFilesTotal > 0 {
+                            Text("\(indexService.indexingFilesDone)/\(indexService.indexingFilesTotal) ファイル · \(indexService.indexingChunkCount) チャンク")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if let current = indexService.indexingCurrentFile {
+                        Text(current)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     ProgressView(value: indexService.indexingProgress)
                         .controlSize(.small)
+                    Text("EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
