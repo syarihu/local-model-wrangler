@@ -196,6 +196,8 @@ class SemanticIndexService: ObservableObject {
         totalChunks = chunks.count
         indexedTargetIDs.insert(target.id)
         save()
+        // 永続ハッシュキャッシュもまとめて永続化。次回ブランチ往復時に効く。
+        EmbeddingCacheService.shared.save()
 
         // index 完了直後に janitor が watcher を立ち上げられるよう refresh。
         // これが無いと最大 30 秒分のファイル変更を取りこぼす可能性がある。
@@ -266,6 +268,7 @@ class SemanticIndexService: ObservableObject {
         chunks.append(contentsOf: produced)
         totalChunks = chunks.count
         save()
+        EmbeddingCacheService.shared.save()
     }
 
     /// アプリ起動時 / target が再 indexed になった直後等に、ディスクの現状と保持
@@ -379,15 +382,20 @@ class SemanticIndexService: ObservableObject {
                 if lineEnd >= lines.count { break }
                 continue
             }
-            // コンテンツハッシュキャッシュ — 同じ内容のチャンクが既存 DB にあれば
-            // vector を再利用して embed call を省く。ブランチ切替・revert・worktree
-            // 跨ぎでヒット率が高くなる。
+            // コンテンツハッシュキャッシュ — 3 層構造:
+            //   1. 引数 cache (現セッション内、現存 chunks から構築) ← 最速
+            //   2. EmbeddingCacheService (永続グローバル、ブランチ往復用) ← 高速
+            //   3. embedding server に問い合わせ ← 100ms/chunk
+            // ブランチ切替・revert・worktree 跨ぎでヒット率が高くなる。
             let hash = Self.sha256(chunkText)
             let vector: [Float]
             if let cached = cache[hash] {
                 vector = cached
+            } else if let persisted = EmbeddingCacheService.shared.get(hash) {
+                vector = persisted
             } else {
                 vector = try await embed(chunkText)
+                EmbeddingCacheService.shared.put(hash, vector: vector)
             }
             let chunk = IndexedChunk(
                 id: UUID(),

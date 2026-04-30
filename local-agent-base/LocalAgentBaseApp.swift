@@ -47,6 +47,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // 1.5 秒の budget を渡し、合計でも 5 秒以内に収まるようにする
         // (macOS の applicationWillTerminate のタイムアウトは 5-10 秒程度)。
         IndexJanitorService.shared.stop()
+        // 永続ハッシュキャッシュを同期で保存。終了寸前で detached が race するのを避ける。
+        EmbeddingCacheService.shared.saveSync()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
         statusBarManager?.stopServerSync(timeout: 3.0)
     }
