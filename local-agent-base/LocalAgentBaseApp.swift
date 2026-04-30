@@ -35,6 +35,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             embedding.startServer()
         }
 
+        // FSEvents 監視 + idle 再 index の janitor を常駐起動。indexed な target
+        // にだけ watcher が張られ、idle 時にバッチ処理される。
+        IndexJanitorService.shared.start()
+
         setupSignalHandler()
     }
 
@@ -42,6 +46,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // アプリが消える前に子プロセスを確実に終了させる。各サブシステムには
         // 1.5 秒の budget を渡し、合計でも 5 秒以内に収まるようにする
         // (macOS の applicationWillTerminate のタイムアウトは 5-10 秒程度)。
+        IndexJanitorService.shared.stop()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
         statusBarManager?.stopServerSync(timeout: 3.0)
     }

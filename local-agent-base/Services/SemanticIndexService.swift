@@ -38,6 +38,9 @@ class SemanticIndexService: ObservableObject {
     @Published private(set) var indexedTargetIDs: Set<UUID> = []
     @Published private(set) var totalChunks: Int = 0
     @Published private(set) var isIndexing: Bool = false
+    /// FSEvents 経由の差分再 index 中フラグ。フル `indexTarget` と並走させない
+    /// ためだけの内部排他で、`isIndexing` とは別系統。chat への UI 影響は無し。
+    @Published private(set) var isReindexingIncremental: Bool = false
     @Published private(set) var indexingTargetName: String?
     @Published private(set) var indexingProgress: Double = 0
     /// 今 embed してるファイル (target からの相対パス)。UI で「動いてる」が
@@ -177,6 +180,58 @@ class SemanticIndexService: ObservableObject {
         chunks.append(contentsOf: newChunks)
         totalChunks = chunks.count
         indexedTargetIDs.insert(target.id)
+        save()
+
+        // index 完了直後に janitor が watcher を立ち上げられるよう refresh。
+        // これが無いと最大 30 秒分のファイル変更を取りこぼす可能性がある。
+        IndexJanitorService.shared.refresh()
+    }
+
+    /// FSEvents 経由で検知されたファイル変更分だけ再 index する差分 API。
+    /// `IndexJanitorService` が idle 時に呼ぶ。フル `indexTarget` と排他。
+    /// - Parameters:
+    ///   - urls: 再 index 対象の絶対パス
+    ///   - target: それらが属する target
+    ///   - shouldContinue: ファイル毎の処理直前に呼ばれる継続チェック。`false` を
+    ///     返すと残りをキャンセルして打ち切る (chat ストリーミング開始検知用)
+    func reindexFiles(
+        _ urls: [URL],
+        in target: ExplorationTarget,
+        shouldContinue: @MainActor () -> Bool = { true }
+    ) async {
+        guard !isIndexing, !isReindexingIncremental else { return }
+        guard !urls.isEmpty else { return }
+        isReindexingIncremental = true
+        defer { isReindexingIncremental = false }
+
+        let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
+        var produced: [IndexedChunk] = []
+        for fileURL in urls {
+            if Task.isCancelled { break }
+            if !shouldContinue() { break }
+
+            let relPath = relativePath(from: rootURL, to: fileURL)
+            // 既存のチャンクを削除 (削除されたファイルにも対応するため、新 embed の有無に
+            // 関わらず古いチャンクは必ず除去)
+            chunks.removeAll { $0.targetID == target.id && $0.relativePath == relPath }
+
+            // ファイルが残っていれば re-embed。削除されたファイルなら除去のみで終了。
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+            do {
+                let chunksFromFile = try await indexFile(
+                    fileURL: fileURL,
+                    rootURL: rootURL,
+                    targetID: target.id
+                )
+                produced.append(contentsOf: chunksFromFile)
+            } catch {
+                lastError = "\(fileURL.lastPathComponent): \(error.localizedDescription)"
+                continue
+            }
+        }
+
+        chunks.append(contentsOf: produced)
+        totalChunks = chunks.count
         save()
     }
 
