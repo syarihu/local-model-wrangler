@@ -114,7 +114,7 @@ class SemanticIndexService: ObservableObject {
         isIndexing = true
         indexingTargetName = target.name
         indexingProgress = 0
-        indexingCurrentFile = "GPU モードに切り替え中..."
+        indexingCurrentFile = nil
         indexingFilesDone = 0
         indexingFilesTotal = 0
         indexingChunkCount = 0
@@ -128,15 +128,8 @@ class SemanticIndexService: ObservableObject {
         let chatProcessManager = ProcessManager.shared
         let chatWasRunning = chatProcessManager.status == .running ||
             chatProcessManager.status == .starting
-        if chatWasRunning {
-            chatProcessManager.stop()
-            // 子プロセスが Metal を解放するまでの猶予。stop は async dispatch で
-            // 終了するので、即 GPU で起動すると VRAM が一瞬重なってロード失敗
-            // するケースを避ける。
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-        }
-        await EmbeddingServerService.shared.restartInMode(.gpu)
 
+        // GPU 起動失敗時の早期 return でも cleanup が走るよう defer を先に登録。
         defer {
             isIndexing = false
             indexingTargetName = nil
@@ -155,6 +148,26 @@ class SemanticIndexService: ObservableObject {
                 }
             }
         }
+
+        if chatWasRunning {
+            indexingCurrentFile = "チャットサーバーを停止中..."
+            chatProcessManager.stop()
+            // 子プロセスが Metal を解放するまでの猶予。stop は async dispatch で
+            // 終了するので、即 GPU で起動すると VRAM が一瞬重なってロード失敗
+            // するケースを避ける。
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        indexingCurrentFile = "埋め込みサーバーを GPU モードで起動中..."
+        await EmbeddingServerService.shared.restartInMode(.gpu)
+        if EmbeddingServerService.shared.status != .running {
+            if case let .error(msg) = EmbeddingServerService.shared.status {
+                lastError = "埋め込みサーバーの GPU 起動に失敗: \(msg)"
+            } else {
+                lastError = "埋め込みサーバーが GPU モードで起動しませんでした"
+            }
+            return
+        }
+        indexingCurrentFile = "ファイル一覧を収集中..."
 
         // 既存のチャンクを削除して再インデックス
         chunks.removeAll { $0.targetID == target.id }
