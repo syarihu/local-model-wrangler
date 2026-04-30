@@ -194,10 +194,12 @@ class SemanticIndexService: ObservableObject {
     ///   - target: それらが属する target
     ///   - shouldContinue: ファイル毎の処理直前に呼ばれる継続チェック。`false` を
     ///     返すと残りをキャンセルして打ち切る (chat ストリーミング開始検知用)
+    ///   - onProgress: ファイル毎の処理開始時に呼ばれる通知。UI 表示更新用
     func reindexFiles(
         _ urls: [URL],
         in target: ExplorationTarget,
-        shouldContinue: @MainActor () -> Bool = { true }
+        shouldContinue: @MainActor () -> Bool = { true },
+        onProgress: (@MainActor (URL) -> Void)? = nil
     ) async {
         guard !isIndexing, !isReindexingIncremental else { return }
         guard !urls.isEmpty else { return }
@@ -209,6 +211,7 @@ class SemanticIndexService: ObservableObject {
         for fileURL in urls {
             if Task.isCancelled { break }
             if !shouldContinue() { break }
+            onProgress?(fileURL)
 
             let relPath = relativePath(from: rootURL, to: fileURL)
             // 既存のチャンクを削除 (削除されたファイルにも対応するため、新 embed の有無に

@@ -1685,6 +1685,7 @@ private struct EmbeddingOptInSheet: View {
 private struct EmbeddingIndexSheet: View {
     @ObservedObject var indexService: SemanticIndexService
     @ObservedObject var targetService: ExplorationTargetService = .shared
+    @ObservedObject var janitor: IndexJanitorService = .shared
     @Binding var isPresented: Bool
 
     var body: some View {
@@ -1734,6 +1735,48 @@ private struct EmbeddingIndexSheet: View {
                 .padding(.bottom, 8)
             }
 
+            // 差分 reindex の進行表示。フル indexing と同居しないので排他で OK
+            if let target = janitor.currentReindexingTarget {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("差分再インデックス中: \(target)")
+                        .font(.caption.bold())
+                    if let file = janitor.currentReindexingFile {
+                        Text("·")
+                            .foregroundColor(.secondary)
+                        Text(file)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            } else if let last = janitor.lastReindexAt {
+                // 最終差分 reindex の履歴。「動いてる証拠」+「壊れてないか確認」用
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .font(.caption2)
+                        Text("最終差分: \(relativeTimeString(from: last)) · \(janitor.lastReindexFileCount) ファイル")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    if !janitor.lastReindexedFiles.isEmpty {
+                        Text(janitor.lastReindexedFiles.joined(separator: ", "))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
             Divider()
 
             if targetService.targets.isEmpty {
@@ -1767,6 +1810,15 @@ private struct EmbeddingIndexSheet: View {
             }
         }
         .frame(width: 640, height: 480)
+    }
+
+    /// 「3 秒前」「5 分前」みたいな相対表示。Foundation 標準の RelativeDateTimeFormatter
+    /// だと「3 秒前」「5 分前」を日本語で出してくれる。
+    private func relativeTimeString(from date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private func targetRow(_ target: ExplorationTarget) -> some View {

@@ -35,6 +35,17 @@ class IndexJanitorService: ObservableObject {
     private let indexService = SemanticIndexService.shared
     private let chatService = ChatService.shared
 
+    /// 現在差分 reindex 中の target 名 (UI 表示用)
+    @Published private(set) var currentReindexingTarget: String?
+    /// 現在 embed 中のファイルの相対パス (UI 表示用)
+    @Published private(set) var currentReindexingFile: String?
+    /// 最後に差分 reindex を完了した時刻
+    @Published private(set) var lastReindexAt: Date?
+    /// 最後の差分 reindex で処理した件数
+    @Published private(set) var lastReindexFileCount: Int = 0
+    /// 最後の差分 reindex で処理したファイル (最新側 5 件まで)
+    @Published private(set) var lastReindexedFiles: [String] = []
+
     func start() {
         guard loopTask == nil else { return }
         reconcileWatchers()
@@ -46,7 +57,9 @@ class IndexJanitorService: ObservableObject {
     func stop() {
         loopTask?.cancel()
         loopTask = nil
-        for watcher in watchers.values { watcher.stop() }
+        for watcher in watchers.values {
+            watcher.stop()
+        }
         watchers.removeAll()
     }
 
@@ -92,12 +105,40 @@ class IndexJanitorService: ObservableObject {
 
             // drain
             dirtyFiles[target.id] = []
-            await indexService.reindexFiles(Array(dirty), in: target) { [weak self] in
-                // ファイル毎に「chat 開始してたら中断」できるよう、SemanticIndexService
-                // 側から問い合わせさせる。
-                self?.chatService.isStreaming == false
-            }
+            let urls = Array(dirty)
+            currentReindexingTarget = target.name
+            currentReindexingFile = nil
+            let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
+            await indexService.reindexFiles(
+                urls,
+                in: target,
+                shouldContinue: { [weak self] in
+                    // ファイル毎に「chat 開始してたら中断」できるよう SemanticIndexService
+                    // 側から問い合わせさせる。
+                    self?.chatService.isStreaming == false
+                },
+                onProgress: { [weak self] fileURL in
+                    self?.currentReindexingFile = Self.relativePath(from: rootURL, to: fileURL)
+                }
+            )
+            // メタ情報を更新。最新ファイルから順に 5 件まで残す
+            let processed = urls.map { Self.relativePath(from: rootURL, to: $0) }
+            lastReindexAt = Date()
+            lastReindexFileCount = processed.count
+            lastReindexedFiles = Array(processed.prefix(5))
+            currentReindexingTarget = nil
+            currentReindexingFile = nil
         }
+    }
+
+    private static func relativePath(from root: URL, to file: URL) -> String {
+        let rootPath = root.standardizedFileURL.path
+        let filePath = file.standardizedFileURL.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        if filePath.hasPrefix(prefix) {
+            return String(filePath.dropFirst(prefix.count))
+        }
+        return filePath
     }
 
     // MARK: - Watcher reconciliation
