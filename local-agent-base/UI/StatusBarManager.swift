@@ -12,7 +12,6 @@ class StatusBarManager: NSObject, ObservableObject {
 
     private var statusItem: NSStatusItem?
     private var settingsWindow: SettingsWindow?
-    private var logViewerWindow: LogViewerWindow?
     private var menu: NSMenu?
     private var cancellables = Set<AnyCancellable>()
 
@@ -184,11 +183,6 @@ class StatusBarManager: NSObject, ObservableObject {
         chatItem.target = self
         menu.addItem(chatItem)
 
-        // Log viewer button
-        let logItem = NSMenuItem(title: "ログ", action: #selector(openLogViewer(_:)), keyEquivalent: "l")
-        logItem.target = self
-        menu.addItem(logItem)
-
         // Settings button
         let settingsItem = NSMenuItem(title: "設定", action: #selector(openSettings(_:)), keyEquivalent: "")
         settingsItem.target = self
@@ -284,14 +278,6 @@ class StatusBarManager: NSObject, ObservableObject {
             mcpServerManager.startServer(repoID: repoID)
         }
         updateMenu()
-    }
-
-    @objc
-    private func openLogViewer(_ sender: NSMenuItem) {
-        if logViewerWindow == nil {
-            logViewerWindow = LogViewerWindow(processManager: processManager)
-        }
-        logViewerWindow?.showWindow(sender)
     }
 
     @objc
