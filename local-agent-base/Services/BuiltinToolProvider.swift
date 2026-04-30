@@ -43,6 +43,39 @@ enum BuiltinToolProvider {
         return result
     }
 
+    /// 探索対象が無くても常に提供されるツール群 (システム情報系)。ローカル LLM は
+    /// 知識カットオフで現在日時を知らないので、`current_datetime` は target 未選択
+    /// チャットでも呼び出せるようにしておく。
+    static var alwaysOnTools: [MCPTool] {
+        [currentDatetimeTool]
+    }
+
+    static func alwaysOnToolDefinitions() -> [[String: Any]] {
+        alwaysOnTools.map { tool in
+            var function: [String: Any] = ["name": tool.name]
+            if let description = tool.description {
+                function["description"] = description
+            }
+            function["parameters"] = tool.inputSchema
+            return ["type": "function", "function": function]
+        }
+    }
+
+    static let currentDatetimeTool = MCPTool(
+        name: "current_datetime",
+        description: """
+        Return the current local date, time, day-of-week, and timezone. \
+        Local LLM training data lags by months or years, so DO NOT guess \
+        the date — always call this tool when the user asks about today, \
+        the current week, "this year", or anything time-relative. No \
+        arguments required.
+        """,
+        inputSchema: [
+            "type": "object",
+            "properties": [:]
+        ]
+    )
+
     static let semanticSearchTool = MCPTool(
         name: "semantic_search",
         description: """
@@ -137,7 +170,10 @@ enum BuiltinToolProvider {
     private static let fileToolNames: Set<String> = Set(fileTools.map(\.name))
 
     static func handles(_ name: String) -> Bool {
-        fileToolNames.contains(name) || BuiltinShellTools.handles(name) || name == semanticSearchTool.name
+        fileToolNames.contains(name)
+            || BuiltinShellTools.handles(name)
+            || name == semanticSearchTool.name
+            || name == currentDatetimeTool.name
     }
 
     static func openAIToolDefinitions(includingSemanticSearch: Bool = false) -> [[String: Any]] {
@@ -155,6 +191,9 @@ enum BuiltinToolProvider {
     }
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
+        if name == currentDatetimeTool.name {
+            return currentDatetimeOutput()
+        }
         if BuiltinShellTools.handles(name) {
             let raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
             return truncateResult(raw)
@@ -238,6 +277,25 @@ enum BuiltinToolProvider {
         default:
             return "Error: unknown tool '\(name)'"
         }
+    }
+
+    /// `current_datetime` の出力。ISO 8601 + 曜日 + ローカルタイムゾーン名を
+    /// 1 行に詰めて返す。LLM が parse しやすい形と人間が読みやすい形の両立。
+    private static func currentDatetimeOutput() -> String {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = TimeZone.current
+        let isoString = iso.string(from: now)
+
+        let dayFormatter = DateFormatter()
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "EEEE"
+        let dayOfWeek = dayFormatter.string(from: now)
+
+        let tz = TimeZone.current
+        let tzLabel = tz.localizedName(for: .shortStandard, locale: Locale(identifier: "en_US_POSIX")) ?? tz.identifier
+        return "\(isoString)  \(dayOfWeek)  \(tz.identifier) (\(tzLabel))"
     }
 
     /// Cap any tool's serialized output so a single call can never blow the

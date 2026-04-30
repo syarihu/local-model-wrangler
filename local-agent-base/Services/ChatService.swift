@@ -155,18 +155,31 @@ class ChatService: ObservableObject {
 
     private func systemPrompt(for targets: [ExplorationTarget]) -> String {
         var lines: [String] = []
-        lines.append("You are a code exploration assistant. The user selected the following repositories to explore:")
-        for target in targets {
-            lines.append("- \(target.name): \(target.path)")
+
+        // ローカル LLM は学習カットオフで現在日時を知らないので、毎ターン
+        // ensureSystemPrompt 経由で更新される system prompt の冒頭に必ず載せる。
+        // これでツール呼び出しを忘れた場合でも「今日は何日？」に正しく答えられる。
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd EEEE HH:mm zzz"
+        lines.append("Current local time: \(formatter.string(from: Date()))")
+        lines.append("")
+
+        if !targets.isEmpty {
+            lines.append("You are a code exploration assistant. The user selected the following repositories to explore:")
+            for target in targets {
+                lines.append("- \(target.name): \(target.path)")
+            }
+            lines.append("")
+            lines.append("You have access to function tools for file exploration (list_directory, read_file, search_files, search_files_regex, grep), local git inspection (git), and GitHub via the gh CLI (gh).")
+            lines.append("")
+            lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
+            lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
+            lines.append("After the tool result is returned, keep reasoning, call more tools if needed, then give the final answer.")
+            lines.append("")
+            lines.append("Always pass an absolute path that is one of the listed paths or a subpath under them.")
         }
-        lines.append("")
-        lines.append("You have access to function tools for file exploration (list_directory, read_file, search_files, search_files_regex, grep), local git inspection (git), and GitHub via the gh CLI (gh).")
-        lines.append("")
-        lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
-        lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
-        lines.append("After the tool result is returned, keep reasoning, call more tools if needed, then give the final answer.")
-        lines.append("")
-        lines.append("Always pass an absolute path that is one of the listed paths or a subpath under them.")
+
         lines.append("Reply to the user concisely in Japanese.")
         return lines.joined(separator: "\n")
     }
@@ -350,19 +363,20 @@ class ChatService: ObservableObject {
         let preassembly = preassembled.text
         let preassemblyContexts = preassembled.contexts
 
-        // Set up system prompt + tool definitions when targets are selected.
-        var toolDefinitions: [[String: Any]]?
-        if !targets.isEmpty {
-            ensureSystemPrompt(sessionID: sessionID, targets: targets)
+        // 探索対象の有無に関わらず system prompt を常に作る (現在日時を載せるため)。
+        ensureSystemPrompt(sessionID: sessionID, targets: targets)
 
+        // current_datetime のような「対象に依存しない」ツールは常時 expose する。
+        var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
+        if !targets.isEmpty {
             let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
                 && EmbeddingServerService.shared.status == .running
                 && SemanticIndexService.shared.totalChunks > 0
                 && !SemanticIndexService.shared.isIndexing
 
-            var definitions = BuiltinToolProvider.openAIToolDefinitions(
+            definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
                 includingSemanticSearch: semanticEnabled
-            )
+            ))
 
             // Optionally fold in any registered MCP servers. We don't fail the
             // conversation when MCP is unavailable — the builtin tools alone
@@ -381,9 +395,8 @@ class ChatService: ObservableObject {
                 }
                 definitions.append(contentsOf: mcpDefs)
             }
-
-            toolDefinitions = definitions
         }
+        let toolDefinitions: [[String: Any]]? = definitions.isEmpty ? nil : definitions
 
         var rounds = 0
         while rounds < maxToolRounds {
