@@ -10,33 +10,41 @@ struct SettingsFormView: View {
     @State private var showDeleteModelConfirm: Bool = false
 
     var body: some View {
-        TabView(selection: $windowState.selectedTab) {
-            ServerManagementView(
-                repoService: RepoService.shared,
-                mcpServerManager: MCPServerManager.shared,
-                processManager: processManager,
-                configService: configService
-            )
-            .tabItem {
-                Label("サーバー管理", systemImage: "server.rack")
-            }
-            .tag(SettingsTab.server)
-
-            ChatView(
-                chatService: ChatService.shared,
-                processManager: processManager,
-                configService: configService
-            )
-            .tabItem {
-                Label("チャット", systemImage: "bubble.left.and.bubble.right")
-            }
-            .tag(SettingsTab.chat)
-
-            modelSettingsContent
+        VStack(spacing: 0) {
+            TabView(selection: $windowState.selectedTab) {
+                ServerManagementView(
+                    repoService: RepoService.shared,
+                    mcpServerManager: MCPServerManager.shared,
+                    processManager: processManager,
+                    configService: configService
+                )
                 .tabItem {
-                    Label("モデル設定", systemImage: "cpu")
+                    Label("サーバー管理", systemImage: "server.rack")
                 }
-                .tag(SettingsTab.model)
+                .tag(SettingsTab.server)
+
+                ChatView(
+                    chatService: ChatService.shared,
+                    processManager: processManager,
+                    configService: configService
+                )
+                .tabItem {
+                    Label("チャット", systemImage: "bubble.left.and.bubble.right")
+                }
+                .tag(SettingsTab.chat)
+
+                modelSettingsContent
+                    .tabItem {
+                        Label("モデル設定", systemImage: "cpu")
+                    }
+                    .tag(SettingsTab.model)
+            }
+            .frame(maxHeight: .infinity)
+
+            // どのタブからでも 1 クリックでサーバーログを覗ける Xcode 風の下部パネル。
+            // 開閉状態 / 高さは @AppStorage で永続化。
+            Divider()
+            LogPanelView(processManager: processManager)
         }
         .onAppear {
             if selectedModelID == nil {
