@@ -13,11 +13,12 @@ class SemanticIndexService: ObservableObject {
     private static let chunkLines = 50
     private static let overlapLines = 5
     private static let maxFileBytes = 500 * 1024
-    /// 1 チャンクの上限文字数。embedding server (`--ctx-size 8192` 相当) を
-    /// 超える長文を投げ込むとサーバーがストールするケースがあるので、
-    /// minified JS / base64 / 1行数千文字のテストデータみたいな入力で
-    /// indexing が固まらないよう事前にスキップする。
-    private static let maxChunkChars = 12 * 1024
+    /// 1 チャンクの上限文字数。EmbeddingGemma の context 上限が ~2048 token な
+    /// ので、英語平均 6 chars/token で 12K chars だと上限ギリギリ、日本語・CJK・
+    /// 記号多めのコードでは余裕で超えて 500 になる。1024 token 相当に抑えて
+    /// 全チャンクが安全に通るようにしておく。minified JS / base64 / 1 行数千
+    /// 文字みたいな極端入力は引き続きこのフィルタでスキップ。
+    private static let maxChunkChars = 6 * 1024
     nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
