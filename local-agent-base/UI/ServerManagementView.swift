@@ -1686,6 +1686,7 @@ private struct EmbeddingIndexSheet: View {
     @ObservedObject var indexService: SemanticIndexService
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var janitor: IndexJanitorService = .shared
+    @ObservedObject var gitBranches: GitBranchService = .shared
     @Binding var isPresented: Bool
 
     var body: some View {
@@ -1839,6 +1840,15 @@ private struct EmbeddingIndexSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(target.name).fontWeight(.medium)
+                    if let branch = gitBranches.branches[target.id] {
+                        Text(branch)
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
                     if isIndexed {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(.green)

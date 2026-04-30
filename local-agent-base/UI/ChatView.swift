@@ -9,6 +9,7 @@ struct ChatView: View {
     @ObservedObject var statsService: BackendStatsService = .shared
     @ObservedObject var slashCommands: SlashCommandService = .shared
     @ObservedObject var semanticIndex: SemanticIndexService = .shared
+    @ObservedObject var gitBranches: GitBranchService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -237,7 +238,7 @@ struct ChatView: View {
                                 if session.targetIDs.contains(target.id) {
                                     Image(systemName: "checkmark")
                                 }
-                                Text(target.name)
+                                Text(targetDisplayName(for: target))
                             }
                         }
                     }
@@ -285,10 +286,19 @@ struct ChatView: View {
         if selected.isEmpty {
             return "対象なし"
         } else if selected.count == 1 {
-            return selected[0].name
+            return targetDisplayName(for: selected[0])
         } else {
-            return "\(selected[0].name) 他\(selected.count - 1)件"
+            return "\(targetDisplayName(for: selected[0])) 他\(selected.count - 1)件"
         }
+    }
+
+    /// 「my-app (main)」の形式で名前 + ブランチを返す。ブランチ未取得時は
+    /// 名前のみ。
+    private func targetDisplayName(for target: ExplorationTarget) -> String {
+        if let branch = gitBranches.branches[target.id] {
+            return "\(target.name) (\(branch))"
+        }
+        return target.name
     }
 
     private func messagesArea(session: ChatSession) -> some View {

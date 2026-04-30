@@ -39,6 +39,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // にだけ watcher が張られ、idle 時にバッチ処理される。
         IndexJanitorService.shared.start()
 
+        // 各 target の現在 git ブランチを追跡。`.git/HEAD` を FSEvents で監視して
+        // checkout 即反映。UI で「いまどのブランチを見てるか」を表示するため。
+        GitBranchService.shared.start()
+
         setupSignalHandler()
     }
 
@@ -47,6 +51,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // 1.5 秒の budget を渡し、合計でも 5 秒以内に収まるようにする
         // (macOS の applicationWillTerminate のタイムアウトは 5-10 秒程度)。
         IndexJanitorService.shared.stop()
+        GitBranchService.shared.stop()
         // 永続ハッシュキャッシュを同期で保存。終了寸前で detached が race するのを避ける。
         EmbeddingCacheService.shared.saveSync()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
