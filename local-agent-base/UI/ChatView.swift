@@ -534,7 +534,11 @@ struct ChatView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
             }
-            .frame(minHeight: 36, maxHeight: 160)
+            // 改行数に応じて高さを 1〜maxInputLines 行ぶんの間で動的調整。
+            // 上限を超えたら内部スクロール (ChatTextEditor の NSScrollView)。
+            // maxHeight を SwiftUI に渡すと flexible 解釈で最大まで広がってしまうので、
+            // 計算済みの固定高さを `height:` で指定する必要がある。
+            .frame(height: dynamicInputHeight)
             .background(Color.secondary.opacity(0.1))
             .cornerRadius(8)
 
@@ -553,6 +557,20 @@ struct ChatView: View {
             .disabled(sendButtonDisabled)
         }
         .padding(12)
+    }
+
+    /// チャット入力欄の動的高さ。改行数 (`\n`) を行数とみなして 1〜5 行の間で
+    /// 拡縮、それ以上は内部スクロールに任せる。長い 1 行が wrap した場合は
+    /// 視覚的に複数行になるが、その時は ChatTextEditor の NSScrollView が
+    /// 横スクロール無効 + 縦スクロール有効で吸収する。
+    private static let inputLineHeight: CGFloat = 18 // body フォントの行高目安
+    private static let inputVerticalPadding: CGFloat = 14 // textContainerInset + frame padding 込み
+    private static let maxInputLines: Int = 5
+
+    private var dynamicInputHeight: CGFloat {
+        let lines = max(1, inputText.components(separatedBy: "\n").count)
+        let capped = min(Self.maxInputLines, lines)
+        return CGFloat(capped) * Self.inputLineHeight + Self.inputVerticalPadding
     }
 
     private var sendButtonDisabled: Bool {
