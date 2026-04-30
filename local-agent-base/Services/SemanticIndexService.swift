@@ -352,15 +352,70 @@ class SemanticIndexService: ObservableObject {
     /// メインスレッドからもバックグラウンドからも呼べる版。グローバル状態を
     /// 触らないので nonisolated にして Task.detached から呼べるようにする。
     nonisolated static func collectFilesNonIsolated(under root: URL) -> [URL] {
-        if let gitFiles = gitTrackedFilesNonIsolated(under: root) {
+        // 親リポ配下にネストされた worktree (例: `.claude/worktrees/feature-x`) は
+        // 別 target として独立 index する想定なので、親リポ収集時には除外する。
+        // 含めると同じ内容のファイルが worktree 数 × embed されて爆発する。
+        let nestedWorktrees = nestedWorktreePathsNonIsolated(under: root)
+        if let gitFiles = gitTrackedFilesNonIsolated(under: root, excluding: nestedWorktrees) {
             return gitFiles
         }
-        return fallbackFileWalkNonIsolated(under: root)
+        return fallbackFileWalkNonIsolated(under: root, excluding: nestedWorktrees)
+    }
+
+    /// `git worktree list --porcelain` を実行して、`root` 配下にネストされている
+    /// worktree のパスを Set で返す。`root` 自身は当然除外する。
+    /// 出力例:
+    /// ```
+    /// worktree /Users/x/myrepo
+    /// HEAD abc123
+    /// branch refs/heads/main
+    ///
+    /// worktree /Users/x/myrepo/.claude/worktrees/feature-x
+    /// HEAD def456
+    /// branch refs/heads/feature-x
+    /// ```
+    nonisolated static func nestedWorktreePathsNonIsolated(under root: URL) -> Set<String> {
+        let gitDir = root.appendingPathComponent(".git")
+        guard FileManager.default.fileExists(atPath: gitDir.path) else { return [] }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = ["-C", root.path, "worktree", "list", "--porcelain"]
+        let stdout = Pipe()
+        proc.standardOutput = stdout
+        proc.standardError = Pipe()
+
+        do {
+            try proc.run()
+        } catch {
+            return []
+        }
+        // `git ls-files` と同じく Pipe デッドロック回避で先に読んでから exit 待ち。
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return [] }
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+
+        let rootPath = root.standardizedFileURL.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var result: Set<String> = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            // 各 worktree ブロックの先頭行 `worktree <path>` だけ拾う
+            guard line.hasPrefix("worktree ") else { continue }
+            let path = String(line.dropFirst("worktree ".count))
+            let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+            if standardized == rootPath { continue } // 自分自身は除外
+            if standardized.hasPrefix(rootPrefix) {
+                result.insert(standardized)
+            }
+        }
+        return result
     }
 
     /// `git ls-files -co --exclude-standard` で「追跡 + 未追跡だが gitignore 対象外」の
     /// ファイル一覧を取得。.gitignore / .git/info/exclude / グローバル gitignore すべて尊重。
-    nonisolated static func gitTrackedFilesNonIsolated(under root: URL) -> [URL]? {
+    /// `excluding` に含まれるパス配下のファイルは除外する (ネストされた worktree 等)。
+    nonisolated static func gitTrackedFilesNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL]? {
         let gitDir = root.appendingPathComponent(".git")
         guard FileManager.default.fileExists(atPath: gitDir.path) else { return nil }
 
@@ -386,12 +441,22 @@ class SemanticIndexService: ObservableObject {
 
         guard let text = String(data: data, encoding: .utf8) else { return nil }
 
+        // ネストされた worktree のパス prefix を組み立て (末尾 `/` 付け)。`hasPrefix`
+        // 判定するときに `/Users/x/repo-foo` が `/Users/x/repo` の prefix で誤マッチ
+        // しないよう、必ず `/` を挟む。
+        let excludePrefixes = excluding.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+
         var files: [URL] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let relPath = String(line)
             let url = root.appendingPathComponent(relPath)
             let ext = url.pathExtension.lowercased()
             guard Self.allowedExtensions.contains(ext) else { continue }
+            // ネストされた worktree 配下は別 target で扱う前提なのでスキップ
+            let stdPath = url.standardizedFileURL.path
+            if excludePrefixes.contains(where: { stdPath.hasPrefix($0) }) {
+                continue
+            }
             // `git ls-files -o` は untracked submodule path も返すことがあるので
             // 実ファイル存在チェックを念のため
             if FileManager.default.fileExists(atPath: url.path) {
@@ -401,11 +466,13 @@ class SemanticIndexService: ObservableObject {
         return files
     }
 
-    nonisolated static func fallbackFileWalkNonIsolated(under root: URL) -> [URL] {
+    nonisolated static func fallbackFileWalkNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL] {
         let ignored: Set = [
             "node_modules", "Pods", "build", "dist", "target",
             "DerivedData", "__pycache__", "vendor"
         ]
+        // `excluding` のパスに到達したら subtree ごとスキップする。`/` 終端で正規化。
+        let excludePaths: Set<String> = Set(excluding.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
         guard let enumerator = FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
@@ -416,7 +483,8 @@ class SemanticIndexService: ObservableObject {
         while let url = enumerator.nextObject() as? URL {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
             if values?.isDirectory == true {
-                if ignored.contains(url.lastPathComponent) {
+                let stdPath = url.standardizedFileURL.path
+                if ignored.contains(url.lastPathComponent) || excludePaths.contains(stdPath) {
                     enumerator.skipDescendants()
                 }
                 continue
