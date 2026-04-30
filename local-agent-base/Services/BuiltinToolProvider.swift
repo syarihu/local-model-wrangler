@@ -84,7 +84,10 @@ enum BuiltinToolProvider {
         or "where errors are logged" — including queries in Japanese. Returns \
         ranked code chunks with file paths, line ranges, and content. Prefer \
         this over grep when the user's intent is conceptual; prefer grep when \
-        you know an exact identifier.
+        you know an exact identifier. When you know the working directory \
+        you're operating in (e.g. a specific worktree), pass it as `target_hint` \
+        to limit the search to that target only — useful when multiple worktrees \
+        of the same repo are indexed and you only care about your own.
         """,
         inputSchema: [
             "type": "object",
@@ -97,6 +100,10 @@ enum BuiltinToolProvider {
                     "type": "integer",
                     "default": 8,
                     "description": "Number of results (1-20)"
+                ],
+                "target_hint": [
+                    "type": "string",
+                    "description": "Optional: absolute path of the target / worktree to limit search to. The matching target (whose path is the longest prefix of this hint) is used."
                 ]
             ],
             "required": ["query"]
@@ -202,7 +209,13 @@ enum BuiltinToolProvider {
             let query = (arguments["query"] as? String) ?? ""
             let k = (arguments["k"] as? Int) ?? 8
             let targetIDStrings = (arguments["_target_ids"] as? [String]) ?? []
-            let raw = await callSemanticSearch(query: query, k: k, targetIDStrings: targetIDStrings)
+            let targetHint = arguments["target_hint"] as? String
+            let raw = await callSemanticSearch(
+                query: query,
+                k: k,
+                targetIDStrings: targetIDStrings,
+                targetHint: targetHint
+            )
             return truncateResult(raw)
         }
         let raw = dispatchTool(name: name, arguments: arguments)
@@ -210,7 +223,12 @@ enum BuiltinToolProvider {
     }
 
     @MainActor
-    private static func callSemanticSearch(query: String, k: Int, targetIDStrings: [String]) async -> String {
+    private static func callSemanticSearch(
+        query: String,
+        k: Int,
+        targetIDStrings: [String],
+        targetHint: String?
+    ) async -> String {
         if query.isEmpty {
             return "Error: missing required argument 'query'"
         }
@@ -225,9 +243,30 @@ enum BuiltinToolProvider {
         if service.totalChunks == 0 {
             return "Error: インデックスが空です。サーバー管理タブから対象リポジトリをインデックスしてください"
         }
-        let scopedTargetIDs: Set<UUID>? = targetIDStrings.isEmpty
+        // セッション選択 target ID を基本スコープにしつつ、`target_hint` (絶対パス) が
+        // 渡されてればそれにマッチする単一 target に絞り込む。マッチ判定は「target.path
+        // の絶対化版が hint の prefix になっている」もの中で最長 prefix を採用 — repo
+        // 内で worktree 含めて複数候補ある時に最も具体的な (= 自分が居る worktree)
+        // を選ぶ。
+        var scopedTargetIDs: Set<UUID>? = targetIDStrings.isEmpty
             ? nil
             : Set(targetIDStrings.compactMap(UUID.init(uuidString:)))
+        if let hint = targetHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            let hintPath = URL(fileURLWithPath: PathResolver.expandTilde(hint)).standardizedFileURL.path
+            let candidates = ExplorationTargetService.shared.targets.compactMap { target -> (UUID, Int)? in
+                let p = URL(fileURLWithPath: PathResolver.expandTilde(target.path)).standardizedFileURL.path
+                let prefix = p.hasSuffix("/") ? p : p + "/"
+                if hintPath == p || hintPath.hasPrefix(prefix) {
+                    return (target.id, p.count)
+                }
+                return nil
+            }
+            if let best = candidates.max(by: { $0.1 < $1.1 }) {
+                scopedTargetIDs = [best.0]
+            } else {
+                return "Error: target_hint '\(hint)' に一致する target が見つかりません。サーバー管理タブから探索対象を確認してください"
+            }
+        }
         do {
             let results = try await service.search(query: query, k: clampedK, targetIDs: scopedTargetIDs)
             if results.isEmpty {
