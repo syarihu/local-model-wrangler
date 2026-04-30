@@ -1737,20 +1737,32 @@ private struct EmbeddingIndexSheet: View {
 
             // 差分 reindex の進行表示。フル indexing と同居しないので排他で OK
             if let target = janitor.currentReindexingTarget {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text("差分再インデックス中: \(target)")
-                        .font(.caption.bold())
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("差分再インデックス中: \(target)")
+                            .font(.caption.bold())
+                        Spacer()
+                        if janitor.currentReindexingTotal > 0 {
+                            Text("\(janitor.currentReindexingDone)/\(janitor.currentReindexingTotal) ファイル")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                     if let file = janitor.currentReindexingFile {
-                        Text("·")
-                            .foregroundColor(.secondary)
                         Text(file)
                             .font(.system(.caption2, design: .monospaced))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    Spacer()
+                    if janitor.currentReindexingTotal > 0 {
+                        ProgressView(
+                            value: Double(janitor.currentReindexingDone),
+                            total: Double(janitor.currentReindexingTotal)
+                        )
+                        .controlSize(.small)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)

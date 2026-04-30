@@ -39,6 +39,10 @@ class IndexJanitorService: ObservableObject {
     @Published private(set) var currentReindexingTarget: String?
     /// 現在 embed 中のファイルの相対パス (UI 表示用)
     @Published private(set) var currentReindexingFile: String?
+    /// 現バッチで処理済みのファイル数
+    @Published private(set) var currentReindexingDone: Int = 0
+    /// 現バッチの総ファイル数
+    @Published private(set) var currentReindexingTotal: Int = 0
     /// 最後に差分 reindex を完了した時刻
     @Published private(set) var lastReindexAt: Date?
     /// 最後の差分 reindex で処理した件数
@@ -108,6 +112,8 @@ class IndexJanitorService: ObservableObject {
             let urls = Array(dirty)
             currentReindexingTarget = target.name
             currentReindexingFile = nil
+            currentReindexingTotal = urls.count
+            currentReindexingDone = 0
             let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
             await indexService.reindexFiles(
                 urls,
@@ -118,7 +124,9 @@ class IndexJanitorService: ObservableObject {
                     self?.chatService.isStreaming == false
                 },
                 onProgress: { [weak self] fileURL in
-                    self?.currentReindexingFile = Self.relativePath(from: rootURL, to: fileURL)
+                    guard let self else { return }
+                    self.currentReindexingFile = Self.relativePath(from: rootURL, to: fileURL)
+                    self.currentReindexingDone += 1
                 }
             )
             // メタ情報を更新。最新ファイルから順に 5 件まで残す
@@ -128,6 +136,8 @@ class IndexJanitorService: ObservableObject {
             lastReindexedFiles = Array(processed.prefix(5))
             currentReindexingTarget = nil
             currentReindexingFile = nil
+            currentReindexingTotal = 0
+            currentReindexingDone = 0
         }
     }
 
