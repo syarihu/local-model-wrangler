@@ -2,6 +2,11 @@ import Foundation
 
 @MainActor
 class ProcessManager: ObservableObject {
+    /// `SemanticIndexService` 等、UI 階層に居ないサービスから chat サーバーを
+    /// 一時停止/再起動するときに参照する canonical インスタンス。`StatusBarManager`
+    /// と `SettingsWindow` も同じ instance を共有する。
+    static let shared = ProcessManager()
+
     @Published var status: ServerStatus = .stopped
     @Published var logLines: [String] = []
     @Published var errorMessage: String?

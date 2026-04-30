@@ -36,7 +36,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
 
     override init(window _: NSWindow?) {
         // Called from Storyboard — use default
-        let pm = ProcessManager()
+        let pm = ProcessManager.shared
         processManager = pm
         let cs = ConfigService.shared
         let hostingView = NSHostingView(rootView: SettingsFormView(configService: cs, processManager: pm))

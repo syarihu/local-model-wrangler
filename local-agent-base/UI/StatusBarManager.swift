@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 class StatusBarManager: NSObject, ObservableObject {
     let configService = ConfigService.shared
-    let processManager = ProcessManager()
+    let processManager = ProcessManager.shared
     let mcpServerManager = MCPServerManager.shared
     let repoService = RepoService.shared
     let appSettingsService = AppSettingsService.shared

@@ -114,11 +114,29 @@ class SemanticIndexService: ObservableObject {
         isIndexing = true
         indexingTargetName = target.name
         indexingProgress = 0
-        indexingCurrentFile = nil
+        indexingCurrentFile = "GPU モードに切り替え中..."
         indexingFilesDone = 0
         indexingFilesTotal = 0
         indexingChunkCount = 0
         lastError = nil
+
+        // フルインデックスは CPU 実行が分単位で重いので、開始/終了の前後で
+        // 埋め込みサーバーを GPU モードに昇格させる。VRAM をチャットと取り合う
+        // のを避けるため、チャット llama-server は indexing 中だけ stop し、
+        // 終わったら復帰させる (ユーザーが起動状態だった場合のみ)。
+        let chatModel = ConfigService.shared.selectedModel()
+        let chatProcessManager = ProcessManager.shared
+        let chatWasRunning = chatProcessManager.status == .running ||
+            chatProcessManager.status == .starting
+        if chatWasRunning {
+            chatProcessManager.stop()
+            // 子プロセスが Metal を解放するまでの猶予。stop は async dispatch で
+            // 終了するので、即 GPU で起動すると VRAM が一瞬重なってロード失敗
+            // するケースを避ける。
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        await EmbeddingServerService.shared.restartInMode(.gpu)
+
         defer {
             isIndexing = false
             indexingTargetName = nil
@@ -127,6 +145,15 @@ class SemanticIndexService: ObservableObject {
             indexingFilesDone = 0
             indexingFilesTotal = 0
             indexingChunkCount = 0
+
+            // CPU モード復帰 + chat 再起動を fire-and-forget。失敗しても
+            // ユーザーは UI から手動再起動できるので block しない。
+            Task { @MainActor in
+                await EmbeddingServerService.shared.restartInMode(.cpu)
+                if chatWasRunning, let model = chatModel {
+                    chatProcessManager.start(model: model)
+                }
+            }
         }
 
         // 既存のチャンクを削除して再インデックス

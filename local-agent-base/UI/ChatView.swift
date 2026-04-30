@@ -8,6 +8,7 @@ struct ChatView: View {
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var statsService: BackendStatsService = .shared
     @ObservedObject var slashCommands: SlashCommandService = .shared
+    @ObservedObject var semanticIndex: SemanticIndexService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -99,6 +100,10 @@ struct ChatView: View {
                 if !currentSlashSuggestions.isEmpty {
                     Divider()
                     slashSuggestionsView(suggestions: currentSlashSuggestions, session: session)
+                }
+                if semanticIndex.isIndexing {
+                    Divider()
+                    indexingBanner
                 }
                 inputArea
             }
@@ -196,7 +201,7 @@ struct ChatView: View {
     }
 
     private func continueConversation(session: ChatSession) {
-        guard !chatService.isStreaming, let url = activeServerURL() else { return }
+        guard !chatService.isStreaming, !semanticIndex.isIndexing, let url = activeServerURL() else { return }
         let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
         chatService.continueConversation(
             baseURL: url,
@@ -428,6 +433,45 @@ struct ChatView: View {
         .help(detail)
     }
 
+    private var indexingBanner: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(indexingHeadline)
+                    .font(.caption.weight(.medium))
+                if let detail = indexingDetail {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.10))
+    }
+
+    private var indexingHeadline: String {
+        if let name = semanticIndex.indexingTargetName {
+            return "「\(name)」をインデックス中。チャットは一時停止しています"
+        }
+        return "インデックス処理中。チャットは一時停止しています"
+    }
+
+    private var indexingDetail: String? {
+        let total = semanticIndex.indexingFilesTotal
+        let done = semanticIndex.indexingFilesDone
+        let chunks = semanticIndex.indexingChunkCount
+        if total > 0 {
+            let pct = Int((Double(done) / Double(total)) * 100)
+            return "\(done)/\(total) ファイル · \(chunks) チャンク (\(pct)%)"
+        }
+        return semanticIndex.indexingCurrentFile
+    }
+
     private var inputArea: some View {
         HStack(alignment: .bottom, spacing: 8) {
             ZStack(alignment: .topLeading) {
@@ -465,9 +509,18 @@ struct ChatView: View {
                     .foregroundColor(chatService.isStreaming ? .red : .accentColor)
             }
             .buttonStyle(.borderless)
-            .disabled(!chatService.isStreaming && (inputText.isEmpty || activeServerURL() == nil))
+            .disabled(sendButtonDisabled)
         }
         .padding(12)
+    }
+
+    private var sendButtonDisabled: Bool {
+        // ストリーミング中は cancel ボタンとして使うので enable
+        if chatService.isStreaming { return false }
+        // フルインデックス中は埋め込みサーバーが GPU、chat 側 llama-server は
+        // 停止してるので送信ブロック
+        if semanticIndex.isIndexing { return true }
+        return inputText.isEmpty || activeServerURL() == nil
     }
 
     // MARK: - Actions
@@ -475,6 +528,7 @@ struct ChatView: View {
     private func sendMessage() {
         guard !inputText.isEmpty,
               !chatService.isStreaming,
+              !semanticIndex.isIndexing,
               let url = activeServerURL() else { return }
         guard let session = chatService.session(id: chatService.currentSessionID ?? UUID()) else { return }
         let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
@@ -660,7 +714,7 @@ struct ChatView: View {
     }
 
     private func selectSlashCommand(_ cmd: SlashCommand, session: ChatSession) {
-        guard !chatService.isStreaming, let url = activeServerURL() else { return }
+        guard !chatService.isStreaming, !semanticIndex.isIndexing, let url = activeServerURL() else { return }
         let args = slashQuery(in: inputText)?.args ?? ""
         let displayLabel = args.isEmpty ? "/\(cmd.slashName)" : "/\(cmd.slashName) \(args)"
         inputText = ""
