@@ -212,6 +212,7 @@ class IndexJanitorService: ObservableObject {
     private func handleEvents(_ urls: [URL], targetID: UUID, rootPath: String) {
         let nested = nestedWorktreesCache[targetID] ?? []
         let nestedPrefixes = nested.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         var added = 0
         for url in urls {
             let path = url.standardizedFileURL.path
@@ -227,8 +228,15 @@ class IndexJanitorService: ObservableObject {
             // ネストされた worktree は親 target からは除外
             if nestedPrefixes.contains(where: { path.hasPrefix($0) }) { continue }
             // root 外は念のため弾く (FSEvents が parent path も時々返すケース対策)
-            let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
             if !path.hasPrefix(rootPrefix) { continue }
+            // ビルド出力等は collect 側で除外してるので、ここでも揃えて FSEvents
+            // 由来の dirty 追加を防ぐ。Android の `app/build/...` 等で FSEvents が
+            // 連発したとき、dirty に積んで「どうせ collect で弾く」では無駄な仕事になる。
+            let relPath = String(path.dropFirst(rootPrefix.count))
+            let components = relPath.split(separator: "/").map(String.init)
+            if components.contains(where: { SemanticIndexService.ignoredDirectoryNames.contains($0) }) {
+                continue
+            }
 
             dirtyFiles[targetID, default: []].insert(url)
             added += 1

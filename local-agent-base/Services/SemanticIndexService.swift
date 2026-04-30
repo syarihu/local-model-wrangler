@@ -24,6 +24,15 @@ class SemanticIndexService: ObservableObject {
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
         "md", "yaml", "yml", "toml", "json", "txt", "sh"
     ]
+    /// 中間ビルド成果物・依存物が入るディレクトリ名。`.gitignore` 由来でフィルタ
+    /// されてくれれば良いんだけど、誤って tracked になってる / モジュール毎の
+    /// `build/` がルート `.gitignore` で拾えてない等のリアルケースがあるので、
+    /// パス成分に含まれてたら git 側でも fallback 側でもハードコードで除外する。
+    nonisolated static let ignoredDirectoryNames: Set<String> = [
+        "node_modules", "Pods", "build", "dist", "target",
+        "DerivedData", "__pycache__", "vendor",
+        ".gradle", ".idea", "out" // Android / IntelliJ / Kotlin 系の頻出 build 出力
+    ]
 
     /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` の
     /// 既定値だと `timeoutIntervalForResource` が 7 日のため、サーバーが応答を
@@ -228,6 +237,15 @@ class SemanticIndexService: ObservableObject {
             // 既存のチャンクを削除 (削除されたファイルにも対応するため、新 embed の有無に
             // 関わらず古いチャンクは必ず除去)
             chunks.removeAll { $0.targetID == target.id && $0.relativePath == relPath }
+
+            // collect 側で除外されてるパス (build/ 配下等) は reindex でも触らない。
+            // これが無いと「古い chunk は消えるけど、ファイルは disk にあるから即
+            // 再 embed」という抜け道で復活してしまう。catchup が消したい意図とも
+            // 合致する。
+            let components = relPath.split(separator: "/").map(String.init)
+            if components.contains(where: { Self.ignoredDirectoryNames.contains($0) }) {
+                continue
+            }
 
             // ファイルが残っていれば re-embed。削除されたファイルなら除去のみで終了。
             guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
@@ -624,6 +642,13 @@ class SemanticIndexService: ObservableObject {
             if excludePrefixes.contains(where: { stdPath.hasPrefix($0) }) {
                 continue
             }
+            // モジュール毎 `build/` 等が誤って tracked / .gitignore 漏れしてた
+            // 場合の安全網。パス成分のいずれかが ignoredDirectoryNames に
+            // 含まれていれば除外。
+            let components = relPath.split(separator: "/").map(String.init)
+            if components.contains(where: { Self.ignoredDirectoryNames.contains($0) }) {
+                continue
+            }
             // `git ls-files -o` は untracked submodule path も返すことがあるので
             // 実ファイル存在チェックを念のため
             if FileManager.default.fileExists(atPath: url.path) {
@@ -634,10 +659,6 @@ class SemanticIndexService: ObservableObject {
     }
 
     nonisolated static func fallbackFileWalkNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL] {
-        let ignored: Set = [
-            "node_modules", "Pods", "build", "dist", "target",
-            "DerivedData", "__pycache__", "vendor"
-        ]
         // `excluding` のパスに到達したら subtree ごとスキップする。`/` 終端で正規化。
         let excludePaths: Set<String> = Set(excluding.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
         guard let enumerator = FileManager.default.enumerator(
@@ -651,7 +672,7 @@ class SemanticIndexService: ObservableObject {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
             if values?.isDirectory == true {
                 let stdPath = url.standardizedFileURL.path
-                if ignored.contains(url.lastPathComponent) || excludePaths.contains(stdPath) {
+                if Self.ignoredDirectoryNames.contains(url.lastPathComponent) || excludePaths.contains(stdPath) {
                     enumerator.skipDescendants()
                 }
                 continue
