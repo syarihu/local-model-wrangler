@@ -283,10 +283,18 @@ class SemanticIndexService: ObservableObject {
 
         let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
+            // llama-server は 500 のときレスポンスボディに具体的な理由
+            // (`exceeds maximum context size` 等) を入れてくれるので、
+            // それを抜き出してユーザーに見せる。原因切り分けが格段に楽になる。
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            let reason = extractServerErrorReason(from: bodyText) ?? bodyText.prefix(200).description
+            let detail = reason.isEmpty ? "" : ": \(reason)"
             throw NSError(
                 domain: "SemanticIndexService",
                 code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
+                userInfo: [
+                    NSLocalizedDescriptionKey: "HTTP \(http.statusCode) (chars=\(text.count))\(detail)"
+                ]
             )
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -301,6 +309,18 @@ class SemanticIndexService: ObservableObject {
             )
         }
         return embeddingArr.map { Float($0) }
+    }
+
+    /// llama-server の 500 レスポンスから、JSON エラー本文の `message` フィールド
+    /// を取り出す。例: `{"error":{"code":500,"message":"...","type":"..."}}`
+    private func extractServerErrorReason(from body: String) -> String? {
+        guard let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let err = json["error"] as? [String: Any], let msg = err["message"] as? String {
+            return msg
+        }
+        if let msg = json["message"] as? String { return msg }
+        return nil
     }
 
     // MARK: - Helpers
