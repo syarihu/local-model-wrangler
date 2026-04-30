@@ -193,7 +193,14 @@ class EmbeddingServerService: ObservableObject {
             "--embeddings",
             "--threads", "4",
             "--n-gpu-layers", "0", // CPU 専用でチャット用 GPU と取り合わない
-            "--ctx-size", "8192"
+            "--ctx-size", "8192",
+            // llama-server のデフォルト batch / ubatch は 2048 / 512 で、
+            // 後者を超える長さの input を投げると 500 で弾かれる ("input (N) is
+            // too large to process. increase the physical batch size")。実装上の
+            // チャンクは `maxChunkChars=12*1024` ≈ ~2k tokens まで来るので、
+            // ctx-size と揃えて 1 チャンクが必ず 1 batch で処理されるよう broaden する。
+            "--batch-size", "8192",
+            "--ubatch-size", "8192"
         ]
 
         let queue = DispatchQueue(label: "embedding-server-pipe", attributes: .concurrent)
