@@ -393,13 +393,17 @@ class SemanticIndexService: ObservableObject {
 
         do {
             try proc.run()
-            proc.waitUntilExit()
         } catch {
             return nil
         }
+        // `waitUntilExit()` を先に呼ぶと、git の出力が Pipe バッファ (64KB) を
+        // 超えた瞬間 git が write でブロックし、こちらは exit 待ちでブロック、
+        // 古典的なデッドロックになる。数千ファイルあるリポでは確実に再現する
+        // ので `readDataToEndOfFile()` で先に吸い出してから exit を待つ。
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { return nil }
 
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
         guard let text = String(data: data, encoding: .utf8) else { return nil }
 
         var files: [URL] = []
