@@ -230,15 +230,31 @@ struct ChatView: View {
                 if targetService.targets.isEmpty {
                     Text("対象が登録されていません")
                 } else {
-                    ForEach(targetService.targets) { target in
+                    let topLevel = targetService.targets.filter { $0.parentID == nil }
+                    ForEach(topLevel) { parent in
                         Button {
-                            chatService.toggleTarget(sessionID: session.id, targetID: target.id)
+                            toggleTargetTree(session: session, parent: parent)
                         } label: {
                             HStack {
-                                if session.targetIDs.contains(target.id) {
+                                if session.targetIDs.contains(parent.id) {
                                     Image(systemName: "checkmark")
                                 }
-                                Text(targetDisplayName(for: target))
+                                Text(targetDisplayName(for: parent))
+                            }
+                        }
+                        let children = targetService.targets.filter { $0.parentID == parent.id }
+                        ForEach(children) { child in
+                            Button {
+                                chatService.toggleTarget(sessionID: session.id, targetID: child.id)
+                            } label: {
+                                HStack {
+                                    if session.targetIDs.contains(child.id) {
+                                        Image(systemName: "checkmark")
+                                    }
+                                    // ツリー文字 + インデントで親子関係を視覚化。
+                                    // SwiftUI Menu はネイティブのインデントを持たないので unicode で代用。
+                                    Text("    └ \(targetDisplayName(for: child))")
+                                }
                             }
                         }
                     }
@@ -299,6 +315,21 @@ struct ChatView: View {
             return "\(target.name) (\(branch))"
         }
         return target.name
+    }
+
+    /// 親 target をトグルした時に子 (worktree) 達もまとめて同じ状態に揃える。
+    /// 「親選択 = ツリー全体」「親解除 = ツリー全体解除」のカスケード挙動。
+    /// 個別の子は別ボタンで独立トグル可能なので、これで「親 + 一部子」も実現できる。
+    private func toggleTargetTree(session: ChatSession, parent: ExplorationTarget) {
+        let willSelect = !session.targetIDs.contains(parent.id)
+        chatService.toggleTarget(sessionID: session.id, targetID: parent.id)
+        let children = targetService.targets.filter { $0.parentID == parent.id }
+        for child in children {
+            let childSelected = session.targetIDs.contains(child.id)
+            if willSelect != childSelected {
+                chatService.toggleTarget(sessionID: session.id, targetID: child.id)
+            }
+        }
     }
 
     private func messagesArea(session: ChatSession) -> some View {

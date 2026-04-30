@@ -1806,9 +1806,16 @@ private struct EmbeddingIndexSheet: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(targetService.targets) { target in
-                            targetRow(target)
+                        let topLevel = targetService.targets.filter { $0.parentID == nil }
+                        ForEach(topLevel) { parent in
+                            targetRow(parent, isChild: false)
                             Divider()
+                            // 親直下の worktree を子として展開表示
+                            let children = targetService.targets.filter { $0.parentID == parent.id }
+                            ForEach(children) { child in
+                                targetRow(child, isChild: true)
+                                Divider()
+                            }
                         }
                     }
                 }
@@ -1834,9 +1841,16 @@ private struct EmbeddingIndexSheet: View {
         return formatter.localizedString(for: date, relativeTo: Date())
     }
 
-    private func targetRow(_ target: ExplorationTarget) -> some View {
+    private func targetRow(_ target: ExplorationTarget, isChild: Bool = false) -> some View {
         let isIndexed = indexService.indexedTargetIDs.contains(target.id)
         return HStack {
+            // 子 (worktree) はインデント + ツリー文字で視覚的に親と紐付ける
+            if isChild {
+                Text("└")
+                    .foregroundColor(.secondary)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(.leading, 16)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(target.name).fontWeight(.medium)
