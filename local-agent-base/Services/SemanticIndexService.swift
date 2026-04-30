@@ -13,11 +13,27 @@ class SemanticIndexService: ObservableObject {
     private static let chunkLines = 50
     private static let overlapLines = 5
     private static let maxFileBytes = 500 * 1024
+    /// 1 チャンクの上限文字数。embedding server (`--ctx-size 8192` 相当) を
+    /// 超える長文を投げ込むとサーバーがストールするケースがあるので、
+    /// minified JS / base64 / 1行数千文字のテストデータみたいな入力で
+    /// indexing が固まらないよう事前にスキップする。
+    private static let maxChunkChars = 12 * 1024
     private static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
         "md", "yaml", "yml", "toml", "json", "txt", "sh"
     ]
+
+    /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` の
+    /// 既定値だと `timeoutIntervalForResource` が 7 日のため、サーバーが応答を
+    /// 中途で止めると実質永久待ちになる。30 秒で打ち切れば 1 チャンク失敗の
+    /// 損失で済み、indexing 全体が止まるのを防げる。
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        return URLSession(configuration: config)
+    }()
 
     @Published private(set) var indexedTargetIDs: Set<UUID> = []
     @Published private(set) var totalChunks: Int = 0
@@ -78,6 +94,7 @@ class SemanticIndexService: ObservableObject {
         isIndexing = true
         indexingTargetName = target.name
         indexingProgress = 0
+        lastError = nil
         defer {
             isIndexing = false
             indexingTargetName = nil
@@ -91,7 +108,9 @@ class SemanticIndexService: ObservableObject {
         let files = collectFiles(under: rootURL)
 
         var newChunks: [IndexedChunk] = []
+        var sinceLastSave = 0
         for (idx, fileURL) in files.enumerated() {
+            if Task.isCancelled { break }
             indexingProgress = Double(idx) / Double(max(files.count, 1))
             do {
                 let chunksFromFile = try await indexFile(
@@ -100,8 +119,20 @@ class SemanticIndexService: ObservableObject {
                     targetID: target.id
                 )
                 newChunks.append(contentsOf: chunksFromFile)
+                sinceLastSave += chunksFromFile.count
+                // 大規模リポでクラッシュ / 強制終了しても進捗が消えないよう、
+                // 100 チャンクごとに中間 save。
+                if sinceLastSave >= 100 {
+                    chunks.append(contentsOf: newChunks)
+                    totalChunks = chunks.count
+                    indexedTargetIDs.insert(target.id)
+                    save()
+                    newChunks.removeAll(keepingCapacity: true)
+                    sinceLastSave = 0
+                }
             } catch {
-                // 1ファイルの失敗で全体を止めない
+                // 1ファイルの失敗で全体を止めない。最後のエラーだけ記録。
+                lastError = "\(fileURL.lastPathComponent): \(error.localizedDescription)"
                 continue
             }
         }
@@ -142,11 +173,19 @@ class SemanticIndexService: ObservableObject {
         var chunks: [IndexedChunk] = []
         var lineStart = 0
         while lineStart < lines.count {
+            try Task.checkCancellation()
             let lineEnd = min(lineStart + Self.chunkLines, lines.count)
             let chunkLines = Array(lines[lineStart ..< lineEnd])
             let chunkText = chunkLines.joined(separator: "\n")
             if chunkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 lineStart += Self.chunkLines - Self.overlapLines
+                continue
+            }
+            // 上限超のチャンク (minified JS / base64 等) は embedding server を
+            // ストールさせる原因になるのでスキップ。indexing 全体を守る方を優先。
+            if chunkText.count > Self.maxChunkChars {
+                lineStart += Self.chunkLines - Self.overlapLines
+                if lineEnd >= lines.count { break }
                 continue
             }
             // 埋め込み生成
@@ -200,11 +239,12 @@ class SemanticIndexService: ObservableObject {
         let url = URL(string: "http://127.0.0.1:\(EmbeddingServerService.port)/v1/embeddings")!
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["input": text, "model": "embedding"]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
             throw NSError(
                 domain: "SemanticIndexService",

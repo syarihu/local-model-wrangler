@@ -17,7 +17,18 @@ final class GlobalContextIndexService: ObservableObject {
     private static let chunkLines = 30
     private static let overlapLines = 5
     private static let maxFileBytes = 200 * 1024
+    private static let maxChunkChars = 12 * 1024
     private static let supportedFileNames: [String] = ["CLAUDE.md", "AGENTS.md"]
+
+    /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` 既定の
+    /// `timeoutIntervalForResource` (7 日) だとサーバーが応答を中途で止めたとき
+    /// 実質永久待ちになるので、30 秒で打ち切る。
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        return URLSession(configuration: config)
+    }()
 
     @Published private(set) var globalIndexed: Bool = false
     @Published private(set) var indexedTargetIDs: Set<UUID> = []
@@ -160,10 +171,18 @@ final class GlobalContextIndexService: ObservableObject {
         var result: [ContextChunk] = []
         var lineStart = 0
         while lineStart < lines.count {
+            try Task.checkCancellation()
             let lineEnd = min(lineStart + Self.chunkLines, lines.count)
             let chunkText = lines[lineStart ..< lineEnd].joined(separator: "\n")
             if chunkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 lineStart += Self.chunkLines - Self.overlapLines
+                continue
+            }
+            // 上限超のチャンクは embedding server をストールさせる可能性があるので
+            // スキップ。CLAUDE.md / AGENTS.md は通常そんなに長くないが念のため。
+            if chunkText.count > Self.maxChunkChars {
+                lineStart += Self.chunkLines - Self.overlapLines
+                if lineEnd >= lines.count { break }
                 continue
             }
             let vector = try await embed(chunkText)
@@ -226,11 +245,12 @@ final class GlobalContextIndexService: ObservableObject {
         let url = URL(string: "http://127.0.0.1:\(EmbeddingServerService.port)/v1/embeddings")!
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["input": text, "model": "embedding"]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
             throw NSError(
                 domain: "GlobalContextIndexService",
