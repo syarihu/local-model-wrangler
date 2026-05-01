@@ -229,20 +229,30 @@ private struct CodeBlockView: View {
             .padding(.vertical, 4)
             .background(Color.secondary.opacity(0.12))
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+            // ストリーミング中の長いコードブロックを SwiftUI `Text` で描画すると
+            // 再レイアウトが線形コストになりメインスレッドが詰まる。`MonospacedTextView`
+            // (TextKit) に逃がして、コード本体はコンテナ幅で word-wrap させる。
+            // 旧来の横スクロールは捨てるが、チャット幅では折り返しの方が読みやすい。
+            MonospacedTextView(attributedText: Self.codeAttributed(code))
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
         }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+        )
+    }
+
+    private static func codeAttributed(_ source: String) -> NSAttributedString {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        return NSAttributedString(
+            string: source,
+            attributes: [
+                .font: font,
+                .foregroundColor: NSColor.labelColor
+            ]
         )
     }
 
