@@ -136,13 +136,22 @@ enum BuiltinWriteTools {
         if let scopeError = await ensurePathInScope(resolved, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
+        let isOverwrite = FileManager.default.fileExists(atPath: resolved.path)
+        let oldContent = isOverwrite
+            ? ((try? String(contentsOf: resolved, encoding: .utf8)) ?? "")
+            : ""
         do {
             let parent = resolved.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            let isOverwrite = FileManager.default.fileExists(atPath: resolved.path)
             try content.write(to: resolved, atomically: true, encoding: .utf8)
             let action = isOverwrite ? "Overwrote" : "Created"
-            return "\(action) \(resolved.path) (\(content.count) chars)"
+            let header = "\(action) \(resolved.path) (\(content.count) chars)"
+            let diff = await generateUnifiedDiff(
+                oldContent: oldContent,
+                newContent: content,
+                label: resolved.lastPathComponent
+            )
+            return appendDiff(to: header, diff: diff)
         } catch {
             return "Error: failed to write file: \(error.localizedDescription)"
         }
@@ -197,7 +206,13 @@ enum BuiltinWriteTools {
                 replacedCount = 1
             }
             try updated.write(to: resolved, atomically: true, encoding: .utf8)
-            return "Edited \(resolved.path) (\(replacedCount) replacement\(replacedCount == 1 ? "" : "s"))"
+            let header = "Edited \(resolved.path) (\(replacedCount) replacement\(replacedCount == 1 ? "" : "s"))"
+            let diff = await generateUnifiedDiff(
+                oldContent: original,
+                newContent: updated,
+                label: resolved.lastPathComponent
+            )
+            return appendDiff(to: header, diff: diff)
         } catch {
             return "Error: failed to edit file: \(error.localizedDescription)"
         }
@@ -319,6 +334,62 @@ enum BuiltinWriteTools {
         } catch {
             return GitResult(output: "failed to launch git: \(error.localizedDescription)", exitCode: -1)
         }
+    }
+
+    /// Run `/usr/bin/diff -u` against two temp files holding `oldContent` and
+    /// `newContent`. Returns nil when files are identical or diff fails. The
+    /// `label` is shown as the path on the `---`/`+++` header lines.
+    private static func generateUnifiedDiff(
+        oldContent: String,
+        newContent: String,
+        label: String
+    ) async -> String? {
+        let tmpDir = FileManager.default.temporaryDirectory
+        let unique = UUID().uuidString
+        let oldURL = tmpDir.appendingPathComponent("lab-diff-old-\(unique)")
+        let newURL = tmpDir.appendingPathComponent("lab-diff-new-\(unique)")
+        defer {
+            try? FileManager.default.removeItem(at: oldURL)
+            try? FileManager.default.removeItem(at: newURL)
+        }
+        do {
+            try oldContent.write(to: oldURL, atomically: true, encoding: .utf8)
+            try newContent.write(to: newURL, atomically: true, encoding: .utf8)
+        } catch {
+            return nil
+        }
+        let command = [
+            "/usr/bin/diff",
+            "-u",
+            "--label", "a/" + label,
+            "--label", "b/" + label,
+            oldURL.path,
+            newURL.path
+        ].map(shellEscape).joined(separator: " ")
+        do {
+            let result = try await ShellHelper.runShell(command: command, workingDirectory: nil)
+            // diff exits 0 when files match, 1 when they differ, >1 on actual error.
+            if result.exitCode > 1 { return nil }
+            let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        } catch {
+            return nil
+        }
+    }
+
+    private static let maxDiffChars = 6000
+
+    /// Attach a diff block to a tool result header. Truncates oversized diffs
+    /// so a giant edit doesn't blow the chat / context window.
+    private static func appendDiff(to header: String, diff: String?) -> String {
+        guard let diff, !diff.isEmpty else { return header }
+        let body: String
+        if diff.count > maxDiffChars {
+            body = String(diff.prefix(maxDiffChars)) + "\n... (diff truncated at \(maxDiffChars) chars)"
+        } else {
+            body = diff
+        }
+        return header + "\n\n" + body
     }
 
     private static func shellEscape(_ value: String) -> String {

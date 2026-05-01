@@ -1174,7 +1174,16 @@ private struct ToolCallsBlockView: View {
 
 private struct ToolCallView: View {
     let call: ToolInvocation
-    @State private var expanded: Bool = false
+    @State private var expanded: Bool
+
+    /// Write 系のツールは差分プレビューを即見せたいので、デフォルトで開いた
+    /// 状態にする。それ以外 (read/grep/git inspection 等) は折りたたみが既定。
+    private static let defaultExpandedTools: Set<String> = ["Write", "Edit", "git_commit"]
+
+    init(call: ToolInvocation) {
+        self.call = call
+        _expanded = State(initialValue: Self.defaultExpandedTools.contains(call.name))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
