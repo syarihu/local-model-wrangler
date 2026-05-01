@@ -1257,9 +1257,11 @@ private struct ToolCallView: View {
                             .font(.system(.caption, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        Text(result)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
+                        // grep / read_file / MCP 結果など長文を返すツールは
+                        // SwiftUI `Text` だとストリーミング中の展開で応答なし
+                        // 化するので、行背景なしの素 `MonospacedTextView` で
+                        // TextKit に逃がす。
+                        MonospacedTextView(attributedText: Self.plainResultAttributed(result))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -1276,6 +1278,20 @@ private struct ToolCallView: View {
     /// は markdown のリスト記号 `-` 等を誤って赤背景にしないよう、素のテキストの
     /// ままにする。
     fileprivate static let diffColorizedTools: Set<String> = ["Write", "Edit", "git_commit"]
+
+    /// 非 diff ツール結果用の素のモノスペース属性付き文字列。`MonospacedTextView`
+    /// に渡して TextKit 描画に逃がし、grep / read_file / MCP の長文結果を展開
+    /// した時にメインスレッドが詰まらないようにする。
+    fileprivate static func plainResultAttributed(_ text: String) -> NSAttributedString {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: NSColor.labelColor
+            ]
+        )
+    }
 }
 
 /// Claude Code 風の diff 表示。TextKit (`MonospacedTextView`) を使って
