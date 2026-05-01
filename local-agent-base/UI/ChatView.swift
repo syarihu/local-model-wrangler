@@ -1278,11 +1278,11 @@ private struct ToolCallView: View {
     fileprivate static let diffColorizedTools: Set<String> = ["Write", "Edit", "git_commit"]
 }
 
-/// Claude Code 風の diff 表示。各行を独立した `Text` として `VStack` に並べ、
-/// `frame(maxWidth: .infinity)` で全幅に伸ばしてから行種別ごとの背景色を当てる
-/// — `AttributedString` の `backgroundColor` は文字部分しか塗らないので、行末
-/// まで色を伸ばすにはこの形が必要。`textSelection` は親に当てて、行をまたいだ
-/// 範囲選択も保つ。
+/// Claude Code 風の diff 表示。TextKit (`MonospacedTextView`) を使って
+/// `NSAttributedString` を 1 個渡すだけにすることで、SwiftUI の per-line VStack
+/// が招くレイアウト爆発 (4 ファイル連続編集で「応答なし」フリーズ) を回避する。
+/// 行末まで広がる背景色は `LineBackgroundLayoutManager` の `drawBackground`
+/// オーバーライドで実現していて、Claude Code 風の見た目はそのまま維持。
 private struct DiffBlockView: View {
     let text: String
 
@@ -1290,60 +1290,64 @@ private struct DiffBlockView: View {
         case added, removed, hunkHeader, fileHeader, other
     }
 
-    private struct Line: Identifiable {
-        let id: Int
-        let text: String
-        let kind: LineKind
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(parsedLines) { line in
-                Text(line.text.isEmpty ? " " : line.text)
-                    .foregroundColor(foreground(for: line.kind))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-                    .background(background(for: line.kind))
-            }
-        }
-        .textSelection(.enabled)
+        MonospacedTextView(attributedText: Self.buildAttributed(text))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var parsedLines: [Line] {
-        text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { idx, raw in
+    private static func buildAttributed(_ source: String) -> NSAttributedString {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        let result = NSMutableAttributedString()
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        for (idx, raw) in lines.enumerated() {
             let str = String(raw)
-            let kind: LineKind
-            if str.hasPrefix("+++") || str.hasPrefix("---") {
-                kind = .fileHeader
-            } else if str.hasPrefix("@@") {
-                kind = .hunkHeader
-            } else if str.hasPrefix("+") {
-                kind = .added
-            } else if str.hasPrefix("-") {
-                kind = .removed
-            } else {
-                kind = .other
+            let kind = lineKind(of: str)
+            var attrs: [NSAttributedString.Key: Any] = [.font: font]
+            if let foreground = foregroundNSColor(for: kind) {
+                attrs[.foregroundColor] = foreground
             }
-            return Line(id: idx, text: str, kind: kind)
+            if let background = lineBackgroundNSColor(for: kind) {
+                attrs[.lineBackgroundColor] = background
+            }
+            result.append(NSAttributedString(string: str, attributes: attrs))
+            if idx < lines.count - 1 {
+                // 改行も同じ属性で append しておくと、空行や改行直前まで背景が
+                // ちゃんと伸びてくれる。
+                result.append(NSAttributedString(string: "\n", attributes: attrs))
+            }
+        }
+        return result
+    }
+
+    private static func lineKind(of str: String) -> LineKind {
+        if str.hasPrefix("+++") || str.hasPrefix("---") {
+            return .fileHeader
+        } else if str.hasPrefix("@@") {
+            return .hunkHeader
+        } else if str.hasPrefix("+") {
+            return .added
+        } else if str.hasPrefix("-") {
+            return .removed
+        }
+        return .other
+    }
+
+    private static func foregroundNSColor(for kind: LineKind) -> NSColor? {
+        switch kind {
+        case .added: return NSColor(calibratedRed: 0.10, green: 0.55, blue: 0.10, alpha: 1.0)
+        case .removed: return NSColor(calibratedRed: 0.75, green: 0.10, blue: 0.10, alpha: 1.0)
+        case .hunkHeader: return NSColor.systemPurple
+        case .fileHeader: return NSColor.secondaryLabelColor
+        case .other: return NSColor.labelColor
         }
     }
 
-    private func foreground(for kind: LineKind) -> Color? {
+    private static func lineBackgroundNSColor(for kind: LineKind) -> NSColor? {
         switch kind {
-        case .added: return Color(red: 0.10, green: 0.55, blue: 0.10)
-        case .removed: return Color(red: 0.75, green: 0.10, blue: 0.10)
-        case .hunkHeader: return .purple
-        case .fileHeader: return .secondary
-        case .other: return nil
-        }
-    }
-
-    private func background(for kind: LineKind) -> Color {
-        switch kind {
-        case .added: return Color.green.opacity(0.18)
-        case .removed: return Color.red.opacity(0.18)
-        case .hunkHeader: return Color.purple.opacity(0.10)
-        case .fileHeader, .other: return .clear
+        case .added: return NSColor.systemGreen.withAlphaComponent(0.18)
+        case .removed: return NSColor.systemRed.withAlphaComponent(0.18)
+        case .hunkHeader: return NSColor.systemPurple.withAlphaComponent(0.10)
+        case .fileHeader, .other: return nil
         }
     }
 }

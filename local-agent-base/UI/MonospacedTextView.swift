@@ -1,0 +1,122 @@
+import AppKit
+import SwiftUI
+
+/// SwiftUI から AppKit/TextKit を呼び出すための共通モノスペース表示ビュー。
+///
+/// SwiftUI の `Text` を行ごとに `VStack` で積むと、ストリーミング再描画と巨大
+/// テキストでメインスレッドが詰まって「応答なし」を引き起こすため、ホットパス
+/// (diff 表示・サーバーログなど) は TextKit に逃がす。`NSTextView` 1 つの中で
+/// レイアウトが完結するので、行数が増えてもレイアウトコストが線形に膨らまない。
+///
+/// 行末まで広がる背景色 (Claude Code 風 diff) は `NSLayoutManager` のサブクラス
+/// で `drawBackground(forGlyphRange:at:)` をオーバーライドして実現する —
+/// `NSAttributedString.Key.backgroundColor` だと文字幅しか塗らない問題を回避。
+///
+/// 使い方:
+/// - 呼び出し側で `NSAttributedString` を組み立て、行背景を出したい範囲に
+///   `.lineBackgroundColor` 属性を付ける
+/// - Diff 用途は外側 SwiftUI ScrollView に任せたいので `NSTextView` を裸で wrap
+///   (内部 `NSScrollView` は持たない)。intrinsic content size がテキスト高さ
+///   になるので、SwiftUI 側の縦レイアウトで自然に伸びる
+extension NSAttributedString.Key {
+    /// 行末まで広がる背景色を指定するカスタム属性。値は `NSColor`。
+    /// `LineBackgroundLayoutManager` がこの属性を見て描画する。
+    static let lineBackgroundColor = NSAttributedString.Key("monospacedLineBackgroundColor")
+}
+
+struct MonospacedTextView: NSViewRepresentable {
+    let attributedText: NSAttributedString
+
+    func makeNSView(context _: Context) -> WidthTrackingTextView {
+        let layoutManager = LineBackgroundLayoutManager()
+        let textStorage = NSTextStorage()
+        textStorage.addLayoutManager(layoutManager)
+
+        let textContainer = NSTextContainer(
+            size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = true
+        textContainer.lineFragmentPadding = 0
+        layoutManager.addTextContainer(textContainer)
+
+        let textView = WidthTrackingTextView(frame: .zero, textContainer: textContainer)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textContainerInset = .zero
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        // word-wrap を有効にするため、コンテナはビュー幅に追従させ、ビュー側は
+        // 横方向に伸びないようにする。長い 1 行は折り返して描画される。
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        return textView
+    }
+
+    func updateNSView(_ textView: WidthTrackingTextView, context _: Context) {
+        guard let storage = textView.textStorage else { return }
+        if storage.length == attributedText.length,
+           storage.isEqual(to: attributedText) {
+            return
+        }
+        storage.beginEditing()
+        storage.setAttributedString(attributedText)
+        storage.endEditing()
+        textView.invalidateIntrinsicContentSize()
+    }
+}
+
+/// `NSTextView` を SwiftUI に embed すると、デフォルトでは layout 完了後に
+/// intrinsicContentSize が SwiftUI 側に伝わらないことがある。`layout()` の
+/// たびに invalidate して、テキスト高さがそのままビュー高さに反映されるよう
+/// にする。SwiftUI ScrollView 内で正しい伸縮を実現するための定石。
+final class WidthTrackingTextView: NSTextView {
+    override var intrinsicContentSize: NSSize {
+        guard let layoutManager, let textContainer else {
+            return super.intrinsicContentSize
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        return NSSize(width: NSView.noIntrinsicMetric, height: ceil(used.height))
+    }
+
+    override func layout() {
+        super.layout()
+        invalidateIntrinsicContentSize()
+    }
+}
+
+/// `.lineBackgroundColor` 属性が付いた範囲を、行末まで広がる帯としてペイント
+/// する `NSLayoutManager`。標準の `.backgroundColor` は文字グリフの幅しか塗
+/// らないので、Claude Code 風の diff 表示には自前 draw が必要。
+final class LineBackgroundLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+
+        guard let storage = textStorage else { return }
+        guard let context = NSGraphicsContext.current else { return }
+
+        let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+
+        context.saveGraphicsState()
+        defer { context.restoreGraphicsState() }
+
+        storage.enumerateAttribute(.lineBackgroundColor, in: charRange) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            color.setFill()
+            enumerateLineFragments(forGlyphRange: glyphs) { _, usedRect, container, _, _ in
+                // usedRect は実テキストの bounds。背景は container の幅一杯に広げる
+                // ことで「行末まで色」を表現する。
+                let drawRect = NSRect(
+                    x: origin.x,
+                    y: origin.y + usedRect.origin.y,
+                    width: container.size.width,
+                    height: usedRect.height
+                )
+                drawRect.fill()
+            }
+        }
+    }
+}

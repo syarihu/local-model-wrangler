@@ -127,20 +127,20 @@ struct LogPanelView: View {
     // MARK: - Log content
 
     private var logScrollView: some View {
+        // ログは「高頻度追記 × 大量テキスト」で SwiftUI の `Text` だと描画が
+        // 線形コストになって応答なしを誘発する。AppKit/TextKit の NSTextView を
+        // SwiftUI ScrollView 内に embed することで、テキスト全体を 1 つの
+        // 最適化された描画パスで処理できる。`logSignature` が変わるたびに
+        // テキストを更新 + 末尾へスクロールする。
         ScrollViewReader { proxy in
             ScrollView {
-                Text(currentLines.joined(separator: "\n"))
-                    .font(.system(size: 11, design: .monospaced))
-                    .textSelection(.enabled)
+                MonospacedTextView(attributedText: logAttributed)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .id("logTail")
             }
             .background(Color(nsColor: .textBackgroundColor))
             .task {
-                // パネルを開いた直後は最後の行が見える状態で表示。`onAppear` だと
-                // ScrollView の layout が完了してない瞬間に発火することがあって
-                // scroll が効かないので、1 フレーム待ってから呼ぶ。
                 try? await Task.sleep(nanoseconds: 16_000_000)
                 proxy.scrollTo("logTail", anchor: .bottom)
             }
@@ -153,6 +153,15 @@ struct LogPanelView: View {
                 proxy.scrollTo("logTail", anchor: .bottom)
             }
         }
+    }
+
+    private var logAttributed: NSAttributedString {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.labelColor
+        ]
+        return NSAttributedString(string: currentLines.joined(separator: "\n"), attributes: attrs)
     }
 
     // MARK: - Source plumbing
