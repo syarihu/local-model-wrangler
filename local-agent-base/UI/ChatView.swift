@@ -1252,7 +1252,7 @@ private struct ToolCallView: View {
                 .disabled(result.isEmpty)
 
                 if expanded, !result.isEmpty {
-                    Text(result)
+                    Text(Self.styledResult(result, toolName: call.name))
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1263,5 +1263,37 @@ private struct ToolCallView: View {
 
     private func lineCount(_ text: String) -> Int {
         text.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
+    /// 書き込み系ツール (`Write`/`Edit`/`git_commit`) の結果には diff が含まれる
+     /// ので、行ごとに `+`/`-`/`@@` を色付けする。それ以外のツール (grep / read /
+    /// MCP 経由など) は markdown のリスト記号 `-` 等を誤って赤くしないよう、素の
+    /// テキストを返す。
+    private static let diffColorizedTools: Set<String> = ["Write", "Edit", "git_commit"]
+
+    private static func styledResult(_ text: String, toolName: String) -> AttributedString {
+        guard diffColorizedTools.contains(toolName) else {
+            return AttributedString(text)
+        }
+        var result = AttributedString()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (idx, line) in lines.enumerated() {
+            let raw = String(line)
+            var attr = AttributedString(raw)
+            if raw.hasPrefix("+++") || raw.hasPrefix("---") {
+                attr.foregroundColor = .secondary
+            } else if raw.hasPrefix("@@") {
+                attr.foregroundColor = .purple
+            } else if raw.hasPrefix("+") {
+                attr.foregroundColor = .green
+            } else if raw.hasPrefix("-") {
+                attr.foregroundColor = .red
+            }
+            result += attr
+            if idx < lines.count - 1 {
+                result += AttributedString("\n")
+            }
+        }
+        return result
     }
 }
