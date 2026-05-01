@@ -1252,10 +1252,16 @@ private struct ToolCallView: View {
                 .disabled(result.isEmpty)
 
                 if expanded, !result.isEmpty {
-                    Text(Self.styledResult(result, toolName: call.name))
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if Self.diffColorizedTools.contains(call.name) {
+                        DiffBlockView(text: result)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(result)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
         }
@@ -1265,35 +1271,79 @@ private struct ToolCallView: View {
         text.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 
-    /// 書き込み系ツール (`Write`/`Edit`/`git_commit`) の結果には diff が含まれる
-     /// ので、行ごとに `+`/`-`/`@@` を色付けする。それ以外のツール (grep / read /
-    /// MCP 経由など) は markdown のリスト記号 `-` 等を誤って赤くしないよう、素の
-    /// テキストを返す。
-    private static let diffColorizedTools: Set<String> = ["Write", "Edit", "git_commit"]
+    /// 書き込み系ツール (`Write`/`Edit`/`git_commit`) の結果は diff を含むので
+    /// `DiffBlockView` で背景色付きに描画する。他のツール (grep / read / MCP 経由)
+    /// は markdown のリスト記号 `-` 等を誤って赤背景にしないよう、素のテキストの
+    /// ままにする。
+    fileprivate static let diffColorizedTools: Set<String> = ["Write", "Edit", "git_commit"]
+}
 
-    private static func styledResult(_ text: String, toolName: String) -> AttributedString {
-        guard diffColorizedTools.contains(toolName) else {
-            return AttributedString(text)
-        }
-        var result = AttributedString()
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        for (idx, line) in lines.enumerated() {
-            let raw = String(line)
-            var attr = AttributedString(raw)
-            if raw.hasPrefix("+++") || raw.hasPrefix("---") {
-                attr.foregroundColor = .secondary
-            } else if raw.hasPrefix("@@") {
-                attr.foregroundColor = .purple
-            } else if raw.hasPrefix("+") {
-                attr.foregroundColor = .green
-            } else if raw.hasPrefix("-") {
-                attr.foregroundColor = .red
+/// Claude Code 風の diff 表示。各行を独立した `Text` として `VStack` に並べ、
+/// `frame(maxWidth: .infinity)` で全幅に伸ばしてから行種別ごとの背景色を当てる
+/// — `AttributedString` の `backgroundColor` は文字部分しか塗らないので、行末
+/// まで色を伸ばすにはこの形が必要。`textSelection` は親に当てて、行をまたいだ
+/// 範囲選択も保つ。
+private struct DiffBlockView: View {
+    let text: String
+
+    private enum LineKind {
+        case added, removed, hunkHeader, fileHeader, other
+    }
+
+    private struct Line: Identifiable {
+        let id: Int
+        let text: String
+        let kind: LineKind
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(parsedLines) { line in
+                Text(line.text.isEmpty ? " " : line.text)
+                    .foregroundColor(foreground(for: line.kind))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+                    .background(background(for: line.kind))
             }
-            result += attr
-            if idx < lines.count - 1 {
-                result += AttributedString("\n")
-            }
         }
-        return result
+        .textSelection(.enabled)
+    }
+
+    private var parsedLines: [Line] {
+        text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { idx, raw in
+            let str = String(raw)
+            let kind: LineKind
+            if str.hasPrefix("+++") || str.hasPrefix("---") {
+                kind = .fileHeader
+            } else if str.hasPrefix("@@") {
+                kind = .hunkHeader
+            } else if str.hasPrefix("+") {
+                kind = .added
+            } else if str.hasPrefix("-") {
+                kind = .removed
+            } else {
+                kind = .other
+            }
+            return Line(id: idx, text: str, kind: kind)
+        }
+    }
+
+    private func foreground(for kind: LineKind) -> Color? {
+        switch kind {
+        case .added: return Color(red: 0.10, green: 0.55, blue: 0.10)
+        case .removed: return Color(red: 0.75, green: 0.10, blue: 0.10)
+        case .hunkHeader: return .purple
+        case .fileHeader: return .secondary
+        case .other: return nil
+        }
+    }
+
+    private func background(for kind: LineKind) -> Color {
+        switch kind {
+        case .added: return Color.green.opacity(0.18)
+        case .removed: return Color.red.opacity(0.18)
+        case .hunkHeader: return Color.purple.opacity(0.10)
+        case .fileHeader, .other: return .clear
+        }
     }
 }
