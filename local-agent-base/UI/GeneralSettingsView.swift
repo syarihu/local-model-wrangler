@@ -7,6 +7,7 @@ struct GeneralSettingsView: View {
     @State private var editUvPath: String = ""
     @State private var editMlxVenvPath: String = ""
     @State private var editStatusBarDisplayMode: StatusBarDisplayMode = .iconOnly
+    @State private var editMaxToolRounds: Int = AppSettings.defaultMaxToolRounds
 
     var body: some View {
         Form {
@@ -48,6 +49,21 @@ struct GeneralSettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section("チャット") {
+                LabeledContent("ツール呼び出し上限 / ターン") {
+                    HStack {
+                        TextField("", value: $editMaxToolRounds, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                        Stepper("", value: $editMaxToolRounds, in: 1 ... 200, step: 1)
+                            .labelsHidden()
+                    }
+                }
+                Text("1 ターン中に LLM がツールを呼び出せる最大回数。上限に達するとチャットが自動停止し、「続けて」ボタンで再開できる。長い作業を任せたいなら 50〜100 程度に上げる。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
             if let error = appSettingsService.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -74,6 +90,7 @@ struct GeneralSettingsView: View {
         editUvPath = appSettingsService.settings.uvPath
         editMlxVenvPath = appSettingsService.settings.mlxVenvPath
         editStatusBarDisplayMode = appSettingsService.settings.statusBarDisplayMode
+        editMaxToolRounds = appSettingsService.settings.maxToolRounds
     }
 
     private func saveSettings() {
@@ -81,6 +98,8 @@ struct GeneralSettingsView: View {
         appSettingsService.settings.uvPath = editUvPath
         appSettingsService.settings.mlxVenvPath = editMlxVenvPath
         appSettingsService.settings.statusBarDisplayMode = editStatusBarDisplayMode
+        // 異常値で詰まないよう 1 以上にクランプ。上限は UI の Stepper 側で 200。
+        appSettingsService.settings.maxToolRounds = max(1, editMaxToolRounds)
         appSettingsService.save()
     }
 

@@ -50,10 +50,15 @@ struct AppSettings: Codable {
     var statusBarDisplayMode: StatusBarDisplayMode
     var semanticSearchState: SemanticSearchState
     var embeddingModelVariant: EmbeddingModelVariant
+    /// 1 ターン (= ユーザー発話 → 最終回答) で許容するツール呼び出しラウンド数。
+    /// ローカル LLM は frontier モデルに比べてループ計画が弱く、思ったより
+    /// 多めに必要なケースもあるので設定で上書きできるようにする。
+    var maxToolRounds: Int
 
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
+    static let defaultMaxToolRounds = 30
 
     static var `default`: AppSettings {
         AppSettings(
@@ -62,7 +67,8 @@ struct AppSettings: Codable {
             mlxVenvPath: defaultMlxVenvPath,
             statusBarDisplayMode: .iconOnly,
             semanticSearchState: .undecided,
-            embeddingModelVariant: .q4kM
+            embeddingModelVariant: .q4kM,
+            maxToolRounds: defaultMaxToolRounds
         )
     }
 
@@ -72,7 +78,8 @@ struct AppSettings: Codable {
         mlxVenvPath: String,
         statusBarDisplayMode: StatusBarDisplayMode,
         semanticSearchState: SemanticSearchState,
-        embeddingModelVariant: EmbeddingModelVariant
+        embeddingModelVariant: EmbeddingModelVariant,
+        maxToolRounds: Int
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -80,6 +87,7 @@ struct AppSettings: Codable {
         self.statusBarDisplayMode = statusBarDisplayMode
         self.semanticSearchState = semanticSearchState
         self.embeddingModelVariant = embeddingModelVariant
+        self.maxToolRounds = maxToolRounds
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +98,7 @@ struct AppSettings: Codable {
         statusBarDisplayMode = try c.decodeIfPresent(StatusBarDisplayMode.self, forKey: .statusBarDisplayMode) ?? .iconOnly
         semanticSearchState = try c.decodeIfPresent(SemanticSearchState.self, forKey: .semanticSearchState) ?? .undecided
         embeddingModelVariant = try c.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant) ?? .q4kM
+        maxToolRounds = try c.decodeIfPresent(Int.self, forKey: .maxToolRounds) ?? Self.defaultMaxToolRounds
     }
 
     enum CodingKeys: String, CodingKey {
@@ -99,5 +108,6 @@ struct AppSettings: Codable {
         case statusBarDisplayMode = "status_bar_display_mode"
         case semanticSearchState = "semantic_search_state"
         case embeddingModelVariant = "embedding_model_variant"
+        case maxToolRounds = "max_tool_rounds"
     }
 }

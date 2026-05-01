@@ -10,7 +10,10 @@ class ChatService: ObservableObject {
     @Published var lastError: String?
 
     private var streamTask: Task<Void, Never>?
-    let maxToolRounds = 30
+    /// 1 ターン (ユーザー発話 → 最終回答) で許容するツール呼び出しラウンド数。
+    /// `AppSettings.maxToolRounds` から都度読む — 設定変更が即時反映される。
+    /// ローカル LLM のクセに合わせて手動で広げたり縮めたりできるようにする。
+    var maxToolRounds: Int { AppSettingsService.shared.settings.maxToolRounds }
 
     @discardableResult
     func newSession() -> UUID {
