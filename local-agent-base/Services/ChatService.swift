@@ -156,15 +156,6 @@ class ChatService: ObservableObject {
     private func systemPrompt(for targets: [ExplorationTarget]) -> String {
         var lines: [String] = []
 
-        // ローカル LLM は学習カットオフで現在日時を知らないので、毎ターン
-        // ensureSystemPrompt 経由で更新される system prompt の冒頭に必ず載せる。
-        // これでツール呼び出しを忘れた場合でも「今日は何日？」に正しく答えられる。
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd EEEE HH:mm zzz"
-        lines.append("Current local time: \(formatter.string(from: Date()))")
-        lines.append("")
-
         if !targets.isEmpty {
             lines.append("You are a code exploration assistant. The user selected the following repositories to explore:")
             for target in targets {
@@ -175,12 +166,30 @@ class ChatService: ObservableObject {
             lines.append("")
             lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
             lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
-            lines.append("After the tool result is returned, keep reasoning, call more tools if needed, then give the final answer.")
+            lines.append("")
+            lines.append("CRITICAL — DO NOT STOP EARLY:")
+            lines.append("- The user's request often requires MULTIPLE tool calls in sequence (read several files, edit several files, then verify).")
+            lines.append("- After each tool result, ask yourself: \"Have I fully completed everything the user asked for?\" If the answer is no or unclear, CALL ANOTHER TOOL — do not write a final reply yet.")
+            lines.append("- A final reply (no tool call) means \"I am done.\" Only do this once every part of the request is actually finished.")
+            lines.append("- If the user said \"edit these 4 files\", you must edit all 4 before replying. If they said \"investigate X and fix Y\", you must finish both before replying.")
+            lines.append("- Default behaviour when in doubt: call one more tool to make progress, instead of writing a wrap-up message.")
             lines.append("")
             lines.append("Always pass an absolute path that is one of the listed paths or a subpath under them.")
         }
 
         lines.append("Reply to the user concisely in Japanese.")
+
+        // ローカル LLM は学習カットオフで現在日時を知らないので、毎ターン更新される
+        // 日付を末尾に載せておく。冒頭ではなく末尾にしてあるのは llama-server /
+        // mlx_lm.server の prompt cache が「prefix が一致する範囲」だけ再利用される
+        // 性質に合わせるため — 日付を冒頭に置くと日が変わるたびに system prompt
+        // 全体 + 会話履歴がフル prefill される。日粒度にしてあるので prompt cache
+        // は同日中ずっと有効。秒単位の正確な時刻が要るときは `current_datetime`
+        // ツールが返してくれるので、ここではあえて日粒度に丸めてある。
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd EEEE"
+        lines.append("Today's date: \(formatter.string(from: Date()))")
         return lines.joined(separator: "\n")
     }
 
