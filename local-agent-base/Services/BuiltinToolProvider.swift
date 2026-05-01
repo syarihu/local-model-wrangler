@@ -31,12 +31,12 @@ enum BuiltinToolProvider {
     /// Static tool list. `semanticSearchTool` は条件付きで `dynamicTools(...)` 経由で
     /// 出し入れする。
     static var tools: [MCPTool] {
-        fileTools + BuiltinShellTools.tools
+        fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools
     }
 
     /// `semantic_search` を含めるかどうかは ChatService から有効状態を見て切り替える。
     static func dynamicTools(includingSemanticSearch: Bool) -> [MCPTool] {
-        var result = fileTools + BuiltinShellTools.tools
+        var result = fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools
         if includingSemanticSearch {
             result.append(semanticSearchTool)
         }
@@ -179,6 +179,7 @@ enum BuiltinToolProvider {
     static func handles(_ name: String) -> Bool {
         fileToolNames.contains(name)
             || BuiltinShellTools.handles(name)
+            || BuiltinWriteTools.handles(name)
             || name == semanticSearchTool.name
             || name == currentDatetimeTool.name
     }
@@ -203,6 +204,10 @@ enum BuiltinToolProvider {
         }
         if BuiltinShellTools.handles(name) {
             let raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
+            return truncateResult(raw)
+        }
+        if BuiltinWriteTools.handles(name) {
+            let raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
             return truncateResult(raw)
         }
         if name == semanticSearchTool.name {

@@ -171,7 +171,7 @@ class ChatService: ObservableObject {
                 lines.append("- \(target.name): \(target.path)")
             }
             lines.append("")
-            lines.append("You have access to function tools for file exploration (list_directory, read_file, search_files, search_files_regex, grep), local git inspection (git), and GitHub via the gh CLI (gh).")
+            lines.append("You have access to function tools for file exploration (list_directory, read_file, search_files, search_files_regex, grep), local git inspection (git), GitHub via the gh CLI (gh), and write operations scoped to the listed paths (Write to create/overwrite a file, Edit to replace exact text in a file, git_commit to stage and commit — git_commit prompts the user before running).")
             lines.append("")
             lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
             lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
@@ -669,8 +669,11 @@ class ChatService: ObservableObject {
                     let argsData = call.arguments.data(using: .utf8) ?? Data()
                     var args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
 
-                    // Scope semantic_search to the chat session's selected targets.
-                    if call.name == "semantic_search", !scopedTargetIDs.isEmpty {
+                    // Scope semantic_search and write tools to the chat session's
+                    // selected targets so the LLM can only operate on what the
+                    // user explicitly opted into for this conversation.
+                    let scopedNames: Set = ["semantic_search", "Write", "Edit", "git_commit"]
+                    if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                         args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
                     }
 
