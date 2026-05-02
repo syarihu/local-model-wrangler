@@ -374,15 +374,31 @@ private struct CodeBlockView: View {
         )
     }
 
+    private static let codeCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    /// コード本文の `NSAttributedString` をキャッシュする。`MonospacedTextView`
+    /// 側は `Coordinator.lastApplied === attributedText` で identity 比較するので、
+    /// 同一 `code` に対して同一インスタンスを返すことで親 View の再評価ごとの
+    /// `setAttributedString` を抑える。
     private static func codeAttributed(_ source: String) -> NSAttributedString {
+        let key = source as NSString
+        if let hit = codeCache.object(forKey: key) {
+            return hit
+        }
         let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        return NSAttributedString(
+        let attr = NSAttributedString(
             string: source,
             attributes: [
                 .font: font,
                 .foregroundColor: NSColor.labelColor
             ]
         )
+        codeCache.setObject(attr, forKey: key)
+        return attr
     }
 
     private func copyToPasteboard() {

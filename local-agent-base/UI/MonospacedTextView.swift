@@ -27,6 +27,10 @@ extension NSAttributedString.Key {
 struct MonospacedTextView: NSViewRepresentable {
     let attributedText: NSAttributedString
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context _: Context) -> WidthTrackingTextView {
         let layoutManager = LineBackgroundLayoutManager()
         let textStorage = NSTextStorage()
@@ -54,16 +58,27 @@ struct MonospacedTextView: NSViewRepresentable {
         return textView
     }
 
-    func updateNSView(_ textView: WidthTrackingTextView, context _: Context) {
+    func updateNSView(_ textView: WidthTrackingTextView, context: Context) {
         guard let storage = textView.textStorage else { return }
-        if storage.length == attributedText.length,
-           storage.isEqual(to: attributedText) {
+        // 親 View が他の理由で再評価されただけでも updateNSView は呼ばれる。
+        // 旧実装は毎回 `storage.isEqual(to: attributedText)` で全文比較していた
+        // ため、ログ / diff のような巨大文字列で O(n) の同一性チェックが繰り返さ
+        // れていた。呼び出し側 (`MarkdownText` / `DiffBlockView` /
+        // `ToolCallView`) は NSCache でキャッシュした同一インスタンスを返すので、
+        // ここでは Coordinator に直近適用したインスタンスを保持して identity 比較
+        // (===) で早期 return できる。
+        if context.coordinator.lastApplied === attributedText {
             return
         }
         storage.beginEditing()
         storage.setAttributedString(attributedText)
         storage.endEditing()
+        context.coordinator.lastApplied = attributedText
         textView.invalidateIntrinsicContentSize()
+    }
+
+    final class Coordinator {
+        var lastApplied: NSAttributedString?
     }
 }
 
@@ -99,6 +114,106 @@ final class WidthTrackingTextView: NSTextView {
             lastObservedWidth = currentWidth
             invalidateIntrinsicContentSize()
         }
+    }
+}
+
+/// 行配列を受け取って `NSTextStorage` に増分 append するログ専用ビュー。
+///
+/// 既存の `MonospacedTextView` は毎回 `setAttributedString` で全文置換するので、
+/// 数百行のログに 1 行追加されるたびに O(total log size) の再構築が走る。
+/// このビューは `Coordinator` に「直近に同期した先頭行と件数」を保持しておき、
+/// 受け取った lines の先頭が同じで件数だけが増えた場合は末尾差分だけを append
+/// する。先頭が変わった (= rotate / truncate / clear) ときだけフル更新する。
+struct IncrementalLogTextView: NSViewRepresentable {
+    let lines: [String]
+
+    private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    private static let attributes: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: NSColor.labelColor
+    ]
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> WidthTrackingTextView {
+        let layoutManager = LineBackgroundLayoutManager()
+        let textStorage = NSTextStorage()
+        textStorage.addLayoutManager(layoutManager)
+
+        let textContainer = NSTextContainer(
+            size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = true
+        textContainer.lineFragmentPadding = 0
+        layoutManager.addTextContainer(textContainer)
+
+        let textView = WidthTrackingTextView(frame: .zero, textContainer: textContainer)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textContainerInset = .zero
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+
+        applyFullReset(textView: textView, coord: context.coordinator)
+        return textView
+    }
+
+    func updateNSView(_ textView: WidthTrackingTextView, context: Context) {
+        let coord = context.coordinator
+        // 同一スナップショットなら早期 return。先頭行 + 件数で代表させる。
+        if lines.count == coord.lastCount, lines.first == coord.lastFirst {
+            return
+        }
+        // append-only: 先頭行が同じで件数だけ増えた場合は末尾差分だけ append。
+        if let firstLine = lines.first,
+           let lastFirst = coord.lastFirst,
+           firstLine == lastFirst,
+           lines.count > coord.lastCount {
+            let newLines = Array(lines[coord.lastCount...])
+            appendLines(newLines, textView: textView, coord: coord)
+            return
+        }
+        // それ以外は rotation / truncation / clear としてフル再構築。
+        applyFullReset(textView: textView, coord: coord)
+    }
+
+    private func applyFullReset(textView: NSTextView, coord: Coordinator) {
+        guard let storage = textView.textStorage else { return }
+        let attr = NSAttributedString(
+            string: lines.joined(separator: "\n"),
+            attributes: Self.attributes
+        )
+        storage.beginEditing()
+        storage.setAttributedString(attr)
+        storage.endEditing()
+        coord.lastCount = lines.count
+        coord.lastFirst = lines.first
+        textView.invalidateIntrinsicContentSize()
+    }
+
+    private func appendLines(_ newLines: [String], textView: NSTextView, coord: Coordinator) {
+        guard let storage = textView.textStorage, !newLines.isEmpty else { return }
+        let prefix = storage.length == 0 ? "" : "\n"
+        let attr = NSAttributedString(
+            string: prefix + newLines.joined(separator: "\n"),
+            attributes: Self.attributes
+        )
+        storage.beginEditing()
+        storage.append(attr)
+        storage.endEditing()
+        coord.lastCount += newLines.count
+        textView.invalidateIntrinsicContentSize()
+    }
+
+    final class Coordinator {
+        var lastCount: Int = 0
+        var lastFirst: String?
     }
 }
 
