@@ -11,6 +11,15 @@ class RepoService: ObservableObject {
 
     private let appSettings = AppSettingsService.shared
 
+    /// repoID 毎の未 publish 行。ビルド出力は burst で来るので、1 行毎に
+    /// `buildLog[repoID] = ...` 全置換すると ServerManagement 系の View が
+    /// 連打されて重くなる。`ProcessManager` / `MCPServerManager` /
+    /// `EmbeddingServerService` と同じく 150ms 単位にまとめて 1 回だけ assign する。
+    private var pendingBuildLog: [String: [String]] = [:]
+    private var buildLogFlushTask: Task<Void, Never>?
+    private static let buildLogFlushInterval: TimeInterval = 0.15
+    private static let buildLogMaxLines: Int = 500
+
     init() {
         _ = load()
     }
@@ -223,6 +232,9 @@ class RepoService: ObservableObject {
               repo.cloneStatus == .cloned else { return }
 
         let localURL = repoLocalURL(for: repo)
+        // ビルド開始時はバッファ・公開ログともクリア。flush 経由で到着待ちの
+        // 旧ビルド出力を新ビルドに混入させない。
+        pendingBuildLog[id] = nil
         buildLog[id] = []
 
         do {
@@ -267,14 +279,33 @@ class RepoService: ObservableObject {
     // MARK: - Log
 
     private func appendBuildLog(repoID: String, text: String) {
-        if buildLog[repoID] == nil {
-            buildLog[repoID] = []
-        }
         let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        buildLog[repoID]?.append(contentsOf: lines)
-        if let count = buildLog[repoID]?.count, count > 500 {
-            buildLog[repoID] = Array(buildLog[repoID]!.suffix(500))
+        guard !lines.isEmpty else { return }
+        pendingBuildLog[repoID, default: []].append(contentsOf: lines)
+        scheduleBuildLogFlush()
+    }
+
+    private func scheduleBuildLogFlush() {
+        guard buildLogFlushTask == nil else { return }
+        buildLogFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.buildLogFlushInterval * 1_000_000_000))
+            guard let self else { return }
+            self.buildLogFlushTask = nil
+            self.flushPendingBuildLog()
         }
+    }
+
+    private func flushPendingBuildLog() {
+        guard !pendingBuildLog.isEmpty else { return }
+        for (repoID, newLines) in pendingBuildLog {
+            var existing = buildLog[repoID] ?? []
+            existing.append(contentsOf: newLines)
+            if existing.count > Self.buildLogMaxLines {
+                existing = Array(existing.suffix(Self.buildLogMaxLines))
+            }
+            buildLog[repoID] = existing
+        }
+        pendingBuildLog.removeAll(keepingCapacity: true)
     }
 
     var sortedRepos: [(String, RepoConfig)] {
