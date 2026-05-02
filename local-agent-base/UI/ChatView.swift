@@ -14,6 +14,11 @@ struct ChatView: View {
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
     @State private var slashHighlightIndex: Int = 0
+    /// チャットを末尾近くまでスクロールしてるかを `onScrollGeometryChange` で追跡。
+    /// ユーザーが上にスクロールしてる間は新メッセージ・ストリーミングトークンで強制
+    /// 末尾スクロールしないようにして、巨大履歴での auto-scroll クラッシュ / 応答なし
+    /// を防ぐ。
+    @State private var isAtBottom: Bool = true
 
     var body: some View {
         HSplitView {
@@ -355,13 +360,27 @@ struct ChatView: View {
                 }
                 .padding()
             }
+            // ユーザーが末尾近くに居るかを追跡し、上にスクロールしてるときは auto-scroll しない
+            // ようにする。Slack / Discord などのチャット UI と同じ振る舞い。
+            // これを入れないと、上にスクロールした状態でストリーミングトークンが来るたびに末尾へ
+            // 強制スクロールが走り、LazyVStack が現在位置〜末尾の全メッセージを realize して
+            // TextKit ビューを一気に生成しようとしてメインスレッドが飽和し「応答なし」になる。
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let distanceToBottom = geometry.contentSize.height
+                    - (geometry.contentOffset.y + geometry.containerSize.height)
+                return distanceToBottom < 60
+            } action: { _, newIsAtBottom in
+                isAtBottom = newIsAtBottom
+            }
             .onChange(of: session.messages.count) {
-                withAnimation {
+                if isAtBottom {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
             .onChange(of: session.messages.last?.content ?? "") {
-                proxy.scrollTo("bottom", anchor: .bottom)
+                if isAtBottom {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
         }
     }
