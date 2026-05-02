@@ -52,6 +52,8 @@ struct ServerManagementView: View {
                 repoService: repoService,
                 mcpServerManager: mcpServerManager,
                 processManager: processManager,
+                buildLogStorage: repoService.buildLogStorage,
+                mcpLogStorage: mcpServerManager.logStorage,
                 isPresented: Binding(
                     get: { editTarget != nil },
                     set: { if !$0 { editTarget = nil } }
@@ -785,6 +787,11 @@ private struct ServerEditSheet: View {
     @ObservedObject var repoService: RepoService
     @ObservedObject var mcpServerManager: MCPServerManager
     @ObservedObject var processManager: ProcessManager
+    /// noisy なログ系 publish を service 本体から分離したので、シート側で
+    /// 明示的に購読する必要がある (購読していないと build/server log が増えても
+    /// シートの再描画が走らない)。
+    @ObservedObject var buildLogStorage: KeyedLogBuffer
+    @ObservedObject var mcpLogStorage: KeyedLogBuffer
     @Binding var isPresented: Bool
 
     // Repo fields
@@ -1093,8 +1100,8 @@ private struct ServerEditSheet: View {
 
     @ViewBuilder
     private var logSection: some View {
-        let buildLog = repoService.buildLog[repoID] ?? []
-        let serverLogs = mcpServerManager.logs(for: repoID)
+        let buildLog = buildLogStorage.logs(for: repoID)
+        let serverLogs = mcpLogStorage.logs(for: repoID)
         let serverStatus = mcpServerManager.status(for: repoID)
 
         if !buildLog.isEmpty {

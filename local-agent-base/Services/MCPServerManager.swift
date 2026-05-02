@@ -5,21 +5,16 @@ class MCPServerManager: ObservableObject {
     static let shared = MCPServerManager()
 
     @Published var serverStatuses: [String: ServerStatus] = [:]
-    @Published var serverLogs: [String: [String]] = [:]
     @Published var lastError: String?
+
+    /// repoID 毎のログを `logStorage` 側で publish する。`ServerManagementView` の
+    /// 親はカード配置のために `serverStatuses` だけを購読すれば済むようにし、
+    /// ログ更新は LogPanel の MCP コンテンツや EditSheet だけが購読する。
+    let logStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
 
     private var processes: [String: Process] = [:]
     private let healthMonitor = ServerHealthMonitor.shared
     private let repoService = RepoService.shared
-
-    /// repoID -> 未 publish の追加行。MCP サーバーは初期化時にバースト的に
-    /// stderr へ吐く実装が多いので、1 行ごとに serverLogs[repoID] = ... 更新だと
-    /// SwiftUI 側 NSTextView の更新が連打されてフリーズする。150ms 単位に
-    /// まとめて 1 回だけ assign する。
-    private var pendingMCPLogs: [String: [String]] = [:]
-    private var logFlushTask: Task<Void, Never>?
-    private static let logFlushInterval: TimeInterval = 0.15
-    private static let logMaxLines: Int = 500
 
     // MARK: - Start
 
@@ -37,7 +32,7 @@ class MCPServerManager: ObservableObject {
         }
 
         serverStatuses[repoID] = .starting
-        serverLogs[repoID] = []
+        logStorage.reset(key: repoID)
 
         let repoURL = repoService.repoLocalURL(for: repo)
         let workDir: URL
@@ -205,37 +200,11 @@ class MCPServerManager: ObservableObject {
     // MARK: - Log
 
     func logs(for repoID: String) -> [String] {
-        serverLogs[repoID] ?? []
+        logStorage.logs(for: repoID)
     }
 
     private func appendLog(repoID: String, text: String) {
-        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return }
-        pendingMCPLogs[repoID, default: []].append(contentsOf: lines)
-        scheduleLogFlush()
-    }
-
-    private func scheduleLogFlush() {
-        guard logFlushTask == nil else { return }
-        logFlushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.logFlushInterval * 1_000_000_000))
-            guard let self else { return }
-            self.logFlushTask = nil
-            self.flushPendingMCPLogs()
-        }
-    }
-
-    private func flushPendingMCPLogs() {
-        guard !pendingMCPLogs.isEmpty else { return }
-        for (repoID, newLines) in pendingMCPLogs {
-            var existing = serverLogs[repoID] ?? []
-            existing.append(contentsOf: newLines)
-            if existing.count > Self.logMaxLines {
-                existing = Array(existing.suffix(Self.logMaxLines))
-            }
-            serverLogs[repoID] = existing
-        }
-        pendingMCPLogs.removeAll(keepingCapacity: true)
+        logStorage.append(key: repoID, text: text)
     }
 
     // MARK: - Pipe Observation

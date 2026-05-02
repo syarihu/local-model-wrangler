@@ -24,22 +24,17 @@ class EmbeddingServerService: ObservableObject {
 
     @Published private(set) var status: EmbeddingServerStatus = .disabled
     @Published private(set) var lastError: String?
-    @Published private(set) var logLines: [String] = []
+
+    /// log 行は service 本体の `@Published` を発火させないよう `logBuffer` 側に
+    /// 切り出している。embedding モデルダウンロード時など、status だけ気にする
+    /// 上位 View が ログ flush で再評価されないようにする。
+    let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 100)
 
     private var process: Process?
     private var downloadTask: URLSessionDownloadTask?
     private var downloadDelegate: DownloadDelegate?
 
     private let appSettings = AppSettingsService.shared
-
-    /// 高頻度の log 行を 150ms 単位でまとめて publish する coalescing バッファ。
-    /// llama-server / mlx_lm.server は起動時に 1 秒で数百行吐くので、1 行ごとの
-    /// `@Published var logLines` 更新だと UI 側 NSTextView が連打されてフリーズ
-    /// する。
-    private var pendingLogLines: [String] = []
-    private var logFlushTask: Task<Void, Never>?
-    private static let logFlushInterval: TimeInterval = 0.15
-    private static let logMaxLines: Int = 100
 
     init() {
         refreshStatus()
@@ -327,32 +322,7 @@ class EmbeddingServerService: ObservableObject {
     }
 
     private func appendLog(_ text: String) {
-        let lines = text.components(separatedBy: .newlines)
-        for line in lines where !line.isEmpty {
-            pendingLogLines.append(line)
-        }
-        scheduleLogFlush()
-    }
-
-    private func scheduleLogFlush() {
-        guard logFlushTask == nil else { return }
-        logFlushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.logFlushInterval * 1_000_000_000))
-            guard let self else { return }
-            self.logFlushTask = nil
-            self.flushPendingLogLines()
-        }
-    }
-
-    private func flushPendingLogLines() {
-        guard !pendingLogLines.isEmpty else { return }
-        var merged = logLines
-        merged.append(contentsOf: pendingLogLines)
-        if merged.count > Self.logMaxLines {
-            merged = Array(merged.suffix(Self.logMaxLines))
-        }
-        logLines = merged
-        pendingLogLines.removeAll(keepingCapacity: true)
+        logBuffer.append(text)
     }
 
     private func clearPort(_ port: Int) {

@@ -1,5 +1,118 @@
 import Foundation
 
+/// 高頻度に流れる log 行を「本体 service の購読者」から切り離すための
+/// 専用 ObservableObject。`ChatView` / `ServerManagementView` のような上位 View
+/// は status などの低頻度値だけ購読したいケースが多いので、ログ系の publish を
+/// この buffer に閉じ込めて、ログ表示 View だけが購読するようにする。
+/// 単一ストリーム用 (`ProcessManager` / `EmbeddingServerService`) に共通で使える。
+@MainActor
+final class LogBuffer: ObservableObject {
+    @Published private(set) var logLines: [String] = []
+
+    private var pendingLogLines: [String] = []
+    private var logFlushTask: Task<Void, Never>?
+    private let flushInterval: TimeInterval
+    private let maxLines: Int
+
+    init(flushInterval: TimeInterval = 0.15, maxLines: Int = 200) {
+        self.flushInterval = flushInterval
+        self.maxLines = maxLines
+    }
+
+    /// `text` を改行で分割し、空行と除外パターンに合致する行をスキップして
+    /// pending に積む。`flushInterval` 後にまとめて publish する。
+    func append(_ text: String, dropContaining: [String] = []) {
+        let lines = text.components(separatedBy: .newlines)
+        for line in lines where !line.isEmpty {
+            if dropContaining.contains(where: { line.contains($0) }) { continue }
+            pendingLogLines.append(line)
+        }
+        scheduleFlush()
+    }
+
+    private func scheduleFlush() {
+        guard logFlushTask == nil else { return }
+        logFlushTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: UInt64(self.flushInterval * 1_000_000_000))
+            self.logFlushTask = nil
+            self.flush()
+        }
+    }
+
+    private func flush() {
+        guard !pendingLogLines.isEmpty else { return }
+        var merged = logLines
+        merged.append(contentsOf: pendingLogLines)
+        if merged.count > maxLines {
+            merged = Array(merged.suffix(maxLines))
+        }
+        logLines = merged
+        pendingLogLines.removeAll(keepingCapacity: true)
+    }
+}
+
+/// repoID 毎に行配列を保持する dict-keyed 版。`MCPServerManager.serverLogs` /
+/// `RepoService.buildLog` のように複数のログストリームを 1 service にまとめる
+/// 用途で使う。observation を分離することで、上位 View はカード一覧の状態
+/// (server status / config) だけを購読してログ更新では再評価されない構造にする。
+@MainActor
+final class KeyedLogBuffer: ObservableObject {
+    @Published private(set) var logs: [String: [String]] = [:]
+
+    private var pendingLogs: [String: [String]] = [:]
+    private var logFlushTask: Task<Void, Never>?
+    private let flushInterval: TimeInterval
+    private let maxLinesPerKey: Int
+
+    init(flushInterval: TimeInterval = 0.15, maxLinesPerKey: Int = 500) {
+        self.flushInterval = flushInterval
+        self.maxLinesPerKey = maxLinesPerKey
+    }
+
+    func logs(for key: String) -> [String] {
+        logs[key] ?? []
+    }
+
+    /// 指定 key のキューに `text` を分割追加。`flushInterval` 後にまとめて publish。
+    func append(key: String, text: String) {
+        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+        pendingLogs[key, default: []].append(contentsOf: lines)
+        scheduleFlush()
+    }
+
+    func reset(key: String) {
+        pendingLogs[key] = nil
+        if logs[key] != nil {
+            logs[key] = []
+        }
+    }
+
+    private func scheduleFlush() {
+        guard logFlushTask == nil else { return }
+        logFlushTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: UInt64(self.flushInterval * 1_000_000_000))
+            self.logFlushTask = nil
+            self.flush()
+        }
+    }
+
+    private func flush() {
+        guard !pendingLogs.isEmpty else { return }
+        for (key, newLines) in pendingLogs {
+            var existing = logs[key] ?? []
+            existing.append(contentsOf: newLines)
+            if existing.count > maxLinesPerKey {
+                existing = Array(existing.suffix(maxLinesPerKey))
+            }
+            logs[key] = existing
+        }
+        pendingLogs.removeAll(keepingCapacity: true)
+    }
+}
+
 @MainActor
 class ProcessManager: ObservableObject {
     /// `SemanticIndexService` 等、UI 階層に居ないサービスから chat サーバーを
@@ -8,26 +121,22 @@ class ProcessManager: ObservableObject {
     static let shared = ProcessManager()
 
     @Published var status: ServerStatus = .stopped
-    @Published var logLines: [String] = []
     @Published var errorMessage: String?
     @Published var sandboxEnabled: Bool = UserDefaults.standard.object(forKey: "sandboxEnabled") as? Bool ?? true
     @Published var useMLXProxy: Bool = UserDefaults.standard.object(forKey: "useMLXProxy") as? Bool ?? false
     @Published var toolMode: String = UserDefaults.standard.string(forKey: "toolMode") ?? "slim"
     @Published var verboseProxy: Bool = UserDefaults.standard.object(forKey: "verboseProxy") as? Bool ?? false
 
+    /// log 行は `logBuffer` 側に分離して publish。`ProcessManager` 自体の
+    /// `@Published` を発火させないので、`ChatView` のように `status` だけ気にして
+    /// いる購読者が log flush で巻き込まれない。
+    let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 200)
+
     private var process: Process?
     private var backendProcess: Process?
     private var startedAt: Date?
     private let startupGracePeriod: TimeInterval = 10
     private let healthMonitor = ServerHealthMonitor.shared
-
-    /// 1 行ごとに `logLines = ...` で全置換すると、ログパネル / NSTextView が
-    /// 100Hz 規模で再構築されてメインスレッドが詰まる。pending に積んで
-    /// 150ms 周期で flush することで @Published 発火を ~6Hz に抑える。
-    private var pendingLogLines: [String] = []
-    private var logFlushTask: Task<Void, Never>?
-    private static let logFlushInterval: TimeInterval = 0.15
-    private static let logMaxLines: Int = 200
 
     var hasProcess: Bool {
         process != nil
@@ -344,33 +453,7 @@ class ProcessManager: ObservableObject {
     }
 
     private func appendLog(_ text: String) {
-        let lines = text.components(separatedBy: .newlines)
-        for line in lines where !line.isEmpty {
-            if line.contains("GET /health") || line.contains("GET /v1/models") { continue }
-            pendingLogLines.append(line)
-        }
-        scheduleLogFlush()
-    }
-
-    private func scheduleLogFlush() {
-        guard logFlushTask == nil else { return }
-        logFlushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.logFlushInterval * 1_000_000_000))
-            guard let self else { return }
-            self.logFlushTask = nil
-            self.flushPendingLogLines()
-        }
-    }
-
-    private func flushPendingLogLines() {
-        guard !pendingLogLines.isEmpty else { return }
-        var merged = logLines
-        merged.append(contentsOf: pendingLogLines)
-        if merged.count > Self.logMaxLines {
-            merged = Array(merged.suffix(Self.logMaxLines))
-        }
-        logLines = merged
-        pendingLogLines.removeAll(keepingCapacity: true)
+        logBuffer.append(text, dropContaining: ["GET /health", "GET /v1/models"])
     }
 
     private func handleServerDown() {

@@ -7,18 +7,17 @@ class RepoService: ObservableObject {
 
     @Published var reposConfig: ReposConfig = .init()
     @Published var lastError: String?
-    @Published var buildLog: [String: [String]] = [:]
+
+    /// repoID 毎のビルドログを `buildLogStorage` に分離。`ServerManagementView`
+    /// 親はビルドログ flush で再評価されないようにし、編集シートやログパネル
+    /// だけが購読する。
+    let buildLogStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
+
+    /// 互換のため公開する access。新しい subscriber は `buildLogStorage.logs(for:)`
+    /// を使うのが望ましい。
+    var buildLog: [String: [String]] { buildLogStorage.logs }
 
     private let appSettings = AppSettingsService.shared
-
-    /// repoID 毎の未 publish 行。ビルド出力は burst で来るので、1 行毎に
-    /// `buildLog[repoID] = ...` 全置換すると ServerManagement 系の View が
-    /// 連打されて重くなる。`ProcessManager` / `MCPServerManager` /
-    /// `EmbeddingServerService` と同じく 150ms 単位にまとめて 1 回だけ assign する。
-    private var pendingBuildLog: [String: [String]] = [:]
-    private var buildLogFlushTask: Task<Void, Never>?
-    private static let buildLogFlushInterval: TimeInterval = 0.15
-    private static let buildLogMaxLines: Int = 500
 
     init() {
         _ = load()
@@ -234,8 +233,7 @@ class RepoService: ObservableObject {
         let localURL = repoLocalURL(for: repo)
         // ビルド開始時はバッファ・公開ログともクリア。flush 経由で到着待ちの
         // 旧ビルド出力を新ビルドに混入させない。
-        pendingBuildLog[id] = nil
-        buildLog[id] = []
+        buildLogStorage.reset(key: id)
 
         do {
             let result = try await ShellHelper.runShell(
@@ -279,33 +277,7 @@ class RepoService: ObservableObject {
     // MARK: - Log
 
     private func appendBuildLog(repoID: String, text: String) {
-        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return }
-        pendingBuildLog[repoID, default: []].append(contentsOf: lines)
-        scheduleBuildLogFlush()
-    }
-
-    private func scheduleBuildLogFlush() {
-        guard buildLogFlushTask == nil else { return }
-        buildLogFlushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.buildLogFlushInterval * 1_000_000_000))
-            guard let self else { return }
-            self.buildLogFlushTask = nil
-            self.flushPendingBuildLog()
-        }
-    }
-
-    private func flushPendingBuildLog() {
-        guard !pendingBuildLog.isEmpty else { return }
-        for (repoID, newLines) in pendingBuildLog {
-            var existing = buildLog[repoID] ?? []
-            existing.append(contentsOf: newLines)
-            if existing.count > Self.buildLogMaxLines {
-                existing = Array(existing.suffix(Self.buildLogMaxLines))
-            }
-            buildLog[repoID] = existing
-        }
-        pendingBuildLog.removeAll(keepingCapacity: true)
+        buildLogStorage.append(key: repoID, text: text)
     }
 
     var sortedRepos: [(String, RepoConfig)] {

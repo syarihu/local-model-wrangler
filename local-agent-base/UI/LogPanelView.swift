@@ -198,24 +198,46 @@ private struct LogSummaryAndCopy: View {
 }
 
 private struct ChatServerLogSummary: View {
-    @ObservedObject var processManager: ProcessManager
+    let processManager: ProcessManager
     var body: some View {
-        LogSummaryRow(lines: processManager.logLines)
+        ProcessLogSummaryRow(buffer: processManager.logBuffer)
+    }
+}
+
+private struct ProcessLogSummaryRow: View {
+    @ObservedObject var buffer: LogBuffer
+    var body: some View {
+        LogSummaryRow(lines: buffer.logLines)
     }
 }
 
 private struct EmbeddingServerLogSummary: View {
-    @ObservedObject var embeddingServer: EmbeddingServerService
+    let embeddingServer: EmbeddingServerService
     var body: some View {
-        LogSummaryRow(lines: embeddingServer.logLines)
+        EmbeddingLogSummaryRow(buffer: embeddingServer.logBuffer)
+    }
+}
+
+private struct EmbeddingLogSummaryRow: View {
+    @ObservedObject var buffer: LogBuffer
+    var body: some View {
+        LogSummaryRow(lines: buffer.logLines)
     }
 }
 
 private struct MCPLogSummary: View {
-    @ObservedObject var mcpServerManager: MCPServerManager
+    let mcpServerManager: MCPServerManager
     let repoID: String
     var body: some View {
-        LogSummaryRow(lines: mcpServerManager.logs(for: repoID))
+        MCPLogSummaryRow(storage: mcpServerManager.logStorage, repoID: repoID)
+    }
+}
+
+private struct MCPLogSummaryRow: View {
+    @ObservedObject var storage: KeyedLogBuffer
+    let repoID: String
+    var body: some View {
+        LogSummaryRow(lines: storage.logs(for: repoID))
     }
 }
 
@@ -268,24 +290,46 @@ private struct LogContentPane: View {
 }
 
 private struct ChatServerLogContent: View {
-    @ObservedObject var processManager: ProcessManager
+    let processManager: ProcessManager
     var body: some View {
-        LogScrollPane(lines: processManager.logLines, anchor: "chatLogTail")
+        ProcessLogContent(buffer: processManager.logBuffer)
+    }
+}
+
+private struct ProcessLogContent: View {
+    @ObservedObject var buffer: LogBuffer
+    var body: some View {
+        LogScrollPane(lines: buffer.logLines, anchor: "chatLogTail")
     }
 }
 
 private struct EmbeddingServerLogContent: View {
-    @ObservedObject var embeddingServer: EmbeddingServerService
+    let embeddingServer: EmbeddingServerService
     var body: some View {
-        LogScrollPane(lines: embeddingServer.logLines, anchor: "embedLogTail")
+        EmbeddingLogContentBody(buffer: embeddingServer.logBuffer)
+    }
+}
+
+private struct EmbeddingLogContentBody: View {
+    @ObservedObject var buffer: LogBuffer
+    var body: some View {
+        LogScrollPane(lines: buffer.logLines, anchor: "embedLogTail")
     }
 }
 
 private struct MCPLogContent: View {
-    @ObservedObject var mcpServerManager: MCPServerManager
+    let mcpServerManager: MCPServerManager
     let repoID: String
     var body: some View {
-        LogScrollPane(lines: mcpServerManager.logs(for: repoID), anchor: "mcpLogTail-\(repoID)")
+        MCPLogContentBody(storage: mcpServerManager.logStorage, repoID: repoID)
+    }
+}
+
+private struct MCPLogContentBody: View {
+    @ObservedObject var storage: KeyedLogBuffer
+    let repoID: String
+    var body: some View {
+        LogScrollPane(lines: storage.logs(for: repoID), anchor: "mcpLogTail-\(repoID)")
     }
 }
 
