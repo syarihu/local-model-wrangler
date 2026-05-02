@@ -249,16 +249,22 @@ private final class CachedAttributed {
 /// ストリーミング中の assistant メッセージ向けの軽量描画。`MarkdownText` と違い、
 /// インライン Markdown (太字・斜体・リスト・見出し) は解釈せず、コードフェンス
 /// (` ```...``` `) だけを検出してプロセ部分は `Text` (プレーン文字列) で出す。
-/// `body` 評価のたびに `parseBlocks` / `AttributedString(markdown:)` を回さない
-/// ので、トークン到着で頻繁に内容が変わる streaming 中でもコストが低い。
 /// メッセージ完了後に呼び出し側が `MarkdownText` に切り替えると、見出しやリスト
 /// などのフル整形が反映される (二段階描画)。
+///
+/// パーサ自体は incremental で、`@StateObject` 経由で各メッセージ row ごとに
+/// 1 つだけインスタンスを持つ。`update(to:)` は前回 content と新 content の
+/// prefix-extension 関係を見て、追加された delta 部分だけを処理する。長文回答
+/// で末尾 1 トークンが追加されただけでも O(全文) で再 split していた旧実装の
+/// コストを O(delta) に落とす。
 struct StreamingMarkdownText: View {
     let content: String
+    @StateObject private var parser = StreamingFenceParser()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Self.split(content).enumerated()), id: \.offset) { _, segment in
+        let segments = parser.update(to: content)
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case let .text(text):
                     Text(text)
@@ -272,57 +278,123 @@ struct StreamingMarkdownText: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private enum Segment {
+/// streaming Markdown のフェンス検出を delta だけ処理する incremental パーサ。
+/// `@StateObject` で row ごとに 1 つ持つ前提なので、`@Published` は使わずに
+/// `update(to:)` の戻り値で segments を返す。SwiftUI 側は親の body 再評価
+/// (= `content` prop の変化) で `update(to:)` が呼ばれる流れ。
+@MainActor
+final class StreamingFenceParser: ObservableObject {
+    enum Segment: Hashable {
         case text(String)
         case code(language: String?, code: String)
     }
 
-    private static func split(_ source: String) -> [Segment] {
-        var segments: [Segment] = []
-        var inCode = false
-        var currentLang: String?
-        var buffer: [String] = []
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    private enum InFlight {
+        case text
+        case code(language: String?)
+    }
 
-        func flushText() {
-            if buffer.isEmpty { return }
-            let joined = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                segments.append(.text(joined))
-            }
-            buffer.removeAll()
-        }
+    private var lastContent: String = ""
+    private var committedSegments: [Segment] = []
+    private var inFlight: InFlight = .text
+    private var inFlightLines: [String] = []
+    /// 改行が来てない最後の partial 行 (delta が行途中で切れたケース用)。
+    private var pendingPartialLine: String = ""
 
-        func flushCode() {
-            let code = buffer.joined(separator: "\n")
-            segments.append(.code(language: currentLang, code: code))
-            buffer.removeAll()
-            currentLang = nil
+    /// 新 content を受け取って差分を処理し、現在のセグメント配列を返す。
+    func update(to content: String) -> [Segment] {
+        if content == lastContent {
+            return currentSegments()
         }
-
-        for line in lines {
-            if line.hasPrefix("```") {
-                if inCode {
-                    flushCode()
-                    inCode = false
-                } else {
-                    flushText()
-                    let lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    currentLang = lang.isEmpty ? nil : lang
-                    inCode = true
-                }
-            } else {
-                buffer.append(line)
-            }
-        }
-        // 末尾の閉じフェンスが未到達の場合 (streaming 途中)、code として描画する。
-        if inCode {
-            flushCode()
+        if !lastContent.isEmpty, content.hasPrefix(lastContent) {
+            // append-only (= 普通のストリーミング token 増加)
+            let delta = String(content.dropFirst(lastContent.count))
+            ingest(delta)
         } else {
-            flushText()
+            // メッセージ差し替え / リセット相当。一から構築。
+            reset()
+            ingest(content)
         }
-        return segments
+        lastContent = content
+        return currentSegments()
+    }
+
+    private func reset() {
+        committedSegments.removeAll(keepingCapacity: true)
+        inFlight = .text
+        inFlightLines.removeAll(keepingCapacity: true)
+        pendingPartialLine = ""
+    }
+
+    private func ingest(_ delta: String) {
+        let combined = pendingPartialLine + delta
+        pendingPartialLine = ""
+        var pieces = combined.components(separatedBy: "\n")
+        let endsWithNewline = combined.hasSuffix("\n")
+        if !endsWithNewline, !pieces.isEmpty {
+            // 末尾は改行未到達の partial 行として持ち越す。
+            pendingPartialLine = pieces.removeLast()
+        } else if endsWithNewline, pieces.last == "" {
+            // 末尾改行で生じる空 piece は捨てる (本物の空行は中間に居る分だけ残る)。
+            pieces.removeLast()
+        }
+        for line in pieces {
+            handleLine(line)
+        }
+    }
+
+    private func handleLine(_ line: String) {
+        if line.hasPrefix("```") {
+            // フェンス境界: 現在 in-flight をコミットして state を反転。
+            flushInFlight()
+            switch inFlight {
+            case .text:
+                let lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                inFlight = .code(language: lang.isEmpty ? nil : lang)
+            case .code:
+                inFlight = .text
+            }
+        } else {
+            inFlightLines.append(line)
+        }
+    }
+
+    private func flushInFlight() {
+        switch inFlight {
+        case .text:
+            let joined = inFlightLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty {
+                committedSegments.append(.text(joined))
+            }
+        case let .code(language):
+            let code = inFlightLines.joined(separator: "\n")
+            committedSegments.append(.code(language: language, code: code))
+        }
+        inFlightLines.removeAll(keepingCapacity: true)
+    }
+
+    /// 描画用に「committed + 現在の in-flight (partial 行込み)」を返す。
+    private func currentSegments() -> [Segment] {
+        var result = committedSegments
+        var lines = inFlightLines
+        if !pendingPartialLine.isEmpty {
+            lines.append(pendingPartialLine)
+        }
+        switch inFlight {
+        case .text:
+            let joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty {
+                result.append(.text(joined))
+            }
+        case let .code(language):
+            let code = lines.joined(separator: "\n")
+            if !code.isEmpty {
+                result.append(.code(language: language, code: code))
+            }
+        }
+        return result
     }
 }
 
