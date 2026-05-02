@@ -24,23 +24,50 @@ struct PreassemblyContextRef: Identifiable, Hashable {
     var score: Float
 }
 
-struct ChatMessage: Identifiable {
+/// メッセージは参照型 ObservableObject にして row 単位の購読範囲にする。
+/// ストリーミング token append (`message.content += text`) は session の
+/// `@Published var messages: [ChatMessage]` を発火させない (配列内 class ref が
+/// 不変) ので、`ConversationView` 全体は再評価されず、当該 row の `MessageRowView`
+/// だけが再評価される構造になる。
+@MainActor
+final class ChatMessage: ObservableObject, Identifiable {
     let id: UUID
-    var role: ChatRole
-    var content: String
-    var createdAt: Date
-    var completedAt: Date?
-    var toolCalls: [ToolInvocation]?
-    var toolCallID: String?
+    let role: ChatRole
+    @Published var content: String
+    let createdAt: Date
+    @Published var completedAt: Date?
+    @Published var toolCalls: [ToolInvocation]?
+    let toolCallID: String?
     /// UI に表示する短縮ラベル (slash command で展開された巨大な本文を user message
     /// に直接表示すると会話ビューが固まるので、ラベルだけ見せる用途)。nil の時は
-    /// `content` がそのまま表示される。末尾に置くことで既存の memberwise 呼び出しを
-    /// 壊さない。
-    var displayContent: String?
+    /// `content` がそのまま表示される。
+    let displayContent: String?
     /// この assistant message を作る際に preassembly で注入した CLAUDE.md/AGENTS.md
     /// チャンク参照。UI で「Context: ..」チップを出すために使う (ターンの最初の
     /// assistant placeholder にだけ付けて、ツールラウンド継続中は重複させない)。
-    var preassemblyContexts: [PreassemblyContextRef]?
+    @Published var preassemblyContexts: [PreassemblyContextRef]?
+
+    init(
+        id: UUID,
+        role: ChatRole,
+        content: String,
+        createdAt: Date,
+        completedAt: Date? = nil,
+        toolCalls: [ToolInvocation]? = nil,
+        toolCallID: String? = nil,
+        displayContent: String? = nil,
+        preassemblyContexts: [PreassemblyContextRef]? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+        self.completedAt = completedAt
+        self.toolCalls = toolCalls
+        self.toolCallID = toolCallID
+        self.displayContent = displayContent
+        self.preassemblyContexts = preassemblyContexts
+    }
 }
 
 /// セッションは参照型 ObservableObject にしておくことで、ストリーミング中の

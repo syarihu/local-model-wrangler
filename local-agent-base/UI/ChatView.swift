@@ -354,12 +354,16 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(displayMessages) { message in
-                        let isThinking = chatService.isStreaming
-                            && message.id == lastAssistantID
-                            && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            && (message.toolCalls?.isEmpty ?? true)
-                        messageBubble(message, isThinking: isThinking)
-                            .id(message.id)
+                        // `MessageRowView` は `@ObservedObject var message` で行単位
+                        // の購読範囲を持つ。token append (`message.content += text`)
+                        // は session の @Published を発火させないので、変化があった
+                        // 行だけが再評価される。
+                        MessageRowView(
+                            message: message,
+                            isStreaming: chatService.isStreaming,
+                            isLastAssistant: message.id == lastAssistantID
+                        )
+                        .id(message.id)
                     }
                     if showFinalFooter, let elapsed = session.lastTurnElapsed {
                         finalTurnFooter(elapsed: elapsed)
@@ -374,9 +378,10 @@ struct ChatView: View {
             // 強制スクロールが走り、LazyVStack が現在位置〜末尾の全メッセージを realize して
             // TextKit ビューを一気に生成しようとしてメインスレッドが飽和し「応答なし」になる。
             //
-            // 注意: contentHeight が増えた (= ストリーミングで下に伸びた) ときに isAtBottom を
-            // 即 false に倒すと、その後の onChange でユーザーが本当は末尾を追ってるのに
-            // auto-scroll が止まってしまう。「ユーザーが動いた時だけ」isAtBottom を更新する。
+            // `ChatMessage` を class 化したので、token append は session の
+            // @Published を発火させない (= ConversationView の onChange は走らない)。
+            // 代わりに「row が成長 → ScrollView contentHeight が伸びた」を geometry
+            // change 経由で検知して auto-scroll / hasNewBelow をトリガする。
             .onScrollGeometryChange(for: ScrollSnapshot.self) { geometry in
                 ScrollSnapshot(
                     offsetY: geometry.contentOffset.y,
@@ -386,14 +391,17 @@ struct ChatView: View {
             } action: { old, new in
                 let contentGrew = (new.contentHeight - old.contentHeight) > 1
                 let offsetMoved = abs(new.offsetY - old.offsetY) > 1
-                // 「ユーザーが末尾に居る間にストリーミングで下に伸びた」だけのケースは
-                // skip して isAtBottom を保持。それ以外 (ユーザー操作 / auto-scroll 起因
-                // の offset 変化) は recompute して状態を更新する。
-                // この区別を入れないと、scrollTo("bottom") でも content+offset が同時に
-                // 変わって skip され、isAtBottom が false のまま固着する。
+                // ユーザーが動かしてないのに content が伸びた = ストリーミング更新。
+                // 末尾追従中なら scrollTo、そうでなければ「最新へ」ボタンを出す。
                 if contentGrew, !offsetMoved {
+                    if isAtBottom {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    } else if !hasNewBelow {
+                        withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
+                    }
                     return
                 }
+                // ユーザー操作 / auto-scroll 起因の offset 変化は isAtBottom を再計算。
                 let distance = new.contentHeight - (new.offsetY + new.containerHeight)
                 let nowAtBottom = distance < 60
                 if nowAtBottom != isAtBottom {
@@ -403,23 +411,14 @@ struct ChatView: View {
                     }
                 }
             }
+            // 新しいメッセージが追加された時の保険的トリガ。LazyVStack が新規 row を
+            // 即 realize しないケースに備えて scrollTo を打つ (geometry handler だけ
+            // だと placeholder の高さがゼロのまま contentHeight が伸びないことが
+            // ある)。
             .onChange(of: session.messages.count) {
                 if isAtBottom {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 } else {
-                    withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
-                }
-            }
-            // ストリーミング中の content 変化検知。SwiftUI の `onChange` は old/new を
-            // Equatable で比較するため、`content` 文字列そのものを onChange キーに
-            // 入れるとトークンが伸びるたびに O(n) の文字列比較が走る。代わりに
-            // 「メッセージ ID と長さ」だけの軽量トークンに落とす — 末尾メッセージが
-            // 切り替わるか長さが変わった時に発火し、文字列内容比較は行わない。
-            .onChange(of: session.messages.last.map { LastMessageToken(id: $0.id, length: $0.content.count) }) {
-                if isAtBottom {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                } else if !hasNewBelow {
-                    // ストリーミングトークン毎に発火するので、初回だけ animate
                     withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
                 }
             }
@@ -440,15 +439,6 @@ struct ChatView: View {
         let offsetY: CGFloat
         let contentHeight: CGFloat
         let containerHeight: CGFloat
-    }
-
-    /// streaming 中の末尾メッセージ更新を `onChange` で検知するための軽量
-    /// Equatable トークン。content 文字列そのものを比較するとトークンが伸びる
-    /// たびに O(n) の文字列比較が発生してしまうため、ID と長さだけで十分な
-    /// 「末尾が動いた」シグナルを表現する。
-    private struct LastMessageToken: Equatable {
-        let id: UUID
-        let length: Int
     }
 
     private func scrollToLatestButton(proxy: ScrollViewProxy) -> some View {
@@ -518,96 +508,11 @@ struct ChatView: View {
         .padding(.top, 4)
     }
 
-    private func messageBubble(_ message: ChatMessage, isThinking: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            if message.role == .user {
-                Spacer(minLength: 40)
-                Text(message.displayContent ?? message.content)
-                    .font(message.displayContent != nil ? .system(.body, design: .monospaced) : .body)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.accentColor.opacity(0.15))
-                    .cornerRadius(10)
-                    .frame(maxWidth: 600, alignment: .trailing)
-                    .textSelection(.enabled)
-            } else {
-                let trimmedContent = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                let hasContent = !trimmedContent.isEmpty
-                let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
-                VStack(alignment: .leading, spacing: 6) {
-                    if let contexts = message.preassemblyContexts, !contexts.isEmpty {
-                        preassemblyChip(contexts: contexts)
-                    }
-
-                    if isThinking, !hasContent, !hasCalls {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("考え中…")
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.secondary.opacity(0.1))
-                        .cornerRadius(10)
-                    } else {
-                        if hasContent {
-                            // Streaming 中 (`completedAt == nil`) はフル Markdown
-                            // パースを避けて、コードフェンスだけ検出する軽量描画に
-                            // 倒す。完了後は通常の `MarkdownText` に切替えてリスト
-                            // / 見出し / 強調等を解釈する二段階描画。
-                            Group {
-                                if message.completedAt == nil {
-                                    StreamingMarkdownText(content: trimmedContent)
-                                } else {
-                                    MarkdownText(content: trimmedContent)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.secondary.opacity(0.1))
-                            .cornerRadius(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if let calls = message.toolCalls, !calls.isEmpty {
-                            ToolCallsBlockView(calls: calls)
-                        }
-                    }
-                }
-                Spacer(minLength: 40)
-            }
-        }
-    }
-
     private func toolCallView(_ call: ToolInvocation) -> some View {
         ToolCallView(call: call)
     }
 
     /// preassembly で注入されたチャンクを「context: ...」と小さく表示するチップ。
-    /// ホバーするとどの CLAUDE.md/AGENTS.md からどの行範囲が使われたか tooltip で
-    /// 出る。これでローカル LLM が preassembly に支えられて即答できたことが
-    /// ユーザーに伝わる (Mac アプリの付加価値の見える化)。
-    private func preassemblyChip(contexts: [PreassemblyContextRef]) -> some View {
-        let sources = Array(Set(contexts.map(\.sourceLabel))).sorted()
-        let summary = sources.count == 1
-            ? sources[0]
-            : "\(sources[0]) +\(sources.count - 1)"
-        let detail = contexts
-            .map { "\($0.sourceLabel) L\($0.startLine)-\($0.endLine) (\(String(format: "%.2f", $0.score)))" }
-            .joined(separator: "\n")
-        return HStack(spacing: 4) {
-            Image(systemName: "doc.text.magnifyingglass")
-                .font(.caption2)
-            Text("Context: \(summary) · \(contexts.count) chunk\(contexts.count > 1 ? "s" : "")")
-                .font(.caption2)
-        }
-        .foregroundColor(.accentColor)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Color.accentColor.opacity(0.10))
-        .clipShape(Capsule())
-        .help(detail)
-    }
-
     private var indexingBanner: some View {
         IndexingBannerView(
             targetName: semanticIndex.indexingTargetName,
@@ -1507,6 +1412,112 @@ private struct DiffBlockView: View {
         case .hunkHeader: return NSColor.systemPurple.withAlphaComponent(0.10)
         case .fileHeader, .other: return nil
         }
+    }
+}
+
+// MARK: - Message row (per-message observation scope)
+
+/// 1 メッセージ単位の表示。`@ObservedObject var message` を持つことで、token
+/// 追加 (`message.content += text`) が来たときにこの row だけが再評価される
+/// 構造になる。`session.messages` 配列自体は変わらないので、他の row や
+/// `ConversationView` 全体は invalidation されない。
+private struct MessageRowView: View {
+    @ObservedObject var message: ChatMessage
+    let isStreaming: Bool
+    let isLastAssistant: Bool
+
+    var body: some View {
+        let isThinking = isStreaming
+            && isLastAssistant
+            && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (message.toolCalls?.isEmpty ?? true)
+        HStack(alignment: .top, spacing: 12) {
+            if message.role == .user {
+                Spacer(minLength: 40)
+                Text(message.displayContent ?? message.content)
+                    .font(message.displayContent != nil ? .system(.body, design: .monospaced) : .body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.15))
+                    .cornerRadius(10)
+                    .frame(maxWidth: 600, alignment: .trailing)
+                    .textSelection(.enabled)
+            } else {
+                let trimmedContent = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasContent = !trimmedContent.isEmpty
+                let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
+                VStack(alignment: .leading, spacing: 6) {
+                    if let contexts = message.preassemblyContexts, !contexts.isEmpty {
+                        PreassemblyChip(contexts: contexts)
+                    }
+
+                    if isThinking, !hasContent, !hasCalls {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("考え中…")
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.secondary.opacity(0.1))
+                        .cornerRadius(10)
+                    } else {
+                        if hasContent {
+                            // Streaming 中 (`completedAt == nil`) はフル Markdown
+                            // パースを避けて、コードフェンスだけ検出する軽量描画に
+                            // 倒す。完了後は通常の `MarkdownText` に切替えてリスト
+                            // / 見出し / 強調等を解釈する二段階描画。
+                            Group {
+                                if message.completedAt == nil {
+                                    StreamingMarkdownText(content: trimmedContent)
+                                } else {
+                                    MarkdownText(content: trimmedContent)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.1))
+                            .cornerRadius(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let calls = message.toolCalls, !calls.isEmpty {
+                            ToolCallsBlockView(calls: calls)
+                        }
+                    }
+                }
+                Spacer(minLength: 40)
+            }
+        }
+    }
+}
+
+/// preassembly で注入されたチャンクを「context: ...」と小さく表示するチップ。
+/// ホバーするとどの CLAUDE.md/AGENTS.md からどの行範囲が使われたか tooltip で
+/// 出る。これでローカル LLM が preassembly に支えられて即答できたことが
+/// ユーザーに伝わる (Mac アプリの付加価値の見える化)。
+private struct PreassemblyChip: View {
+    let contexts: [PreassemblyContextRef]
+
+    var body: some View {
+        let sources = Array(Set(contexts.map(\.sourceLabel))).sorted()
+        let summary = sources.count == 1
+            ? sources[0]
+            : "\(sources[0]) +\(sources.count - 1)"
+        let detail = contexts
+            .map { "\($0.sourceLabel) L\($0.startLine)-\($0.endLine) (\(String(format: "%.2f", $0.score)))" }
+            .joined(separator: "\n")
+        HStack(spacing: 4) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.caption2)
+            Text("Context: \(summary) · \(contexts.count) chunk\(contexts.count > 1 ? "s" : "")")
+                .font(.caption2)
+        }
+        .foregroundColor(.accentColor)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.accentColor.opacity(0.10))
+        .clipShape(Capsule())
+        .help(detail)
     }
 }
 
