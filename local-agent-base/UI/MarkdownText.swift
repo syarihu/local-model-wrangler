@@ -18,7 +18,7 @@ struct MarkdownText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(parseBlocks(content).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(MarkdownText.cachedBlocks(content).enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
         }
@@ -40,17 +40,7 @@ struct MarkdownText: View {
     }
 
     private func renderInlineMarkdown(_ text: String) -> Text {
-        let attributed: AttributedString = {
-            let options = AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-            if let attr = try? AttributedString(markdown: text, options: options) {
-                return attr
-            }
-            return AttributedString(text)
-        }()
-        return Text(attributed)
+        Text(MarkdownText.cachedInlineAttributed(text))
     }
 
     private func renderHeading(level: Int, text: String) -> some View {
@@ -89,7 +79,48 @@ struct MarkdownText: View {
         case heading(level: Int, text: String)
     }
 
-    private func parseBlocks(_ source: String) -> [Block] {
+    // MARK: - Cache
+
+    // ストリーミング中に他メッセージの body 再評価が走っても、内容が変わっていない
+    // メッセージは parse / Markdown 解析をスキップできるようにするキャッシュ。
+    // NSCache はメモリ圧で自動退避され、countLimit で上限も決まる。
+    private static let blocksCache: NSCache<NSString, CachedBlocks> = {
+        let cache = NSCache<NSString, CachedBlocks>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    private static let inlineCache: NSCache<NSString, CachedAttributed> = {
+        let cache = NSCache<NSString, CachedAttributed>()
+        cache.countLimit = 1024
+        return cache
+    }()
+
+    fileprivate static func cachedBlocks(_ source: String) -> [Block] {
+        let key = source as NSString
+        if let hit = blocksCache.object(forKey: key) {
+            return hit.blocks
+        }
+        let parsed = parseBlocks(source)
+        blocksCache.setObject(CachedBlocks(parsed), forKey: key)
+        return parsed
+    }
+
+    fileprivate static func cachedInlineAttributed(_ text: String) -> AttributedString {
+        let key = text as NSString
+        if let hit = inlineCache.object(forKey: key) {
+            return hit.value
+        }
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        let value = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        inlineCache.setObject(CachedAttributed(value), forKey: key)
+        return value
+    }
+
+    private static func parseBlocks(_ source: String) -> [Block] {
         var blocks: [Block] = []
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var idx = 0
@@ -152,7 +183,7 @@ struct MarkdownText: View {
         return blocks
     }
 
-    private func parseHeading(_ line: String) -> (level: Int, text: String)? {
+    private static func parseHeading(_ line: String) -> (level: Int, text: String)? {
         guard line.hasPrefix("#") else { return nil }
         var level = 0
         for char in line {
@@ -165,7 +196,7 @@ struct MarkdownText: View {
         return (level, String(rest.dropFirst()).trimmingCharacters(in: .whitespaces))
     }
 
-    private func parseListItem(_ line: String) -> (text: String, ordered: Bool)? {
+    private static func parseListItem(_ line: String) -> (text: String, ordered: Bool)? {
         // Tolerate up to 3 leading spaces (markdown allows this without making it a sub-list).
         let stripped = line.drop(while: { $0 == " " })
         guard line.count - stripped.count <= 3 else { return nil }
@@ -195,6 +226,18 @@ struct MarkdownText: View {
         }
         return nil
     }
+}
+
+// AttributedString と Block 配列はどちらも値型なので、NSCache に載せるために
+// クラスでラップする。
+private final class CachedBlocks {
+    let blocks: [MarkdownText.Block]
+    init(_ blocks: [MarkdownText.Block]) { self.blocks = blocks }
+}
+
+private final class CachedAttributed {
+    let value: AttributedString
+    init(_ value: AttributedString) { self.value = value }
 }
 
 // MARK: - Code block
