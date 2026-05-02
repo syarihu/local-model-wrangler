@@ -156,7 +156,6 @@ struct ChatView: View {
         .padding(.vertical, 6)
     }
 
-
     private func continuationBanner(session: ChatSession) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.circle")
@@ -439,8 +438,24 @@ struct ChatView: View {
 
     private func scrollToLatestButton(proxy: ScrollViewProxy) -> some View {
         Button {
-            proxy.scrollTo("bottom", anchor: .bottom)
-            withAnimation(.easeOut(duration: 0.15)) { hasNewBelow = false }
+            // 上にスクロールしている状態で末尾へ飛ぶと LazyVStack が中間の全
+            // メッセージを realize してメインスレッドが長時間ブロックされる。
+            // 加えて、その実行中にストリーミングトークンの onChange が来ると
+            // `isAtBottom` が再評価される前に古い `false` を見てしまい、まだ
+            // ボタン経路の scrollTo 完了前に追加の scrollTo が積み上がって雪だ
+            // るま化する。先に `isAtBottom` を true にして以降の onChange を
+            // 「末尾追従」経路に乗せ、scrollTo 自体はアニメ無効で snap させ、
+            // 実行は次の runloop に逃がしてボタンの dismiss アニメを先に走ら
+            // せる。`hasNewBelow` のリセットは scrollTo 完了後に
+            // `onScrollGeometryChange` 経由で行われるのでここでは外す。
+            isAtBottom = true
+            Task { @MainActor in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down")
