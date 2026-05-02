@@ -179,7 +179,10 @@ class ChatService: ObservableObject {
             lines.append("- If the user said \"edit these 4 files\", you must edit all 4 before replying. If they said \"investigate X and fix Y\", you must finish both before replying.")
             lines.append("- Default behaviour when in doubt: call one more tool to make progress, instead of writing a wrap-up message.")
             lines.append("")
-            lines.append("Always pass an absolute path that is one of the listed paths or a subpath under them.")
+            lines.append("PATH RULES:")
+            lines.append("- ALWAYS pass an ABSOLUTE path that is one of the listed paths above or a subpath under them.")
+            lines.append("- NEVER pass relative paths like \".\", \"./src\", \"src/foo.swift\", or just a filename. Tools will reject them.")
+            lines.append("- Do not guess at paths outside the listed targets. The user only granted access to the listed paths; reaching outside (e.g. ~/Desktop, ~/Documents) will fail with a macOS permission prompt and waste tool rounds.")
         }
 
         lines.append("Reply to the user concisely in Japanese.")

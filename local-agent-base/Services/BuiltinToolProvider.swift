@@ -113,63 +113,85 @@ enum BuiltinToolProvider {
     private static let fileTools: [MCPTool] = [
         MCPTool(
             name: "list_directory",
-            description: "List contents of a directory.",
+            description: """
+            List contents of a directory. `path` MUST be an absolute path \
+            inside one of the listed exploration targets. Relative paths \
+            (including \".\") are rejected — the app's working directory is \
+            not the project root and resolving relative paths there can hit \
+            user-private folders (Desktop / Documents) that trigger macOS \
+            permission dialogs.
+            """,
             inputSchema: [
                 "type": "object",
                 "properties": [
-                    "path": ["type": "string", "default": "."]
-                ]
+                    "path": ["type": "string", "description": "Absolute path of the directory to list."]
+                ],
+                "required": ["path"]
             ]
         ),
         MCPTool(
             name: "read_file",
-            description: "Read the contents of a file.",
+            description: """
+            Read the contents of a file. `path` MUST be an absolute path \
+            inside one of the listed exploration targets.
+            """,
             inputSchema: [
                 "type": "object",
                 "properties": [
-                    "path": ["type": "string"]
+                    "path": ["type": "string", "description": "Absolute path of the file to read."]
                 ],
                 "required": ["path"]
             ]
         ),
         MCPTool(
             name: "search_files",
-            description: "Search for files matching a glob pattern.",
+            description: """
+            Search for files matching a glob pattern. `root_path` MUST be an \
+            absolute path inside one of the listed exploration targets.
+            """,
             inputSchema: [
                 "type": "object",
                 "properties": [
                     "pattern": ["type": "string"],
-                    "root_path": ["type": "string", "default": "."],
+                    "root_path": ["type": "string", "description": "Absolute path of the directory to search under."],
                     "recursive": ["type": "boolean", "default": true]
                 ],
-                "required": ["pattern"]
+                "required": ["pattern", "root_path"]
             ]
         ),
         MCPTool(
             name: "search_files_regex",
-            description: "Search for files whose names match a regex pattern.",
+            description: """
+            Search for files whose names match a regex pattern. `root_path` \
+            MUST be an absolute path inside one of the listed exploration \
+            targets.
+            """,
             inputSchema: [
                 "type": "object",
                 "properties": [
                     "pattern": ["type": "string"],
-                    "root_path": ["type": "string", "default": "."],
+                    "root_path": ["type": "string", "description": "Absolute path of the directory to search under."],
                     "file_pattern": ["type": "string", "default": "**/*"]
                 ],
-                "required": ["pattern"]
+                "required": ["pattern", "root_path"]
             ]
         ),
         MCPTool(
             name: "grep",
-            description: "Search for a regex pattern inside file contents (like grep -rn).",
+            description: """
+            Search for a regex pattern inside file contents (like grep -rn). \
+            `root_path` MUST be an absolute path inside one of the listed \
+            exploration targets.
+            """,
             inputSchema: [
                 "type": "object",
                 "properties": [
                     "pattern": ["type": "string"],
-                    "root_path": ["type": "string", "default": "."],
+                    "root_path": ["type": "string", "description": "Absolute path of the directory to search under."],
                     "file_pattern": ["type": "string", "default": "**/*"],
                     "max_matches": ["type": "integer", "default": 50]
                 ],
-                "required": ["pattern"]
+                "required": ["pattern", "root_path"]
             ]
         )
     ]
@@ -289,38 +311,62 @@ enum BuiltinToolProvider {
     private static func dispatchTool(name: String, arguments: [String: Any]) -> String {
         switch name {
         case "list_directory":
-            let path = (arguments["path"] as? String) ?? "."
+            guard let path = arguments["path"] as? String, !path.isEmpty else {
+                return "Error: missing required argument 'path' — pass an absolute path under one of the listed exploration targets"
+            }
+            if let scopeError = ensureAbsolute(path) { return scopeError }
             return listDirectory(path: path)
         case "read_file":
-            guard let path = arguments["path"] as? String else {
-                return "Error: missing required argument 'path'"
+            guard let path = arguments["path"] as? String, !path.isEmpty else {
+                return "Error: missing required argument 'path' — pass an absolute path under one of the listed exploration targets"
             }
+            if let scopeError = ensureAbsolute(path) { return scopeError }
             return readFile(path: path)
         case "search_files":
             guard let pattern = arguments["pattern"] as? String else {
                 return "Error: missing required argument 'pattern'"
             }
-            let root = (arguments["root_path"] as? String) ?? "."
+            guard let root = arguments["root_path"] as? String, !root.isEmpty else {
+                return "Error: missing required argument 'root_path' — pass an absolute path under one of the listed exploration targets"
+            }
+            if let scopeError = ensureAbsolute(root) { return scopeError }
             let recursive = (arguments["recursive"] as? Bool) ?? true
             return searchFiles(pattern: pattern, rootPath: root, recursive: recursive)
         case "search_files_regex":
             guard let pattern = arguments["pattern"] as? String else {
                 return "Error: missing required argument 'pattern'"
             }
-            let root = (arguments["root_path"] as? String) ?? "."
+            guard let root = arguments["root_path"] as? String, !root.isEmpty else {
+                return "Error: missing required argument 'root_path' — pass an absolute path under one of the listed exploration targets"
+            }
+            if let scopeError = ensureAbsolute(root) { return scopeError }
             let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
             return searchFilesRegex(pattern: pattern, rootPath: root, filePattern: filePattern)
         case "grep":
             guard let pattern = arguments["pattern"] as? String else {
                 return "Error: missing required argument 'pattern'"
             }
-            let root = (arguments["root_path"] as? String) ?? "."
+            guard let root = arguments["root_path"] as? String, !root.isEmpty else {
+                return "Error: missing required argument 'root_path' — pass an absolute path under one of the listed exploration targets"
+            }
+            if let scopeError = ensureAbsolute(root) { return scopeError }
             let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
             let maxMatches = (arguments["max_matches"] as? Int) ?? 50
             return grep(pattern: pattern, rootPath: root, filePattern: filePattern, maxMatches: maxMatches)
         default:
             return "Error: unknown tool '\(name)'"
         }
+    }
+
+    /// `~/...` または `/...` で始まる絶対パスのみ受け付ける。`.` や `foo/bar`
+    /// 等の相対パスはアプリ CWD (Finder 経由起動だと `/` や `~`) に解決されて
+    /// 意図せず Desktop/Documents 等に到達し macOS の TCC ダイアログを誘発する
+    /// ので、明示的に絶対パスを要求する。
+    private static func ensureAbsolute(_ path: String) -> String? {
+        if path.hasPrefix("/") || path.hasPrefix("~") {
+            return nil
+        }
+        return "Error: relative path '\(path)' is not allowed — pass an absolute path (e.g. /Users/.../repo) under one of the listed exploration targets"
     }
 
     /// `current_datetime` の出力。ISO 8601 + 曜日 + ローカルタイムゾーン名を
