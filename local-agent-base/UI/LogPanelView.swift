@@ -8,12 +8,28 @@ import SwiftUI
 /// - 埋め込みサーバー (`EmbeddingServerService`)
 /// - 各 MCP サーバー (`MCPServerManager.serverLogs[repoID]`)
 ///
+/// パネル本体は observation を持たず、選択中のソースだけに購読を局所化した
+/// サブビュー (`LogPickerBar` / `LogContentPane` 等) に処理を委譲する。これで
+/// 例えば chat ログ更新時に MCP サーバー一覧側が再評価されたりしないようにする。
+///
 /// 開閉状態は `@AppStorage("logPanelOpen")` で永続化。
 struct LogPanelView: View {
-    @ObservedObject var processManager: ProcessManager
-    @ObservedObject var embeddingServer: EmbeddingServerService = .shared
-    @ObservedObject var mcpServerManager: MCPServerManager = .shared
-    @ObservedObject var repoService: RepoService = .shared
+    let processManager: ProcessManager
+    let embeddingServer: EmbeddingServerService
+    let mcpServerManager: MCPServerManager
+    let repoService: RepoService
+
+    init(
+        processManager: ProcessManager,
+        embeddingServer: EmbeddingServerService = .shared,
+        mcpServerManager: MCPServerManager = .shared,
+        repoService: RepoService = .shared
+    ) {
+        self.processManager = processManager
+        self.embeddingServer = embeddingServer
+        self.mcpServerManager = mcpServerManager
+        self.repoService = repoService
+    }
 
     @AppStorage("logPanelOpen") private var isOpen: Bool = false
     @AppStorage("logPanelHeight") private var panelHeight: Double = 220
@@ -51,13 +67,17 @@ struct LogPanelView: View {
                     }
             }
 
-            // ヘッダーバー (常時表示)
             header
 
             if isOpen {
                 Divider()
-                logScrollView
-                    .frame(height: max(Self.minHeight, panelHeight))
+                LogContentPane(
+                    source: selectedSource,
+                    processManager: processManager,
+                    embeddingServer: embeddingServer,
+                    mcpServerManager: mcpServerManager
+                )
+                .frame(height: max(Self.minHeight, panelHeight))
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -65,6 +85,7 @@ struct LogPanelView: View {
 
     // MARK: - Header
 
+    @ViewBuilder
     private var header: some View {
         HStack(spacing: 8) {
             Button {
@@ -81,38 +102,20 @@ struct LogPanelView: View {
             .buttonStyle(.plain)
 
             if isOpen {
-                Picker("", selection: $selectedSource) {
-                    Text("サーバー (chat)").tag(LogSource.chatServer)
-                    Text("埋め込みサーバー").tag(LogSource.embeddingServer)
-                    ForEach(mcpRepos, id: \.id) { repo in
-                        Text("MCP: \(repo.name)").tag(LogSource.mcp(repo.id))
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(maxWidth: 240)
+                LogSourcePicker(
+                    selectedSource: $selectedSource,
+                    repoService: repoService
+                )
 
-                Text("\(currentLines.count) 行")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                LogSummaryAndCopy(
+                    source: selectedSource,
+                    processManager: processManager,
+                    embeddingServer: embeddingServer,
+                    mcpServerManager: mcpServerManager
+                )
             }
 
             Spacer()
-
-            if isOpen, !currentLines.isEmpty {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(
-                        currentLines.joined(separator: "\n"),
-                        forType: .string
-                    )
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("ログを全文コピー")
-            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -122,63 +125,6 @@ struct LogPanelView: View {
             // ヘッダーバー全体をクリック可能に
             isOpen.toggle()
         }
-    }
-
-    // MARK: - Log content
-
-    private var logScrollView: some View {
-        // ログは「高頻度追記 × 大量テキスト」で SwiftUI の `Text` だと描画が
-        // 線形コストになって応答なしを誘発する。AppKit/TextKit の NSTextView を
-        // SwiftUI ScrollView 内に embed することで、テキスト全体を 1 つの
-        // 最適化された描画パスで処理できる。`logSignature` が変わるたびに
-        // テキストを更新 + 末尾へスクロールする。
-        ScrollViewReader { proxy in
-            ScrollView {
-                MonospacedTextView(attributedText: logAttributed)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .id("logTail")
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .task {
-                try? await Task.sleep(nanoseconds: 16_000_000)
-                proxy.scrollTo("logTail", anchor: .bottom)
-            }
-            .onChange(of: currentLines.count) { _, _ in
-                // ログ更新ごとに `withAnimation` を重ねるとアニメーション manager
-                // が積み上がってメインスレッドに余分な負荷がかかる。throttle 後の
-                // ~6Hz でも目視ではスムーズに見えるので即時 scroll で十分。
-                proxy.scrollTo("logTail", anchor: .bottom)
-            }
-            .onChange(of: selectedSource) { _, _ in
-                proxy.scrollTo("logTail", anchor: .bottom)
-            }
-        }
-    }
-
-    private var logAttributed: NSAttributedString {
-        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.labelColor
-        ]
-        return NSAttributedString(string: currentLines.joined(separator: "\n"), attributes: attrs)
-    }
-
-    // MARK: - Source plumbing
-
-    private var currentLines: [String] {
-        switch selectedSource {
-        case .chatServer: return processManager.logLines
-        case .embeddingServer: return embeddingServer.logLines
-        case let .mcp(repoID): return mcpServerManager.logs(for: repoID)
-        }
-    }
-
-    private var mcpRepos: [RepoConfig] {
-        repoService.reposConfig.repos.values
-            .filter { $0.repoType == RepoType.mcpServer }
-            .sorted(by: { $0.name < $1.name })
     }
 
     // MARK: - Resize gesture
@@ -198,5 +144,169 @@ struct LogPanelView: View {
             .onEnded { _ in
                 dragStartHeight = nil
             }
+    }
+}
+
+// MARK: - Source picker (RepoService scope)
+
+/// ピッカーは MCP サーバー一覧 (repoService) にだけ依存する。サーバーログの行
+/// 追加では再評価されない。
+private struct LogSourcePicker: View {
+    @Binding var selectedSource: LogPanelView.LogSource
+    @ObservedObject var repoService: RepoService
+
+    var body: some View {
+        Picker("", selection: $selectedSource) {
+            Text("サーバー (chat)").tag(LogPanelView.LogSource.chatServer)
+            Text("埋め込みサーバー").tag(LogPanelView.LogSource.embeddingServer)
+            ForEach(mcpRepos, id: \.id) { repo in
+                Text("MCP: \(repo.name)").tag(LogPanelView.LogSource.mcp(repo.id))
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(maxWidth: 240)
+    }
+
+    private var mcpRepos: [RepoConfig] {
+        repoService.reposConfig.repos.values
+            .filter { $0.repoType == RepoType.mcpServer }
+            .sorted(by: { $0.name < $1.name })
+    }
+}
+
+// MARK: - Header summary (selected source scope)
+
+/// 「N 行」ラベルとコピー Button を、選択中のソースだけ購読するサブビューに
+/// 寄せる。例えば chat 選択中に MCP サーバーが何か吐いても、こちらは再評価
+/// されない。
+private struct LogSummaryAndCopy: View {
+    let source: LogPanelView.LogSource
+    let processManager: ProcessManager
+    let embeddingServer: EmbeddingServerService
+    let mcpServerManager: MCPServerManager
+
+    var body: some View {
+        switch source {
+        case .chatServer:
+            ChatServerLogSummary(processManager: processManager)
+        case .embeddingServer:
+            EmbeddingServerLogSummary(embeddingServer: embeddingServer)
+        case let .mcp(repoID):
+            MCPLogSummary(mcpServerManager: mcpServerManager, repoID: repoID)
+        }
+    }
+}
+
+private struct ChatServerLogSummary: View {
+    @ObservedObject var processManager: ProcessManager
+    var body: some View { LogSummaryRow(lines: processManager.logLines) }
+}
+
+private struct EmbeddingServerLogSummary: View {
+    @ObservedObject var embeddingServer: EmbeddingServerService
+    var body: some View { LogSummaryRow(lines: embeddingServer.logLines) }
+}
+
+private struct MCPLogSummary: View {
+    @ObservedObject var mcpServerManager: MCPServerManager
+    let repoID: String
+    var body: some View { LogSummaryRow(lines: mcpServerManager.logs(for: repoID)) }
+}
+
+private struct LogSummaryRow: View {
+    let lines: [String]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("\(lines.count) 行")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            if !lines.isEmpty {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(
+                        lines.joined(separator: "\n"),
+                        forType: .string
+                    )
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("ログを全文コピー")
+            }
+        }
+    }
+}
+
+// MARK: - Content pane (selected source scope)
+
+/// 選択中のソースに対応するサブビューだけが service を購読する。これで chat ログ
+/// 更新で MCP / Embedding pane 側が再評価されたりしないようにする。
+private struct LogContentPane: View {
+    let source: LogPanelView.LogSource
+    let processManager: ProcessManager
+    let embeddingServer: EmbeddingServerService
+    let mcpServerManager: MCPServerManager
+
+    var body: some View {
+        switch source {
+        case .chatServer:
+            ChatServerLogContent(processManager: processManager)
+        case .embeddingServer:
+            EmbeddingServerLogContent(embeddingServer: embeddingServer)
+        case let .mcp(repoID):
+            MCPLogContent(mcpServerManager: mcpServerManager, repoID: repoID)
+        }
+    }
+}
+
+private struct ChatServerLogContent: View {
+    @ObservedObject var processManager: ProcessManager
+    var body: some View { LogScrollPane(lines: processManager.logLines, anchor: "chatLogTail") }
+}
+
+private struct EmbeddingServerLogContent: View {
+    @ObservedObject var embeddingServer: EmbeddingServerService
+    var body: some View { LogScrollPane(lines: embeddingServer.logLines, anchor: "embedLogTail") }
+}
+
+private struct MCPLogContent: View {
+    @ObservedObject var mcpServerManager: MCPServerManager
+    let repoID: String
+    var body: some View {
+        LogScrollPane(lines: mcpServerManager.logs(for: repoID), anchor: "mcpLogTail-\(repoID)")
+    }
+}
+
+private struct LogScrollPane: View {
+    let lines: [String]
+    let anchor: String
+
+    var body: some View {
+        // ログは「高頻度追記 × 大量テキスト」で SwiftUI の `Text` だと描画が
+        // 線形コストになる。`IncrementalLogTextView` は内部 NSTextStorage に
+        // 増分 append する設計なので、150ms 毎の flush でも 1 回の append 分の
+        // コストしかかからない。
+        ScrollViewReader { proxy in
+            ScrollView {
+                IncrementalLogTextView(lines: lines)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .id(anchor)
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+            .task {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                proxy.scrollTo(anchor, anchor: .bottom)
+            }
+            .onChange(of: lines.count) { _, _ in
+                // ログ更新ごとに `withAnimation` を重ねるとアニメーション manager
+                // が積み上がってメインスレッドに余分な負荷がかかる。throttle 後の
+                // ~6Hz でも目視ではスムーズに見えるので即時 scroll で十分。
+                proxy.scrollTo(anchor, anchor: .bottom)
+            }
+        }
     }
 }
