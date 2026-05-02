@@ -19,6 +19,10 @@ struct ChatView: View {
     /// 末尾スクロールしないようにして、巨大履歴での auto-scroll クラッシュ / 応答なし
     /// を防ぐ。
     @State private var isAtBottom: Bool = true
+    /// 上にスクロールしてる間に新しいメッセージ / ストリーミング更新が来たら true。
+    /// この時だけ「最新へ」ボタンを表示して、ユーザーがクリックすると末尾へ復帰。
+    /// `isAtBottom` が true に戻ったら自動的に false に戻る。
+    @State private var hasNewBelow: Bool = false
 
     var body: some View {
         HSplitView {
@@ -371,18 +375,57 @@ struct ChatView: View {
                 return distanceToBottom < 60
             } action: { _, newIsAtBottom in
                 isAtBottom = newIsAtBottom
+                if newIsAtBottom {
+                    // 末尾に戻ったら新着フラグもクリアする (button が消える)。
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        hasNewBelow = false
+                    }
+                }
             }
             .onChange(of: session.messages.count) {
                 if isAtBottom {
                     proxy.scrollTo("bottom", anchor: .bottom)
+                } else {
+                    withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
                 }
             }
             .onChange(of: session.messages.last?.content ?? "") {
                 if isAtBottom {
                     proxy.scrollTo("bottom", anchor: .bottom)
+                } else if !hasNewBelow {
+                    // ストリーミングトークン毎に発火するので、初回だけ animate
+                    withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if hasNewBelow {
+                    scrollToLatestButton(proxy: proxy)
+                        .padding(.bottom, 12)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
         }
+    }
+
+    private func scrollToLatestButton(proxy: ScrollViewProxy) -> some View {
+        Button {
+            proxy.scrollTo("bottom", anchor: .bottom)
+            withAnimation(.easeOut(duration: 0.15)) { hasNewBelow = false }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down")
+                    .font(.caption.weight(.semibold))
+                Text("最新へ")
+                    .font(.caption.weight(.medium))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.regularMaterial)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5))
+            .shadow(color: Color.black.opacity(0.15), radius: 4, y: 2)
+        }
+        .buttonStyle(.plain)
     }
 
     private func liveTurnTimer(startedAt: Date) -> some View {
