@@ -85,7 +85,6 @@ struct LogPanelView: View {
 
     // MARK: - Header
 
-    @ViewBuilder
     private var header: some View {
         HStack(spacing: 8) {
             Button {
@@ -200,18 +199,24 @@ private struct LogSummaryAndCopy: View {
 
 private struct ChatServerLogSummary: View {
     @ObservedObject var processManager: ProcessManager
-    var body: some View { LogSummaryRow(lines: processManager.logLines) }
+    var body: some View {
+        LogSummaryRow(lines: processManager.logLines)
+    }
 }
 
 private struct EmbeddingServerLogSummary: View {
     @ObservedObject var embeddingServer: EmbeddingServerService
-    var body: some View { LogSummaryRow(lines: embeddingServer.logLines) }
+    var body: some View {
+        LogSummaryRow(lines: embeddingServer.logLines)
+    }
 }
 
 private struct MCPLogSummary: View {
     @ObservedObject var mcpServerManager: MCPServerManager
     let repoID: String
-    var body: some View { LogSummaryRow(lines: mcpServerManager.logs(for: repoID)) }
+    var body: some View {
+        LogSummaryRow(lines: mcpServerManager.logs(for: repoID))
+    }
 }
 
 private struct LogSummaryRow: View {
@@ -264,12 +269,16 @@ private struct LogContentPane: View {
 
 private struct ChatServerLogContent: View {
     @ObservedObject var processManager: ProcessManager
-    var body: some View { LogScrollPane(lines: processManager.logLines, anchor: "chatLogTail") }
+    var body: some View {
+        LogScrollPane(lines: processManager.logLines, anchor: "chatLogTail")
+    }
 }
 
 private struct EmbeddingServerLogContent: View {
     @ObservedObject var embeddingServer: EmbeddingServerService
-    var body: some View { LogScrollPane(lines: embeddingServer.logLines, anchor: "embedLogTail") }
+    var body: some View {
+        LogScrollPane(lines: embeddingServer.logLines, anchor: "embedLogTail")
+    }
 }
 
 private struct MCPLogContent: View {
