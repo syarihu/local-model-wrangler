@@ -101,15 +101,21 @@ final class KeyedLogBuffer: ObservableObject {
 
     private func flush() {
         guard !pendingLogs.isEmpty else { return }
+        // key ごとに `logs[key] = ...` を繰り返すと @Published が key 数だけ発火し
+        // て、`whole-object` を購読している View (LogPanelView / ServerEditSheet)
+        // が 1 flush で複数回再評価されてしまう。一度ローカルにマージしてから
+        // 最後に 1 回だけ self.logs に代入する。
+        var next = logs
         for (key, newLines) in pendingLogs {
-            var existing = logs[key] ?? []
+            var existing = next[key] ?? []
             existing.append(contentsOf: newLines)
             if existing.count > maxLinesPerKey {
                 existing = Array(existing.suffix(maxLinesPerKey))
             }
-            logs[key] = existing
+            next[key] = existing
         }
         pendingLogs.removeAll(keepingCapacity: true)
+        logs = next
     }
 }
 
