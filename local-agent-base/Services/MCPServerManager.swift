@@ -12,6 +12,15 @@ class MCPServerManager: ObservableObject {
     private let healthMonitor = ServerHealthMonitor.shared
     private let repoService = RepoService.shared
 
+    /// repoID -> 未 publish の追加行。MCP サーバーは初期化時にバースト的に
+    /// stderr へ吐く実装が多いので、1 行ごとに serverLogs[repoID] = ... 更新だと
+    /// SwiftUI 側 NSTextView の更新が連打されてフリーズする。150ms 単位に
+    /// まとめて 1 回だけ assign する。
+    private var pendingMCPLogs: [String: [String]] = [:]
+    private var logFlushTask: Task<Void, Never>?
+    private static let logFlushInterval: TimeInterval = 0.15
+    private static let logMaxLines: Int = 500
+
     // MARK: - Start
 
     func startServer(repoID: String) {
@@ -200,14 +209,33 @@ class MCPServerManager: ObservableObject {
     }
 
     private func appendLog(repoID: String, text: String) {
-        if serverLogs[repoID] == nil {
-            serverLogs[repoID] = []
-        }
         let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        serverLogs[repoID]?.append(contentsOf: lines)
-        if let count = serverLogs[repoID]?.count, count > 500 {
-            serverLogs[repoID] = Array(serverLogs[repoID]!.suffix(500))
+        guard !lines.isEmpty else { return }
+        pendingMCPLogs[repoID, default: []].append(contentsOf: lines)
+        scheduleLogFlush()
+    }
+
+    private func scheduleLogFlush() {
+        guard logFlushTask == nil else { return }
+        logFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.logFlushInterval * 1_000_000_000))
+            guard let self else { return }
+            self.logFlushTask = nil
+            self.flushPendingMCPLogs()
         }
+    }
+
+    private func flushPendingMCPLogs() {
+        guard !pendingMCPLogs.isEmpty else { return }
+        for (repoID, newLines) in pendingMCPLogs {
+            var existing = serverLogs[repoID] ?? []
+            existing.append(contentsOf: newLines)
+            if existing.count > Self.logMaxLines {
+                existing = Array(existing.suffix(Self.logMaxLines))
+            }
+            serverLogs[repoID] = existing
+        }
+        pendingMCPLogs.removeAll(keepingCapacity: true)
     }
 
     // MARK: - Pipe Observation

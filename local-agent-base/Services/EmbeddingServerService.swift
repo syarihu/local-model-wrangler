@@ -32,6 +32,15 @@ class EmbeddingServerService: ObservableObject {
 
     private let appSettings = AppSettingsService.shared
 
+    /// 高頻度の log 行を 150ms 単位でまとめて publish する coalescing バッファ。
+    /// llama-server / mlx_lm.server は起動時に 1 秒で数百行吐くので、1 行ごとの
+    /// `@Published var logLines` 更新だと UI 側 NSTextView が連打されてフリーズ
+    /// する。
+    private var pendingLogLines: [String] = []
+    private var logFlushTask: Task<Void, Never>?
+    private static let logFlushInterval: TimeInterval = 0.15
+    private static let logMaxLines: Int = 100
+
     init() {
         refreshStatus()
     }
@@ -320,11 +329,30 @@ class EmbeddingServerService: ObservableObject {
     private func appendLog(_ text: String) {
         let lines = text.components(separatedBy: .newlines)
         for line in lines where !line.isEmpty {
-            logLines.append(line)
+            pendingLogLines.append(line)
         }
-        if logLines.count > 100 {
-            logLines = Array(logLines.suffix(100))
+        scheduleLogFlush()
+    }
+
+    private func scheduleLogFlush() {
+        guard logFlushTask == nil else { return }
+        logFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.logFlushInterval * 1_000_000_000))
+            guard let self else { return }
+            self.logFlushTask = nil
+            self.flushPendingLogLines()
         }
+    }
+
+    private func flushPendingLogLines() {
+        guard !pendingLogLines.isEmpty else { return }
+        var merged = logLines
+        merged.append(contentsOf: pendingLogLines)
+        if merged.count > Self.logMaxLines {
+            merged = Array(merged.suffix(Self.logMaxLines))
+        }
+        logLines = merged
+        pendingLogLines.removeAll(keepingCapacity: true)
     }
 
     private func clearPort(_ port: Int) {

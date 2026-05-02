@@ -145,9 +145,10 @@ struct LogPanelView: View {
                 proxy.scrollTo("logTail", anchor: .bottom)
             }
             .onChange(of: currentLines.count) { _, _ in
-                withAnimation(.linear(duration: 0.1)) {
-                    proxy.scrollTo("logTail", anchor: .bottom)
-                }
+                // ログ更新ごとに `withAnimation` を重ねるとアニメーション manager
+                // が積み上がってメインスレッドに余分な負荷がかかる。throttle 後の
+                // ~6Hz でも目視ではスムーズに見えるので即時 scroll で十分。
+                proxy.scrollTo("logTail", anchor: .bottom)
             }
             .onChange(of: selectedSource) { _, _ in
                 proxy.scrollTo("logTail", anchor: .bottom)

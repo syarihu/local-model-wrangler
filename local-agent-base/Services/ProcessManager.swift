@@ -21,6 +21,14 @@ class ProcessManager: ObservableObject {
     private let startupGracePeriod: TimeInterval = 10
     private let healthMonitor = ServerHealthMonitor.shared
 
+    /// 1 行ごとに `logLines = ...` で全置換すると、ログパネル / NSTextView が
+    /// 100Hz 規模で再構築されてメインスレッドが詰まる。pending に積んで
+    /// 150ms 周期で flush することで @Published 発火を ~6Hz に抑える。
+    private var pendingLogLines: [String] = []
+    private var logFlushTask: Task<Void, Never>?
+    private static let logFlushInterval: TimeInterval = 0.15
+    private static let logMaxLines: Int = 200
+
     var hasProcess: Bool {
         process != nil
     }
@@ -339,11 +347,30 @@ class ProcessManager: ObservableObject {
         let lines = text.components(separatedBy: .newlines)
         for line in lines where !line.isEmpty {
             if line.contains("GET /health") || line.contains("GET /v1/models") { continue }
-            logLines.append(line)
+            pendingLogLines.append(line)
         }
-        if logLines.count > 200 {
-            logLines = Array(logLines.suffix(200))
+        scheduleLogFlush()
+    }
+
+    private func scheduleLogFlush() {
+        guard logFlushTask == nil else { return }
+        logFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.logFlushInterval * 1_000_000_000))
+            guard let self else { return }
+            self.logFlushTask = nil
+            self.flushPendingLogLines()
         }
+    }
+
+    private func flushPendingLogLines() {
+        guard !pendingLogLines.isEmpty else { return }
+        var merged = logLines
+        merged.append(contentsOf: pendingLogLines)
+        if merged.count > Self.logMaxLines {
+            merged = Array(merged.suffix(Self.logMaxLines))
+        }
+        logLines = merged
+        pendingLogLines.removeAll(keepingCapacity: true)
     }
 
     private func handleServerDown() {
