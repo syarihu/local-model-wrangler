@@ -410,7 +410,12 @@ struct ChatView: View {
                     withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
                 }
             }
-            .onChange(of: session.messages.last?.content ?? "") {
+            // ストリーミング中の content 変化検知。SwiftUI の `onChange` は old/new を
+            // Equatable で比較するため、`content` 文字列そのものを onChange キーに
+            // 入れるとトークンが伸びるたびに O(n) の文字列比較が走る。代わりに
+            // 「メッセージ ID と長さ」だけの軽量トークンに落とす — 末尾メッセージが
+            // 切り替わるか長さが変わった時に発火し、文字列内容比較は行わない。
+            .onChange(of: session.messages.last.map { LastMessageToken(id: $0.id, length: $0.content.count) }) {
                 if isAtBottom {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 } else if !hasNewBelow {
@@ -435,6 +440,15 @@ struct ChatView: View {
         let offsetY: CGFloat
         let contentHeight: CGFloat
         let containerHeight: CGFloat
+    }
+
+    /// streaming 中の末尾メッセージ更新を `onChange` で検知するための軽量
+    /// Equatable トークン。content 文字列そのものを比較するとトークンが伸びる
+    /// たびに O(n) の文字列比較が発生してしまうため、ID と長さだけで十分な
+    /// 「末尾が動いた」シグナルを表現する。
+    private struct LastMessageToken: Equatable {
+        let id: UUID
+        let length: Int
     }
 
     private func scrollToLatestButton(proxy: ScrollViewProxy) -> some View {
