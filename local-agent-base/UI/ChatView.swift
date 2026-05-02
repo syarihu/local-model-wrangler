@@ -6,8 +6,10 @@ struct ChatView: View {
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var configService: ConfigService
     @ObservedObject var targetService: ExplorationTargetService = .shared
-    @ObservedObject var statsService: BackendStatsService = .shared
     @ObservedObject var slashCommands: SlashCommandService = .shared
+    /// 高頻度な progress 更新は `semanticIndex.progress` 側で発火し、こちら本体は
+    /// indexing 切り替え (boolean) と targetName のみ。`IndexingBannerView` だけが
+    /// progress を購読することで、ChatView 全体が file 毎に再評価されない。
     @ObservedObject var semanticIndex: SemanticIndexService = .shared
     @ObservedObject var gitBranches: GitBranchService = .shared
 
@@ -104,9 +106,7 @@ struct ChatView: View {
                 }
                 Divider()
                 targetBar(session: session)
-                if shouldShowStatsBar {
-                    statsBar
-                }
+                StatsBarView()
                 if !currentSlashSuggestions.isEmpty {
                     Divider()
                     slashSuggestionsView(suggestions: currentSlashSuggestions, session: session)
@@ -156,37 +156,6 @@ struct ChatView: View {
         .padding(.vertical, 6)
     }
 
-    private var shouldShowStatsBar: Bool {
-        statsService.maxContext != nil || statsService.turnOutputTokens > 0 || statsService.displayedTotalContext > 0
-    }
-
-    private var statsBar: some View {
-        HStack(spacing: 14) {
-            if let maxCtx = statsService.maxContext {
-                let used = statsService.displayedTotalContext
-                let pct = maxCtx > 0 ? Double(used) / Double(maxCtx) * 100 : 0
-                Text("Context: \(used.formatted())/\(maxCtx.formatted()) (\(String(format: "%.1f", pct))%)")
-                    .foregroundColor(pct > 85 ? .orange : .secondary)
-            } else if statsService.displayedTotalContext > 0 {
-                Text("Context: \(statsService.displayedTotalContext.formatted())/?")
-                    .foregroundColor(.secondary)
-            }
-
-            Text("Output: \(statsService.turnOutputTokens.formatted())")
-                .foregroundColor(.secondary)
-
-            if let tps = statsService.tokensPerSecond {
-                Text(String(format: "%.1f t/s", tps))
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-        }
-        .font(.system(.caption, design: .monospaced))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(Color.secondary.opacity(0.05))
-    }
 
     private func continuationBanner(session: ChatSession) -> some View {
         HStack(spacing: 8) {
@@ -239,8 +208,11 @@ struct ChatView: View {
                 if targetService.targets.isEmpty {
                     Text("対象が登録されていません")
                 } else {
-                    let topLevel = targetService.targets.filter { $0.parentID == nil }
-                    ForEach(topLevel) { parent in
+                    // top-level 抽出と「親→子配列」のグルーピングを 1 パスで作る。
+                    // 旧コードは parent ごとに全 targets を再度 filter していて、
+                    // O(M^2) になっていた。
+                    let tree = targetTree()
+                    ForEach(tree.topLevel) { parent in
                         Button {
                             toggleTargetTree(session: session, parent: parent)
                         } label: {
@@ -251,7 +223,7 @@ struct ChatView: View {
                                 Text(targetDisplayName(for: parent))
                             }
                         }
-                        let children = targetService.targets.filter { $0.parentID == parent.id }
+                        let children = tree.childrenByParent[parent.id] ?? []
                         ForEach(children) { child in
                             Button {
                                 chatService.toggleTarget(sessionID: session.id, targetID: child.id)
@@ -306,6 +278,24 @@ struct ChatView: View {
         .padding(.vertical, 4)
     }
 
+    private struct TargetTree {
+        let topLevel: [ExplorationTarget]
+        let childrenByParent: [UUID: [ExplorationTarget]]
+    }
+
+    private func targetTree() -> TargetTree {
+        var topLevel: [ExplorationTarget] = []
+        var childrenByParent: [UUID: [ExplorationTarget]] = [:]
+        for target in targetService.targets {
+            if let parentID = target.parentID {
+                childrenByParent[parentID, default: []].append(target)
+            } else {
+                topLevel.append(target)
+            }
+        }
+        return TargetTree(topLevel: topLevel, childrenByParent: childrenByParent)
+    }
+
     private func targetLabel(session: ChatSession) -> String {
         let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
         if selected.isEmpty {
@@ -342,8 +332,22 @@ struct ChatView: View {
     }
 
     private func messagesArea(session: ChatSession) -> some View {
-        let displayMessages = session.messages.filter { $0.role == .user || $0.role == .assistant }
-        let lastAssistantID = displayMessages.last(where: { $0.role == .assistant })?.id
+        // body は 30Hz 程度で評価されうるので、`filter` + `last(where:)` の二重走査を
+        // 1 パスにまとめる。会話履歴が大きいほど効く。
+        var displayMessages: [ChatMessage] = []
+        displayMessages.reserveCapacity(session.messages.count)
+        var lastAssistantID: UUID?
+        for message in session.messages {
+            switch message.role {
+            case .user:
+                displayMessages.append(message)
+            case .assistant:
+                displayMessages.append(message)
+                lastAssistantID = message.id
+            case .system, .tool:
+                continue
+            }
+        }
         let showFinalFooter = !chatService.isStreaming && session.lastTurnElapsed != nil
 
         return ScrollViewReader { proxy in
@@ -455,7 +459,9 @@ struct ChatView: View {
     }
 
     private func liveTurnTimer(startedAt: Date) -> some View {
-        TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
+        // 表示は %.1fs 粒度でしか変わらないので、100ms 毎に redraw しても見た目が
+        // 変わらず再評価コストだけかかる。0.5s 間隔で十分自然に動いて見える。
+        TimelineView(.periodic(from: startedAt, by: 0.5)) { context in
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 Text("実行中… \(formatElapsed(context.date.timeIntervalSince(startedAt)))")
@@ -563,42 +569,10 @@ struct ChatView: View {
     }
 
     private var indexingBanner: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(indexingHeadline)
-                    .font(.caption.weight(.medium))
-                if let detail = indexingDetail {
-                    Text(detail)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.10))
-    }
-
-    private var indexingHeadline: String {
-        if let name = semanticIndex.indexingTargetName {
-            return "「\(name)」をインデックス中。チャットは一時停止しています"
-        }
-        return "インデックス処理中。チャットは一時停止しています"
-    }
-
-    private var indexingDetail: String? {
-        let total = semanticIndex.indexingFilesTotal
-        let done = semanticIndex.indexingFilesDone
-        let chunks = semanticIndex.indexingChunkCount
-        if total > 0 {
-            let pct = Int((Double(done) / Double(total)) * 100)
-            return "\(done)/\(total) ファイル · \(chunks) チャンク (\(pct)%)"
-        }
-        return semanticIndex.indexingCurrentFile
+        IndexingBannerView(
+            targetName: semanticIndex.indexingTargetName,
+            progress: semanticIndex.progress
+        )
     }
 
     private var inputArea: some View {
@@ -1383,15 +1357,27 @@ private struct ToolCallView: View {
     /// に渡して TextKit 描画に逃がし、grep / read_file / MCP の長文結果を展開
     /// した時にメインスレッドが詰まらないようにする。
     fileprivate static func plainResultAttributed(_ text: String) -> NSAttributedString {
+        let key = text as NSString
+        if let hit = plainResultCache.object(forKey: key) {
+            return hit
+        }
         let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        return NSAttributedString(
+        let attr = NSAttributedString(
             string: text,
             attributes: [
                 .font: font,
                 .foregroundColor: NSColor.labelColor
             ]
         )
+        plainResultCache.setObject(attr, forKey: key)
+        return attr
     }
+
+    private static let plainResultCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 128
+        return cache
+    }()
 }
 
 /// Claude Code 風の diff 表示。TextKit (`MonospacedTextView`) を使って
@@ -1407,8 +1393,24 @@ private struct DiffBlockView: View {
     }
 
     var body: some View {
-        MonospacedTextView(attributedText: Self.buildAttributed(text))
+        MonospacedTextView(attributedText: Self.cachedAttributed(text))
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static let attributedCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    private static func cachedAttributed(_ source: String) -> NSAttributedString {
+        let key = source as NSString
+        if let hit = attributedCache.object(forKey: key) {
+            return hit
+        }
+        let built = buildAttributed(source)
+        attributedCache.setObject(built, forKey: key)
+        return built
     }
 
     private static func buildAttributed(_ source: String) -> NSAttributedString {
@@ -1465,5 +1467,97 @@ private struct DiffBlockView: View {
         case .hunkHeader: return NSColor.systemPurple.withAlphaComponent(0.10)
         case .fileHeader, .other: return nil
         }
+    }
+}
+
+// MARK: - Stats Bar (own observation scope)
+
+/// `BackendStatsService` をこの View だけで購読することで、ストリーミング中の
+/// stats 更新が `ChatView` 全体の body 再評価を引き起こさないようにする。
+private struct StatsBarView: View {
+    @ObservedObject var statsService: BackendStatsService = .shared
+
+    var body: some View {
+        if shouldShow {
+            HStack(spacing: 14) {
+                if let maxCtx = statsService.maxContext {
+                    let used = statsService.displayedTotalContext
+                    let pct = maxCtx > 0 ? Double(used) / Double(maxCtx) * 100 : 0
+                    Text("Context: \(used.formatted())/\(maxCtx.formatted()) (\(String(format: "%.1f", pct))%)")
+                        .foregroundColor(pct > 85 ? .orange : .secondary)
+                } else if statsService.displayedTotalContext > 0 {
+                    Text("Context: \(statsService.displayedTotalContext.formatted())/?")
+                        .foregroundColor(.secondary)
+                }
+
+                Text("Output: \(statsService.turnOutputTokens.formatted())")
+                    .foregroundColor(.secondary)
+
+                if let tps = statsService.tokensPerSecond {
+                    Text(String(format: "%.1f t/s", tps))
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+            }
+            .font(.system(.caption, design: .monospaced))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Color.secondary.opacity(0.05))
+        }
+    }
+
+    private var shouldShow: Bool {
+        statsService.maxContext != nil
+            || statsService.turnOutputTokens > 0
+            || statsService.displayedTotalContext > 0
+    }
+}
+
+// MARK: - Indexing Banner (own observation scope)
+
+/// indexing 中の進捗を表示する compact banner。`SemanticIndexProgress` だけを
+/// 購読するので、ファイル毎・チャンク毎の更新で `ChatView` 全体が再評価されない。
+private struct IndexingBannerView: View {
+    let targetName: String?
+    @ObservedObject var progress: SemanticIndexProgress
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(.caption.weight(.medium))
+                if let detail = detail {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.10))
+    }
+
+    private var headline: String {
+        if let name = targetName {
+            return "「\(name)」をインデックス中。チャットは一時停止しています"
+        }
+        return "インデックス処理中。チャットは一時停止しています"
+    }
+
+    private var detail: String? {
+        let total = progress.filesTotal
+        let done = progress.filesDone
+        let chunks = progress.chunkCount
+        if total > 0 {
+            let pct = Int((Double(done) / Double(total)) * 100)
+            return "\(done)/\(total) ファイル · \(chunks) チャンク (\(pct)%)"
+        }
+        return progress.currentFile
     }
 }

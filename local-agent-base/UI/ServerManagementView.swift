@@ -1707,33 +1707,10 @@ private struct EmbeddingIndexSheet: View {
             .padding(.vertical, 12)
 
             if indexService.isIndexing {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("インデックス中: \(indexService.indexingTargetName ?? "")")
-                            .font(.caption.bold())
-                        Spacer()
-                        if indexService.indexingFilesTotal > 0 {
-                            Text("\(indexService.indexingFilesDone)/\(indexService.indexingFilesTotal) ファイル · \(indexService.indexingChunkCount) チャンク")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    if let current = indexService.indexingCurrentFile {
-                        Text(current)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    ProgressView(value: indexService.indexingProgress)
-                        .controlSize(.small)
-                    Text("EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+                IndexingDetailRow(
+                    targetName: indexService.indexingTargetName,
+                    progress: indexService.progress
+                )
             }
 
             // 差分 reindex の進行表示。フル indexing と同居しないので排他で OK
@@ -2019,5 +1996,43 @@ private struct GlobalContextIndexSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+}
+
+/// 高頻度の progress 値を購読する側を独立した View に分離。これで親 sheet
+/// (`indexService` 全体を購読) はインデックス開始/終了の boolean 切り替えだけ
+/// で再評価され、フィル毎・チャンク毎の更新ではこのサブビューだけが再描画される。
+private struct IndexingDetailRow: View {
+    let targetName: String?
+    @ObservedObject var progress: SemanticIndexProgress
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("インデックス中: \(targetName ?? "")")
+                    .font(.caption.bold())
+                Spacer()
+                if progress.filesTotal > 0 {
+                    Text("\(progress.filesDone)/\(progress.filesTotal) ファイル · \(progress.chunkCount) チャンク")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            if let current = progress.currentFile {
+                Text(current)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            ProgressView(value: progress.progress)
+                .controlSize(.small)
+            Text("EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }

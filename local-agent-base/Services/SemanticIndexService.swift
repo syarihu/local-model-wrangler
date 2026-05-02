@@ -7,9 +7,47 @@ import Foundation
 /// ベクトル化し、`~/.local-agent-base/embeddings/index.json` に永続化する。
 /// 検索は in-memory の cosine similarity 線形スキャン (典型的な数十K-数百K
 /// チャンクなら 50-200ms 程度)。
+/// 高頻度に更新される progress 系の値をまとめた lightweight ObservableObject。
+/// `SemanticIndexService` 本体は isIndexing 切り替え等の低頻度 boolean だけを
+/// publish するので、indexing banner だけがこちらの progress を購読し、
+/// ChatView 全体は本体だけ購読していれば余計な再評価が走らない。
+@MainActor
+final class SemanticIndexProgress: ObservableObject {
+    @Published private(set) var progress: Double = 0
+    @Published private(set) var filesTotal: Int = 0
+    @Published private(set) var filesDone: Int = 0
+    @Published private(set) var chunkCount: Int = 0
+    @Published private(set) var currentFile: String?
+
+    fileprivate func reset() {
+        progress = 0
+        filesTotal = 0
+        filesDone = 0
+        chunkCount = 0
+        currentFile = nil
+    }
+
+    fileprivate func update(progress: Double, filesDone: Int, chunkCount: Int, currentFile: String?) {
+        self.progress = progress
+        self.filesDone = filesDone
+        self.chunkCount = chunkCount
+        self.currentFile = currentFile
+    }
+
+    fileprivate func setFilesTotal(_ value: Int) {
+        filesTotal = value
+    }
+
+    fileprivate func setFilesDone(_ value: Int) {
+        filesDone = value
+    }
+}
+
 @MainActor
 class SemanticIndexService: ObservableObject {
     static let shared = SemanticIndexService()
+
+    let progress = SemanticIndexProgress()
 
     private static let chunkLines = 50
     private static let overlapLines = 5
@@ -52,19 +90,41 @@ class SemanticIndexService: ObservableObject {
     /// ためだけの内部排他で、`isIndexing` とは別系統。chat への UI 影響は無し。
     @Published private(set) var isReindexingIncremental: Bool = false
     @Published private(set) var indexingTargetName: String?
-    @Published private(set) var indexingProgress: Double = 0
-    /// 今 embed してるファイル (target からの相対パス)。UI で「動いてる」が
-    /// 見えるようリアルタイム更新する。
-    @Published private(set) var indexingCurrentFile: String?
-    /// 今回の indexing run で処理したファイル数 / 全ファイル数。
-    @Published private(set) var indexingFilesDone: Int = 0
-    @Published private(set) var indexingFilesTotal: Int = 0
-    /// 今回の run で追加したチャンク数。
-    @Published private(set) var indexingChunkCount: Int = 0
     @Published private(set) var lastError: String?
 
     private var chunks: [IndexedChunk] = []
     private let appSettings = AppSettingsService.shared
+
+    // ファイル毎・チャンク毎に @Published を直接いじると、indexing banner を観測
+    // している ChatView 全体が数千〜数万回再評価されてしまう。代わりに内部値を
+    // 更新して 150ms 間隔でまとめて公開し、UI 反映を ~6Hz に抑える。
+    private var pendingProgress: Double = 0
+    private var pendingFilesDone: Int = 0
+    private var pendingChunkCount: Int = 0
+    private var pendingCurrentFile: String?
+    private var lastProgressPublishAt: Date = .distantPast
+    private static let progressPublishInterval: TimeInterval = 0.15
+
+    private func resetPendingProgress() {
+        pendingProgress = 0
+        pendingFilesDone = 0
+        pendingChunkCount = 0
+        pendingCurrentFile = nil
+        lastProgressPublishAt = .distantPast
+    }
+
+    private func publishPendingProgress(force: Bool = false) {
+        if !force, Date().timeIntervalSince(lastProgressPublishAt) < Self.progressPublishInterval {
+            return
+        }
+        progress.update(
+            progress: pendingProgress,
+            filesDone: pendingFilesDone,
+            chunkCount: pendingChunkCount,
+            currentFile: pendingCurrentFile
+        )
+        lastProgressPublishAt = Date()
+    }
 
     init() {
         load()
@@ -126,20 +186,14 @@ class SemanticIndexService: ObservableObject {
         }
         isIndexing = true
         indexingTargetName = target.name
-        indexingProgress = 0
-        indexingCurrentFile = nil
-        indexingFilesDone = 0
-        indexingFilesTotal = 0
-        indexingChunkCount = 0
+        progress.reset()
+        resetPendingProgress()
         lastError = nil
         defer {
             isIndexing = false
             indexingTargetName = nil
-            indexingProgress = 0
-            indexingCurrentFile = nil
-            indexingFilesDone = 0
-            indexingFilesTotal = 0
-            indexingChunkCount = 0
+            progress.reset()
+            resetPendingProgress()
         }
 
         // 既存のチャンクから content hash → vector のキャッシュを先に作っておく。
@@ -156,14 +210,15 @@ class SemanticIndexService: ObservableObject {
             Self.collectFilesNonIsolated(under: rootURL)
         }.value
 
-        indexingFilesTotal = files.count
+        progress.setFilesTotal(files.count)
         var newChunks: [IndexedChunk] = []
         var sinceLastSave = 0
         for (idx, fileURL) in files.enumerated() {
             if Task.isCancelled { break }
-            indexingProgress = Double(idx) / Double(max(files.count, 1))
-            indexingFilesDone = idx
-            indexingCurrentFile = relativePath(from: rootURL, to: fileURL)
+            pendingProgress = Double(idx) / Double(max(files.count, 1))
+            pendingFilesDone = idx
+            pendingCurrentFile = relativePath(from: rootURL, to: fileURL)
+            publishPendingProgress()
             do {
                 let chunksFromFile = try await indexFile(
                     fileURL: fileURL,
@@ -172,7 +227,7 @@ class SemanticIndexService: ObservableObject {
                     cache: hashCache
                 )
                 newChunks.append(contentsOf: chunksFromFile)
-                indexingChunkCount += chunksFromFile.count
+                pendingChunkCount += chunksFromFile.count
                 sinceLastSave += chunksFromFile.count
                 // 大規模リポでクラッシュ / 強制終了しても進捗が消えないよう、
                 // 100 チャンクごとに中間 save。
@@ -190,7 +245,8 @@ class SemanticIndexService: ObservableObject {
                 continue
             }
         }
-        indexingFilesDone = files.count
+        pendingFilesDone = files.count
+        publishPendingProgress(force: true)
 
         chunks.append(contentsOf: newChunks)
         totalChunks = chunks.count
