@@ -380,8 +380,16 @@ struct ChatView: View {
                     containerHeight: geometry.containerSize.height
                 )
             } action: { old, new in
-                let contentChanged = abs(new.contentHeight - old.contentHeight) > 1
-                guard !contentChanged else { return } // ストリーミング由来の変化は無視
+                let contentGrew = (new.contentHeight - old.contentHeight) > 1
+                let offsetMoved = abs(new.offsetY - old.offsetY) > 1
+                // 「ユーザーが末尾に居る間にストリーミングで下に伸びた」だけのケースは
+                // skip して isAtBottom を保持。それ以外 (ユーザー操作 / auto-scroll 起因
+                // の offset 変化) は recompute して状態を更新する。
+                // この区別を入れないと、scrollTo("bottom") でも content+offset が同時に
+                // 変わって skip され、isAtBottom が false のまま固着する。
+                if contentGrew, !offsetMoved {
+                    return
+                }
                 let distance = new.contentHeight - (new.offsetY + new.containerHeight)
                 let nowAtBottom = distance < 60
                 if nowAtBottom != isAtBottom {
