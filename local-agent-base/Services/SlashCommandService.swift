@@ -9,8 +9,18 @@ import Foundation
 final class SlashCommandService: ObservableObject {
     static let shared = SlashCommandService()
 
-    @Published private(set) var globalCommands: [SlashCommand] = []
-    @Published private(set) var projectCommands: [UUID: [SlashCommand]] = [:]
+    @Published private(set) var globalCommands: [SlashCommand] = [] {
+        didSet { mergeCache.removeAll(keepingCapacity: true) }
+    }
+
+    @Published private(set) var projectCommands: [UUID: [SlashCommand]] = [:] {
+        didSet { mergeCache.removeAll(keepingCapacity: true) }
+    }
+
+    /// `commands(forTargetIDs:)` のメモ化テーブル。入力 1 文字ごとに
+    /// `currentSlashSuggestions` から呼ばれて project + global のマージ + ソートを
+    /// 繰り返すのを抑える。global / project の更新時にだけクリアすればよい。
+    private var mergeCache: [Set<UUID>: [SlashCommand]] = [:]
 
     private let fm = FileManager.default
 
@@ -43,6 +53,10 @@ final class SlashCommandService: ObservableObject {
 
     /// セッションの選択対象に紐づくコマンド一覧 (project が同名 global を上書き)。
     func commands(forTargetIDs targetIDs: [UUID]) -> [SlashCommand] {
+        let key = Set(targetIDs)
+        if let cached = mergeCache[key] {
+            return cached
+        }
         var seen: Set<String> = []
         var result: [SlashCommand] = []
         for tid in targetIDs {
@@ -56,6 +70,7 @@ final class SlashCommandService: ObservableObject {
             result.append(cmd)
         }
         result.sort { $0.slashName < $1.slashName }
+        mergeCache[key] = result
         return result
     }
 
