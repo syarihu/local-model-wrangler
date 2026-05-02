@@ -819,6 +819,10 @@ private struct ServerEditSheet: View {
     @State private var isBuilding: Bool = false
     @State private var showDeleteConfirm: Bool = false
     @State private var showXcodeSpaceFix: Bool = false
+    /// `findSpaceFreeXcode()` は `/Applications` を走査するので body から毎回
+    /// 呼ぶと build log flush ごとに FS 走査が走ってしまう。シート出現時に一度
+    /// だけ非同期で取得してキャッシュする。
+    @State private var spaceFreeXcodeURL: URL?
 
     private var repo: RepoConfig? {
         repoService.reposConfig.repos[repoID]
@@ -884,6 +888,16 @@ private struct ServerEditSheet: View {
         }
         .frame(width: 720, height: 720)
         .onAppear { loadFields() }
+        .task {
+            // `/Applications` 走査は数十〜数百ミリ秒かかるので、シート表示時に
+            // 1 度だけ非同期で取得してキャッシュ。`findSpaceFreeXcode()` は
+            // nonisolated なので detached でメインスレッドを占有しない。
+            let service = repoService
+            let url = await Task.detached(priority: .utility) {
+                service.findSpaceFreeXcode()
+            }.value
+            spaceFreeXcodeURL = url
+        }
         .alert("リポジトリを削除しますか？", isPresented: $showDeleteConfirm) {
             Button("キャンセル", role: .cancel) {}
             Button("設定のみ削除") {
@@ -1103,13 +1117,18 @@ private struct ServerEditSheet: View {
         let buildLog = buildLogStorage.logs(for: repoID)
         let serverLogs = mcpLogStorage.logs(for: repoID)
         let serverStatus = mcpServerManager.status(for: repoID)
+        // 旧コードは `buildLogContainsXcodeSpaceError` / `buildLogContainsMissingTool`
+        // / `missingToolInstallCommand` を body 内で個別に呼んでおり、`joined` が
+        // 1 body あたり最大 3 回走っていた。1 度だけ計算した結果を enum で保持。
+        let diagnosis = buildLogDiagnosis(log: buildLog, xcodeURL: spaceFreeXcodeURL)
 
         if !buildLog.isEmpty {
             Section("ビルドログ") {
                 logScrollView(lines: buildLog, anchor: "buildLogBottom")
             }
 
-            if buildLogContainsXcodeSpaceError(buildLog), let xcodeURL = repoService.findSpaceFreeXcode() {
+            switch diagnosis {
+            case let .xcodeSpaceError(xcodeURL):
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Xcode のパスにスペースが含まれているため、ビルドに失敗しました", systemImage: "exclamationmark.triangle.fill")
@@ -1138,14 +1157,14 @@ private struct ServerEditSheet: View {
                     let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
                     Text("DEVELOPER_DIR=\(devDir) を設定してビルドコマンドを再実行します。")
                 }
-            } else if buildLogContainsMissingTool(buildLog) {
+            case let .missingTool(installCommand):
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("ビルドに必要なツールが見つかりません", systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.orange)
                         Text("ターミナルで以下のコマンドを実行してください：")
                             .font(.callout)
-                        Text(missingToolInstallCommand(buildLog))
+                        Text(installCommand)
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
                             .padding(8)
@@ -1154,10 +1173,12 @@ private struct ServerEditSheet: View {
                             .cornerRadius(4)
                         Button("コマンドをコピー") {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(missingToolInstallCommand(buildLog), forType: .string)
+                            NSPasteboard.general.setString(installCommand, forType: .string)
                         }
                     }
                 }
+            case .none:
+                EmptyView()
             }
         }
 
@@ -1286,9 +1307,10 @@ private struct ServerEditSheet: View {
 
     // MARK: - Build log analysis
 
-    private func buildLogContainsXcodeSpaceError(_ log: [String]) -> Bool {
-        let joined = log.joined(separator: "\n")
-        return joined.contains("make: /Applications/Xcode") && joined.contains("No such file or directory")
+    private enum BuildLogDiagnosis {
+        case none
+        case xcodeSpaceError(xcodeURL: URL)
+        case missingTool(installCommand: String)
     }
 
     private static let toolPatterns: [(pattern: String, install: String)] = [
@@ -1301,22 +1323,29 @@ private struct ServerEditSheet: View {
         ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
     ]
 
-    private func buildLogContainsMissingTool(_ log: [String]) -> Bool {
+    /// build log を 1 度だけ `joined` してから判定する。判定結果は enum 1 つに
+    /// まとまるので body 側の switch も簡潔になる。`xcodeURL` は事前に async cache
+    /// 済みのもの (`spaceFreeXcodeURL`) を渡す。
+    private func buildLogDiagnosis(log: [String], xcodeURL: URL?) -> BuildLogDiagnosis {
+        guard !log.isEmpty else { return .none }
         let joined = log.joined(separator: "\n")
-        return Self.toolPatterns.contains { joined.localizedCaseInsensitiveContains($0.pattern) }
-    }
 
-    private func missingToolInstallCommand(_ log: [String]) -> String {
-        let joined = log.joined(separator: "\n")
+        let isXcodeSpaceError = joined.contains("make: /Applications/Xcode")
+            && joined.contains("No such file or directory")
+        if isXcodeSpaceError, let url = xcodeURL {
+            return .xcodeSpaceError(xcodeURL: url)
+        }
+
         var commands: [String] = []
         for (pattern, install) in Self.toolPatterns {
             if joined.localizedCaseInsensitiveContains(pattern), !commands.contains(install) {
                 commands.append(install)
             }
         }
+        guard !commands.isEmpty else { return .none }
 
-        if let xcodeURL = repoService.findSpaceFreeXcode() {
-            let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
+        if let url = xcodeURL {
+            let devDir = url.appendingPathComponent("Contents/Developer").path
             commands = commands.map { cmd in
                 if cmd.contains("xcodebuild -license") {
                     return "sudo DEVELOPER_DIR=\(devDir) xcodebuild -license accept"
@@ -1325,7 +1354,7 @@ private struct ServerEditSheet: View {
             }
         }
 
-        return commands.joined(separator: "\n")
+        return .missingTool(installCommand: commands.joined(separator: "\n"))
     }
 
     // MARK: - Load / Save
@@ -1871,12 +1900,17 @@ private struct EmbeddingIndexSheet: View {
     }
 
     /// 「3 秒前」「5 分前」みたいな相対表示。Foundation 標準の RelativeDateTimeFormatter
-    /// だと「3 秒前」「5 分前」を日本語で出してくれる。
-    private func relativeTimeString(from date: Date) -> String {
+    /// だと「3 秒前」「5 分前」を日本語で出してくれる。インスタンスは生成コストが
+    /// 重めなので、body 経路で毎回 new しないよう 1 度だけ作って使い回す。
+    private static let relativeTimeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.unitsStyle = .full
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return formatter
+    }()
+
+    private func relativeTimeString(from date: Date) -> String {
+        Self.relativeTimeFormatter.localizedString(for: date, relativeTo: Date())
     }
 
     private struct TargetTree {

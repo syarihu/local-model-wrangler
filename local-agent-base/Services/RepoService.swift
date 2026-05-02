@@ -15,7 +15,9 @@ class RepoService: ObservableObject {
 
     /// 互換のため公開する access。新しい subscriber は `buildLogStorage.logs(for:)`
     /// を使うのが望ましい。
-    var buildLog: [String: [String]] { buildLogStorage.logs }
+    var buildLog: [String: [String]] {
+        buildLogStorage.logs
+    }
 
     private let appSettings = AppSettingsService.shared
 
@@ -256,7 +258,10 @@ class RepoService: ObservableObject {
 
     // MARK: - Xcode Detection
 
-    func findSpaceFreeXcode() -> URL? {
+    /// `/Applications` を走査してスペースを含まない Xcode を探す。filesystem を
+    /// 触るだけで `RepoService` の state には触らないので nonisolated にして、
+    /// 非同期キャッシュ等から MainActor を占有せずに呼べるようにしてある。
+    nonisolated func findSpaceFreeXcode() -> URL? {
         let appsDir = URL(fileURLWithPath: "/Applications")
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: appsDir, includingPropertiesForKeys: nil
