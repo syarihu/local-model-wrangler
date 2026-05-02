@@ -1431,10 +1431,16 @@ private struct MessageRowView: View {
     let isLastAssistant: Bool
 
     var body: some View {
-        let isThinking = isStreaming
-            && isLastAssistant
-            && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (message.toolCalls?.isEmpty ?? true)
+        // 旧コードは body 評価ごとに `message.content.trimmingCharacters(...)` で
+        // 全文コピーを 2 回作っていた。streaming で content が伸びるたびに
+        // O(n) コピーが積み上がるのでカクつき要因になる。代わりに「先頭から
+        // 最初の非空白文字を探すだけ」の軽量判定に置換し、トリム済み文字列の
+        // 構築は `MarkdownText` / `StreamingMarkdownText` 内部のキャッシュ /
+        // インクリメンタル経路に任せる (どちらも内部で text segment ごとに
+        // trim する)。
+        let hasContent = message.content.contains(where: { !$0.isWhitespace })
+        let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
+        let isThinking = isStreaming && isLastAssistant && !hasContent && !hasCalls
         HStack(alignment: .top, spacing: 12) {
             if message.role == .user {
                 Spacer(minLength: 40)
@@ -1447,15 +1453,12 @@ private struct MessageRowView: View {
                     .frame(maxWidth: 600, alignment: .trailing)
                     .textSelection(.enabled)
             } else {
-                let trimmedContent = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                let hasContent = !trimmedContent.isEmpty
-                let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
                 VStack(alignment: .leading, spacing: 6) {
                     if let contexts = message.preassemblyContexts, !contexts.isEmpty {
                         PreassemblyChip(contexts: contexts)
                     }
 
-                    if isThinking, !hasContent, !hasCalls {
+                    if isThinking {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("考え中…")
@@ -1473,9 +1476,9 @@ private struct MessageRowView: View {
                             // / 見出し / 強調等を解釈する二段階描画。
                             Group {
                                 if message.completedAt == nil {
-                                    StreamingMarkdownText(content: trimmedContent)
+                                    StreamingMarkdownText(content: message.content)
                                 } else {
-                                    MarkdownText(content: trimmedContent)
+                                    MarkdownText(content: message.content)
                                 }
                             }
                             .padding(.horizontal, 12)
