@@ -1140,23 +1140,36 @@ private struct ServerEditSheet: View {
     }
 
     private func logScrollView(lines: [String], anchor: String) -> some View {
+        // SwiftUI `Text(joined)` は行が増えるたびに全文 wrap layout を再計算するので、
+        // 数百行のログだと展開した瞬間にメインスレッドが詰まる。LogPanelView と同じ
+        // く `MonospacedTextView` (TextKit) に逃がして、増分更新で済ませる。
         ScrollViewReader { proxy in
             ScrollView {
-                Text(lines.joined(separator: "\n"))
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
+                MonospacedTextView(attributedText: Self.logAttributed(lines: lines))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
                 Color.clear.frame(height: 0).id(anchor)
             }
             .onChange(of: lines.count) {
-                withAnimation {
-                    proxy.scrollTo(anchor, anchor: .bottom)
-                }
+                // throttle 後の ~6Hz scrollTo を `withAnimation` でアニメさせると
+                // アニメーション manager が積み上がるので即時 scroll に統一する。
+                proxy.scrollTo(anchor, anchor: .bottom)
             }
         }
         .frame(maxHeight: 180)
         .background(Color.black.opacity(0.05))
         .cornerRadius(4)
+    }
+
+    private static func logAttributed(lines: [String]) -> NSAttributedString {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        return NSAttributedString(
+            string: lines.joined(separator: "\n"),
+            attributes: [
+                .font: font,
+                .foregroundColor: NSColor.labelColor
+            ]
+        )
     }
 
     // MARK: - Server status helpers
