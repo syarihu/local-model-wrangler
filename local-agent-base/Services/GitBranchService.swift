@@ -81,30 +81,61 @@ class GitBranchService: ObservableObject {
 
     private func ensureWatcher(for target: ExplorationTarget) {
         let rootPath = PathResolver.expandTilde(target.path)
-        let target = target // capture
-        let watcher = FSEventsWatcher(path: rootPath) { [weak self] urls in
+        // 旧実装は repo root 全体を監視していて、通常のソース編集・ビルド生成物
+        // などの大量イベントを毎回 MainActor へ流していた。実際に必要なのは
+        // `<gitdir>/HEAD` の変化だけなので、監視範囲を `.git` (worktree なら
+        // 参照先 gitdir) に絞り、フィルタも FSEvents の bg queue 側で済ませる。
+        guard let gitDirPath = Self.resolveGitDir(rootPath: rootPath) else {
+            // 非 git ディレクトリは watcher を立てない。branches[id] も nil のまま。
+            return
+        }
+        let targetID = target.id
+        let watcher = FSEventsWatcher(path: gitDirPath) { [weak self] urls in
+            // bg queue 上で filter する。`/HEAD` を末尾に持つパスだけ意味があり、
+            // それ以外 (refs/, packed-refs, COMMIT_EDITMSG 等) はブランチ名と無関係。
+            let needsRefresh = urls.contains { url in
+                url.standardizedFileURL.path.hasSuffix("/HEAD")
+            }
+            guard needsRefresh else { return }
             Task { @MainActor [weak self] in
-                self?.handleEvents(urls, target: target, rootPath: rootPath)
+                guard let self,
+                      let liveTarget = self.targetService.targets.first(where: { $0.id == targetID })
+                else { return }
+                self.refreshBranch(for: liveTarget)
             }
         }
         watcher.start()
         watchers[target.id] = watcher
     }
 
-    private func handleEvents(_ urls: [URL], target: ExplorationTarget, rootPath: String) {
-        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        // `.git/HEAD` か worktree 配下の HEAD のいずれかが変わったら再取得。
-        // それ以外 (通常のソースファイル変更) では git ブランチは変わらないので
-        // 反応しない。
-        let shouldRefresh = urls.contains { url in
-            let path = url.standardizedFileURL.path
-            guard path.hasPrefix(rootPrefix) else { return false }
-            let rel = String(path.dropFirst(rootPrefix.count))
-            return rel == ".git/HEAD" || rel.hasPrefix(".git/worktrees/")
+    /// repo root から監視すべき gitdir パスを解決する。`<root>/.git` が
+    /// ディレクトリなら通常リポなのでそのまま、ファイル (worktree の `.git`
+    /// 参照) なら `gitdir: ` 行を読み取って worktrees/<name> を返す。git 配下
+    /// でないなら nil。
+    nonisolated private static func resolveGitDir(rootPath: String) -> String? {
+        let fm = FileManager.default
+        let gitURL = URL(fileURLWithPath: rootPath).appendingPathComponent(".git")
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: gitURL.path, isDirectory: &isDir) else {
+            return nil
         }
-        if shouldRefresh {
-            refreshBranch(for: target)
+        if isDir.boolValue {
+            return gitURL.path
         }
+        guard let content = try? String(contentsOf: gitURL, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "gitdir: "
+        guard trimmed.hasPrefix(prefix) else { return nil }
+        let raw = String(trimmed.dropFirst(prefix.count))
+        // 相対パスが書かれていることもある (`gitdir: ../.git/worktrees/foo`)。
+        // root 基準で解決する。
+        if raw.hasPrefix("/") {
+            return raw
+        }
+        let resolved = URL(fileURLWithPath: rootPath).appendingPathComponent(raw).standardizedFileURL.path
+        return resolved
     }
 
     // MARK: - Branch fetch
