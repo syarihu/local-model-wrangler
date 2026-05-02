@@ -68,10 +68,21 @@ struct MonospacedTextView: NSViewRepresentable {
 }
 
 /// `NSTextView` を SwiftUI に embed すると、デフォルトでは layout 完了後に
-/// intrinsicContentSize が SwiftUI 側に伝わらないことがある。`layout()` の
-/// たびに invalidate して、テキスト高さがそのままビュー高さに反映されるよう
+/// intrinsicContentSize が SwiftUI 側に伝わらないことがある。幅が変わった時
+/// だけ invalidate して、テキスト高さがそのままビュー高さに反映されるよう
 /// にする。SwiftUI ScrollView 内で正しい伸縮を実現するための定石。
+///
+/// ⚠️ 毎 `layout()` 無条件 `invalidateIntrinsicContentSize` するとフィードバック
+/// ループになる: invalidate → SwiftUI が intrinsicContentSize 再要求 →
+/// `ensureLayout(for:)` 走る → layout 終わると再び `layout()` 呼ばれる… が並列
+/// に多数の NSTextView で起きるとメインスレッド飽和して「応答なし」になる
+/// (例: ログパネル開閉でウィンドウレイアウトが変わり、ChatView 内の全 TextKit
+/// ビューが同時に layout() を走らせる時)。
+/// テキスト変更時は `updateNSView` 側で明示的に invalidate するので、ここでは
+/// 幅変化のみを検知する。
 final class WidthTrackingTextView: NSTextView {
+    private var lastObservedWidth: CGFloat = -1
+
     override var intrinsicContentSize: NSSize {
         guard let layoutManager, let textContainer else {
             return super.intrinsicContentSize
@@ -83,7 +94,11 @@ final class WidthTrackingTextView: NSTextView {
 
     override func layout() {
         super.layout()
-        invalidateIntrinsicContentSize()
+        let currentWidth = bounds.width
+        if abs(currentWidth - lastObservedWidth) > 0.5 {
+            lastObservedWidth = currentWidth
+            invalidateIntrinsicContentSize()
+        }
     }
 }
 
