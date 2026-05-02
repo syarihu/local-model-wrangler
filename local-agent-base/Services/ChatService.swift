@@ -43,17 +43,17 @@ class ChatService: ObservableObject {
     }
 
     func toggleTarget(sessionID: UUID, targetID: UUID) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        if let tIdx = sessions[idx].targetIDs.firstIndex(of: targetID) {
-            sessions[idx].targetIDs.remove(at: tIdx)
+        guard let session = session(id: sessionID) else { return }
+        if let tIdx = session.targetIDs.firstIndex(of: targetID) {
+            session.targetIDs.remove(at: tIdx)
         } else {
-            sessions[idx].targetIDs.append(targetID)
+            session.targetIDs.append(targetID)
         }
     }
 
     func clearTargets(sessionID: UUID) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        sessions[idx].targetIDs.removeAll()
+        guard let session = session(id: sessionID) else { return }
+        session.targetIDs.removeAll()
     }
 
     func cancelStreaming() {
@@ -100,39 +100,39 @@ class ChatService: ObservableObject {
     }
 
     private func setPendingContinuation(sessionID: UUID, value: Bool) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        sessions[idx].pendingContinuation = value
+        guard let session = session(id: sessionID) else { return }
+        session.pendingContinuation = value
     }
 
     private func startTurn(sessionID: UUID) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        sessions[idx].currentTurnStartedAt = Date()
-        sessions[idx].lastTurnElapsed = nil
+        guard let session = session(id: sessionID) else { return }
+        session.currentTurnStartedAt = Date()
+        session.lastTurnElapsed = nil
         BackendStatsService.shared.startTurn()
     }
 
     private func finishTurn(sessionID: UUID) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        if let startedAt = sessions[idx].currentTurnStartedAt {
-            sessions[idx].lastTurnElapsed = Date().timeIntervalSince(startedAt)
+        guard let session = session(id: sessionID) else { return }
+        if let startedAt = session.currentTurnStartedAt {
+            session.lastTurnElapsed = Date().timeIntervalSince(startedAt)
         }
-        sessions[idx].currentTurnStartedAt = nil
+        session.currentTurnStartedAt = nil
     }
 
     private func failConversation(sessionID: UUID, content: String) {
         let id = appendAssistantPlaceholder(sessionID: sessionID)
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let mIdx = sessions[idx].messages.firstIndex(where: { $0.id == id })
+        guard let session = session(id: sessionID),
+              let mIdx = session.messages.firstIndex(where: { $0.id == id })
         else { return }
-        sessions[idx].messages[mIdx].content = content
-        sessions[idx].messages[mIdx].completedAt = Date()
+        session.messages[mIdx].content = content
+        session.messages[mIdx].completedAt = Date()
         lastError = content
     }
 
     // MARK: - Message helpers
 
     private func appendUserMessage(sessionID: UUID, content: String, displayContent: String? = nil) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        guard let session = session(id: sessionID) else { return }
         let msg = ChatMessage(
             id: UUID(),
             role: .user,
@@ -140,21 +140,21 @@ class ChatService: ObservableObject {
             createdAt: Date(),
             displayContent: displayContent
         )
-        sessions[idx].messages.append(msg)
+        session.messages.append(msg)
 
-        if sessions[idx].messages.filter({ $0.role == .user }).count == 1 {
-            sessions[idx].title = String((displayContent ?? content).prefix(40))
+        if session.messages.filter({ $0.role == .user }).count == 1 {
+            session.title = String((displayContent ?? content).prefix(40))
         }
     }
 
     private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget]) {
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        guard let session = session(id: sessionID) else { return }
         let prompt = systemPrompt(for: targets)
-        if let firstSystemIdx = sessions[idx].messages.firstIndex(where: { $0.role == .system }) {
-            sessions[idx].messages[firstSystemIdx].content = prompt
+        if let firstSystemIdx = session.messages.firstIndex(where: { $0.role == .system }) {
+            session.messages[firstSystemIdx].content = prompt
         } else {
             let msg = ChatMessage(id: UUID(), role: .system, content: prompt, createdAt: Date())
-            sessions[idx].messages.insert(msg, at: 0)
+            session.messages.insert(msg, at: 0)
         }
     }
 
@@ -203,15 +203,15 @@ class ChatService: ObservableObject {
 
     private func appendAssistantPlaceholder(sessionID: UUID) -> UUID {
         let id = UUID()
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return id }
+        guard let session = session(id: sessionID) else { return id }
         let msg = ChatMessage(id: id, role: .assistant, content: "", createdAt: Date())
-        sessions[idx].messages.append(msg)
+        session.messages.append(msg)
         return id
     }
 
     private func appendToolPlaceholder(sessionID: UUID, callID: String) -> UUID {
         let id = UUID()
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return id }
+        guard let session = session(id: sessionID) else { return id }
         let msg = ChatMessage(
             id: id,
             role: .tool,
@@ -219,58 +219,58 @@ class ChatService: ObservableObject {
             createdAt: Date(),
             toolCallID: callID
         )
-        sessions[idx].messages.append(msg)
+        session.messages.append(msg)
         return id
     }
 
     private func updateToolMessage(sessionID: UUID, messageID: UUID, content: String) {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
         else { return }
-        sessions[sessionIdx].messages[msgIdx].content = content
-        sessions[sessionIdx].messages[msgIdx].completedAt = Date()
+        session.messages[msgIdx].content = content
+        session.messages[msgIdx].completedAt = Date()
     }
 
     private func attachToolCalls(sessionID: UUID, messageID: UUID, calls: [ToolInvocation]) {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
         else { return }
-        sessions[sessionIdx].messages[msgIdx].toolCalls = calls
+        session.messages[msgIdx].toolCalls = calls
     }
 
     private func attachToolResult(sessionID: UUID, assistantID: UUID, callID: String, result: String, isError: Bool) {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == assistantID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == assistantID })
         else { return }
-        guard var calls = sessions[sessionIdx].messages[msgIdx].toolCalls,
+        guard var calls = session.messages[msgIdx].toolCalls,
               let callIdx = calls.firstIndex(where: { $0.id == callID })
         else { return }
         calls[callIdx].resultText = result
         calls[callIdx].isError = isError
-        sessions[sessionIdx].messages[msgIdx].toolCalls = calls
+        session.messages[msgIdx].toolCalls = calls
     }
 
     private func markCompleted(sessionID: UUID, messageID: UUID) {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
         else { return }
-        if sessions[sessionIdx].messages[msgIdx].completedAt == nil {
-            sessions[sessionIdx].messages[msgIdx].completedAt = Date()
+        if session.messages[msgIdx].completedAt == nil {
+            session.messages[msgIdx].completedAt = Date()
         }
     }
 
     private func appendToAssistantMessage(sessionID: UUID, messageID: UUID, text: String) {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
         else { return }
-        sessions[sessionIdx].messages[msgIdx].content += text
+        session.messages[msgIdx].content += text
     }
 
     private func assistantContent(sessionID: UUID, messageID: UUID) -> String {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
         else { return "" }
-        return sessions[sessionIdx].messages[msgIdx].content
+        return session.messages[msgIdx].content
     }
 
     // MARK: - Text-format tool call fallback
@@ -539,10 +539,10 @@ class ChatService: ObservableObject {
         messageID: UUID,
         contexts: [PreassemblyContextRef]
     ) {
-        guard let sessionIdx = sessions.firstIndex(where: { $0.id == sessionID }),
-              let msgIdx = sessions[sessionIdx].messages.firstIndex(where: { $0.id == messageID })
+        guard let session = session(id: sessionID),
+              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
         else { return }
-        sessions[sessionIdx].messages[msgIdx].preassemblyContexts = contexts
+        session.messages[msgIdx].preassemblyContexts = contexts
     }
 
     private func streamOnce(
@@ -555,8 +555,8 @@ class ChatService: ObservableObject {
     ) async -> StreamResult {
         var output = StreamResult()
 
-        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return output }
-        var payloadMessages = buildPayloadMessages(messages: sessions[idx].messages.dropLast())
+        guard let session = session(id: sessionID) else { return output }
+        var payloadMessages = buildPayloadMessages(messages: session.messages.dropLast())
         if let preassembly, !preassembly.isEmpty {
             let entry: [String: Any] = ["role": "system", "content": preassembly]
             if let firstSystemIdx = payloadMessages.firstIndex(where: { ($0["role"] as? String) == "system" }) {

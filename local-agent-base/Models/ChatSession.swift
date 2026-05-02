@@ -43,13 +43,40 @@ struct ChatMessage: Identifiable {
     var preassemblyContexts: [PreassemblyContextRef]?
 }
 
-struct ChatSession: Identifiable {
+/// セッションは参照型 ObservableObject にしておくことで、ストリーミング中の
+/// `messages` 更新が `ChatService.sessions` 配列の publish に伝播せず、対象
+/// セッションだけを購読する `ConversationView` の body 評価で済むようにする。
+/// `sessions[i].xxx = ...` 経由のミューテーションは値型と違い配列自身を変えない
+/// ので、`@Published var sessions: [ChatSession]` は配列の追加・削除・並べ替えの
+/// 時にだけ発火するようになる。
+@MainActor
+final class ChatSession: ObservableObject, Identifiable {
     let id: UUID
-    var title: String
-    var createdAt: Date
-    var messages: [ChatMessage]
-    var targetIDs: [UUID]
-    var pendingContinuation: Bool = false
-    var currentTurnStartedAt: Date?
-    var lastTurnElapsed: TimeInterval?
+    @Published var title: String
+    let createdAt: Date
+    @Published var messages: [ChatMessage]
+    @Published var targetIDs: [UUID]
+    @Published var pendingContinuation: Bool
+    @Published var currentTurnStartedAt: Date?
+    @Published var lastTurnElapsed: TimeInterval?
+
+    init(
+        id: UUID,
+        title: String,
+        createdAt: Date,
+        messages: [ChatMessage],
+        targetIDs: [UUID],
+        pendingContinuation: Bool = false,
+        currentTurnStartedAt: Date? = nil,
+        lastTurnElapsed: TimeInterval? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.messages = messages
+        self.targetIDs = targetIDs
+        self.pendingContinuation = pendingContinuation
+        self.currentTurnStartedAt = currentTurnStartedAt
+        self.lastTurnElapsed = lastTurnElapsed
+    }
 }

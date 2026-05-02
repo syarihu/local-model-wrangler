@@ -60,14 +60,7 @@ struct ChatView: View {
                 set: { chatService.currentSessionID = $0 }
             )) {
                 ForEach(chatService.sessions) { session in
-                    Text(session.title)
-                        .lineLimit(1)
-                        .tag(session.id as UUID?)
-                        .contextMenu {
-                            Button("削除", role: .destructive) {
-                                chatService.deleteSession(id: session.id)
-                            }
-                        }
+                    SessionRow(session: session, chatService: chatService)
                 }
             }
             .listStyle(.sidebar)
@@ -92,30 +85,38 @@ struct ChatView: View {
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
            let session = chatService.session(id: sessionID) {
-            VStack(spacing: 0) {
-                serverStatusBar
-                Divider()
-                messagesArea(session: session)
-                if let startedAt = session.currentTurnStartedAt {
+            // `ChatSession` を class 化したので、`session.messages` 等の更新は
+            // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
+            // この `ObservingSession` 経由で session 自身を購読することで、
+            // 変更があったときだけ会話 pane の content closure を再評価する。
+            // 結果として親 `ChatView` の body は session list 増減・currentSessionID
+            // 変更・isStreaming トグル等の低頻度イベントだけで再評価される。
+            ObservingSession(session: session) {
+                VStack(spacing: 0) {
+                    serverStatusBar
                     Divider()
-                    liveTurnTimer(startedAt: startedAt)
-                }
-                if session.pendingContinuation, !chatService.isStreaming {
+                    messagesArea(session: session)
+                    if let startedAt = session.currentTurnStartedAt {
+                        Divider()
+                        liveTurnTimer(startedAt: startedAt)
+                    }
+                    if session.pendingContinuation, !chatService.isStreaming {
+                        Divider()
+                        continuationBanner(session: session)
+                    }
                     Divider()
-                    continuationBanner(session: session)
+                    targetBar(session: session)
+                    StatsBarView()
+                    if !currentSlashSuggestions.isEmpty {
+                        Divider()
+                        slashSuggestionsView(suggestions: currentSlashSuggestions, session: session)
+                    }
+                    if semanticIndex.isIndexing {
+                        Divider()
+                        indexingBanner
+                    }
+                    inputArea
                 }
-                Divider()
-                targetBar(session: session)
-                StatsBarView()
-                if !currentSlashSuggestions.isEmpty {
-                    Divider()
-                    slashSuggestionsView(suggestions: currentSlashSuggestions, session: session)
-                }
-                if semanticIndex.isIndexing {
-                    Divider()
-                    indexingBanner
-                }
-                inputArea
             }
         } else {
             ContentUnavailableView(
@@ -1482,6 +1483,44 @@ private struct DiffBlockView: View {
         case .hunkHeader: return NSColor.systemPurple.withAlphaComponent(0.10)
         case .fileHeader, .other: return nil
         }
+    }
+}
+
+// MARK: - Session list row (per-session observation scope)
+
+/// セッション 1 行の表示。`@ObservedObject` を行単位で持つことで、`session.title`
+/// や他のフィールド更新があった行だけが再評価される。親 `ChatView` の body は
+/// `chatService.sessions` 配列の追加・削除・並べ替えで再評価されるので、ここでは
+/// それ以外のフィールド更新を狭い範囲で吸収する役割を担う。
+private struct SessionRow: View {
+    @ObservedObject var session: ChatSession
+    let chatService: ChatService
+
+    var body: some View {
+        Text(session.title)
+            .lineLimit(1)
+            .tag(session.id as UUID?)
+            .contextMenu {
+                Button("削除", role: .destructive) {
+                    chatService.deleteSession(id: session.id)
+                }
+            }
+    }
+}
+
+// MARK: - Session-scoped re-render wrapper
+
+/// 渡された `ChatSession` を `@ObservedObject` で購読しつつ、内側の content
+/// クロージャだけを session 更新時に再評価するためのラッパー。`ChatView` 本体は
+/// session class インスタンスへの参照を持っているだけで session の `@Published`
+/// は購読しないので、ストリーミングトークンによる `session.messages` 更新は
+/// この wrapper の body だけを再評価して済む構造になる。
+private struct ObservingSession<Content: View>: View {
+    @ObservedObject var session: ChatSession
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
     }
 }
 
