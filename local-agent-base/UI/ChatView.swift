@@ -1268,9 +1268,21 @@ private struct ToolCallView: View {
     /// 状態にする。それ以外 (read/grep/git inspection 等) は折りたたみが既定。
     private static let defaultExpandedTools: Set<String> = ["Write", "Edit", "git_commit"]
 
+    /// auto-expand の対象になるツールでも、結果がこのサイズを超える時は
+    /// default-collapse にする。ユーザーが履歴を上スクロールで戻ってきた時に
+    /// LazyVStack が大量のセルを同時 realize して、各セルの中の MonospacedTextView
+    /// (NSTextView 生成 + 初期 layout 走行) がメインスレッドを飽和させて
+    /// 「応答なし」になるのを防ぐ。
+    /// 結果が小さい時 (1〜数十行のシンプルな edit) は引き続き auto-expand。
+    /// ストリーミング中は resultText がまだ無いので length=0 → auto-expand 継続。
+    private static let autoExpandResultThreshold = 2000
+
     init(call: ToolInvocation) {
         self.call = call
-        _expanded = State(initialValue: Self.defaultExpandedTools.contains(call.name))
+        let isAutoExpandTool = Self.defaultExpandedTools.contains(call.name)
+        let resultLength = call.resultText?.count ?? 0
+        let auto = isAutoExpandTool && resultLength < Self.autoExpandResultThreshold
+        _expanded = State(initialValue: auto)
     }
 
     var body: some View {
