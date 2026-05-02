@@ -244,6 +244,88 @@ private final class CachedAttributed {
     }
 }
 
+// MARK: - Streaming-time renderer
+
+/// ストリーミング中の assistant メッセージ向けの軽量描画。`MarkdownText` と違い、
+/// インライン Markdown (太字・斜体・リスト・見出し) は解釈せず、コードフェンス
+/// (` ```...``` `) だけを検出してプロセ部分は `Text` (プレーン文字列) で出す。
+/// `body` 評価のたびに `parseBlocks` / `AttributedString(markdown:)` を回さない
+/// ので、トークン到着で頻繁に内容が変わる streaming 中でもコストが低い。
+/// メッセージ完了後に呼び出し側が `MarkdownText` に切り替えると、見出しやリスト
+/// などのフル整形が反映される (二段階描画)。
+struct StreamingMarkdownText: View {
+    let content: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(Self.split(content).enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case let .text(text):
+                    Text(text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case let .code(language, code):
+                    CodeBlockView(language: language, code: code)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private enum Segment {
+        case text(String)
+        case code(language: String?, code: String)
+    }
+
+    private static func split(_ source: String) -> [Segment] {
+        var segments: [Segment] = []
+        var inCode = false
+        var currentLang: String?
+        var buffer: [String] = []
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+
+        func flushText() {
+            if buffer.isEmpty { return }
+            let joined = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty {
+                segments.append(.text(joined))
+            }
+            buffer.removeAll()
+        }
+
+        func flushCode() {
+            let code = buffer.joined(separator: "\n")
+            segments.append(.code(language: currentLang, code: code))
+            buffer.removeAll()
+            currentLang = nil
+        }
+
+        for line in lines {
+            if line.hasPrefix("```") {
+                if inCode {
+                    flushCode()
+                    inCode = false
+                } else {
+                    flushText()
+                    let lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                    currentLang = lang.isEmpty ? nil : lang
+                    inCode = true
+                }
+            } else {
+                buffer.append(line)
+            }
+        }
+        // 末尾の閉じフェンスが未到達の場合 (streaming 途中)、code として描画する。
+        if inCode {
+            flushCode()
+        } else {
+            flushText()
+        }
+        return segments
+    }
+}
+
 // MARK: - Code block
 
 private struct CodeBlockView: View {

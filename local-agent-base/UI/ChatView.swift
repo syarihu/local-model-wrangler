@@ -537,12 +537,22 @@ struct ChatView: View {
                         .cornerRadius(10)
                     } else {
                         if hasContent {
-                            MarkdownText(content: trimmedContent)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.secondary.opacity(0.1))
-                                .cornerRadius(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            // Streaming 中 (`completedAt == nil`) はフル Markdown
+                            // パースを避けて、コードフェンスだけ検出する軽量描画に
+                            // 倒す。完了後は通常の `MarkdownText` に切替えてリスト
+                            // / 見出し / 強調等を解釈する二段階描画。
+                            Group {
+                                if message.completedAt == nil {
+                                    StreamingMarkdownText(content: trimmedContent)
+                                } else {
+                                    MarkdownText(content: trimmedContent)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.1))
+                            .cornerRadius(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if let calls = message.toolCalls, !calls.isEmpty {
                             ToolCallsBlockView(calls: calls)
