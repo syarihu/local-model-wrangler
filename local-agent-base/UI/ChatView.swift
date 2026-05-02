@@ -92,6 +92,10 @@ struct ChatView: View {
             // 結果として親 `ChatView` の body は session list 増減・currentSessionID
             // 変更・isStreaming トグル等の低頻度イベントだけで再評価される。
             ObservingSession(session: session) {
+                // body 内で複数箇所に渡って使うので 1 度だけ計算しておく。
+                // 旧コードは `currentSlashSuggestions` を 3 箇所から個別に呼んで
+                // 同じマージ処理を都度走らせていた。
+                let suggestions = currentSlashSuggestions
                 VStack(spacing: 0) {
                     serverStatusBar
                     Divider()
@@ -107,15 +111,15 @@ struct ChatView: View {
                     Divider()
                     targetBar(session: session)
                     StatsBarView()
-                    if !currentSlashSuggestions.isEmpty {
+                    if !suggestions.isEmpty {
                         Divider()
-                        slashSuggestionsView(suggestions: currentSlashSuggestions, session: session)
+                        slashSuggestionsView(suggestions: suggestions, session: session)
                     }
                     if semanticIndex.isIndexing {
                         Divider()
                         indexingBanner
                     }
-                    inputArea
+                    inputArea(slashActive: !suggestions.isEmpty)
                 }
             }
         } else {
@@ -520,7 +524,7 @@ struct ChatView: View {
         )
     }
 
-    private var inputArea: some View {
+    private func inputArea(slashActive: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if inputText.isEmpty {
@@ -533,7 +537,7 @@ struct ChatView: View {
                 ChatTextEditor(
                     text: $inputText,
                     onSend: { sendMessage() },
-                    slashActive: !currentSlashSuggestions.isEmpty,
+                    slashActive: slashActive,
                     onSlashMove: { delta in moveSlashHighlight(by: delta) },
                     onSlashCommit: { commitHighlightedSlash() },
                     onSlashTab: { completeHighlightedSlash() }
