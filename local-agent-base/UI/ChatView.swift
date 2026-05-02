@@ -345,7 +345,12 @@ struct ChatView: View {
                             && message.id == lastAssistantID
                             && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             && (message.toolCalls?.isEmpty ?? true)
-                        messageBubble(message, isThinking: isThinking)
+                        // 各メッセージ bubble を `NSHostingView` 越しに分離する。
+                        // ストリーミング中に最後の assistant メッセージだけが変化
+                        // しても、他のメッセージ bubble の SwiftUI scope は親の
+                        // 再評価から切り離されてるので body が走らない。チャット
+                        // 履歴が伸びるほど効果が大きい。
+                        IsolatedHosting(content: messageBubble(message, isThinking: isThinking))
                             .id(message.id)
                     }
                     if showFinalFooter, let elapsed = session.lastTurnElapsed {
