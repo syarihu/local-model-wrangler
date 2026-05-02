@@ -112,7 +112,7 @@ class GitBranchService: ObservableObject {
     /// ディレクトリなら通常リポなのでそのまま、ファイル (worktree の `.git`
     /// 参照) なら `gitdir: ` 行を読み取って worktrees/<name> を返す。git 配下
     /// でないなら nil。
-    nonisolated private static func resolveGitDir(rootPath: String) -> String? {
+    private nonisolated static func resolveGitDir(rootPath: String) -> String? {
         let fm = FileManager.default
         let gitURL = URL(fileURLWithPath: rootPath).appendingPathComponent(".git")
         var isDir: ObjCBool = false
@@ -134,8 +134,7 @@ class GitBranchService: ObservableObject {
         if raw.hasPrefix("/") {
             return raw
         }
-        let resolved = URL(fileURLWithPath: rootPath).appendingPathComponent(raw).standardizedFileURL.path
-        return resolved
+        return URL(fileURLWithPath: rootPath).appendingPathComponent(raw).standardizedFileURL.path
     }
 
     // MARK: - Branch fetch

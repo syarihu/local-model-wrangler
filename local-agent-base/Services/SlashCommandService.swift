@@ -209,7 +209,7 @@ final class SlashCommandService: ObservableObject {
 
     /// nonisolated にして detached task からも呼べるようにする。FileManager / 文字列
     /// パースしか触らないので isolation を持たせる必要がない。
-    nonisolated private static func scan(directory: URL, scope: SlashCommand.Scope) -> [SlashCommand] {
+    private nonisolated static func scan(directory: URL, scope: SlashCommand.Scope) -> [SlashCommand] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
@@ -236,7 +236,7 @@ final class SlashCommandService: ObservableObject {
         return commands
     }
 
-    nonisolated private static func parseCommand(at url: URL, base: URL, scope: SlashCommand.Scope) -> SlashCommand? {
+    private nonisolated static func parseCommand(at url: URL, base: URL, scope: SlashCommand.Scope) -> SlashCommand? {
         guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let (frontmatter, body) = Self.splitFrontmatter(raw)
         let meta = Self.parseFrontmatter(frontmatter)
@@ -273,7 +273,7 @@ final class SlashCommandService: ObservableObject {
 
     /// `---` 〜 `---` の frontmatter を本文と分離する。frontmatter が無ければ
     /// `("", whole)` を返す。
-    nonisolated private static func splitFrontmatter(_ text: String) -> (String, String) {
+    private nonisolated static func splitFrontmatter(_ text: String) -> (String, String) {
         let trimmed = text.hasPrefix("\n") ? String(text.drop { $0 == "\n" }) : text
         guard trimmed.hasPrefix("---") else { return ("", text) }
         let afterFirst = trimmed.dropFirst(3)
@@ -300,7 +300,7 @@ final class SlashCommandService: ObservableObject {
 
     /// シンプルな `key: value` 行をパースする。フル YAML ではなく、Claude Code の
     /// frontmatter で実際に使われる平坦なキーだけ拾う。値の前後クォートは外す。
-    nonisolated private static func parseFrontmatter(_ text: String) -> [String: String] {
+    private nonisolated static func parseFrontmatter(_ text: String) -> [String: String] {
         var result: [String: String] = [:]
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let str = String(line)
