@@ -14,7 +14,7 @@ enum CloneStatus: String, Codable {
     case error
 }
 
-struct MCPServerConfig: Codable {
+struct MCPServerConfig: Codable, Equatable {
     var startCommand: String
     var workingDirectory: String?
     var environmentVariables: [String: String]
@@ -57,7 +57,7 @@ enum TransportType: String, Codable, CaseIterable {
     }
 }
 
-struct RepoConfig: Codable, Identifiable {
+struct RepoConfig: Codable, Identifiable, Equatable {
     var id: String
     var name: String
     var gitURL: String

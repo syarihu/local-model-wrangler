@@ -151,6 +151,87 @@ struct ServerManagementView: View {
         }
     }
 
+    // MARK: - ServerCard state / action factories
+
+    /// 親で 1 度だけ各 service を読み取って `ServerCardState` を組み立てる。card 側
+    /// は `@ObservedObject` を持たず、`.equatable()` の比較で実際に値が変わった
+    /// 場合だけ body を再評価できる。これにより 1 サービスの publish が他カード
+    /// 全部の再評価に波及するのを防ぐ。
+    private func makeServerCardState(repoID: String, repo: RepoConfig) -> ServerCardState {
+        let model = configService.selectedModel()
+        let isActiveEngine: Bool = {
+            guard let model else { return false }
+            switch repo.repoType {
+            case .llamaCpp: return !model.isMLX
+            case .proxy: return model.isMLX && processManager.useMLXProxy
+            case .mcpServer, .other: return false
+            }
+        }()
+        let displayPort: Int? = repo.repoType == .llamaCpp ? 8080 : repo.serverConfig?.port
+        let engineStatus: ServerStatus? = {
+            switch repo.repoType {
+            case .llamaCpp:
+                if let model, !model.isMLX { return processManager.status }
+                return nil
+            case .proxy:
+                if let model, model.isMLX, processManager.useMLXProxy { return processManager.status }
+                return nil
+            case .mcpServer:
+                return mcpServerManager.status(for: repoID)
+            case .other:
+                return nil
+            }
+        }()
+        let mcpStatus = mcpServerManager.status(for: repoID)
+        let mcpIsActive = mcpStatus == .running || mcpStatus == .starting || mcpServerManager.isRunning(repoID)
+        let llamaModelSelected = (model.map { !$0.isMLX } ?? false)
+        let llamaIsActive: Bool = {
+            let s = processManager.status
+            return s == .running || s == .starting || (s == .error && processManager.hasProcess)
+        }()
+        return ServerCardState(
+            repoID: repoID,
+            repo: repo,
+            isActiveEngine: isActiveEngine,
+            displayPort: displayPort,
+            engineStatus: engineStatus,
+            mcpIsActive: mcpIsActive,
+            llamaModelSelected: llamaModelSelected,
+            llamaIsActive: llamaIsActive,
+            proxyEnabled: processManager.useMLXProxy,
+            sandboxEnabled: processManager.sandboxEnabled,
+            canChangeProcessSettings: processManager.status == .stopped
+        )
+    }
+
+    private func makeServerCardActions(repoID: String) -> ServerCardActions {
+        ServerCardActions(
+            onEdit: { editTarget = ServerEditTarget(id: repoID) },
+            onClone: { await repoService.cloneRepo(id: repoID) },
+            onMcpToggle: {
+                let status = mcpServerManager.status(for: repoID)
+                let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
+                if isActive {
+                    mcpServerManager.stopServer(repoID: repoID)
+                } else {
+                    mcpServerManager.startServer(repoID: repoID)
+                }
+            },
+            onLlamaToggle: {
+                guard let model = configService.selectedModel(), !model.isMLX else { return }
+                let s = processManager.status
+                let isActive = s == .running || s == .starting || (s == .error && processManager.hasProcess)
+                if isActive {
+                    processManager.stop()
+                } else {
+                    processManager.start(model: model)
+                }
+            },
+            onProxyToggle: { processManager.setUseMLXProxy($0) },
+            onSandboxToggle: { processManager.setSandboxEnabled($0) }
+        )
+    }
+
     @ViewBuilder
     private var modelPicker: some View {
         let modelEntries = configService.config.models.sorted { $0.value.name < $1.value.name }
@@ -208,14 +289,10 @@ struct ServerManagementView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 ForEach(llamaCppRepos, id: \.0) { id, repo in
                     ServerCard(
-                        repoID: id,
-                        repo: repo,
-                        repoService: repoService,
-                        mcpServerManager: mcpServerManager,
-                        processManager: processManager,
-                        configService: configService,
-                        onEdit: { editTarget = ServerEditTarget(id: id) }
+                        state: makeServerCardState(repoID: id, repo: repo),
+                        actions: makeServerCardActions(repoID: id)
                     )
+                    .equatable()
                 }
                 MLXBackendCard(
                     processManager: processManager,
@@ -228,14 +305,10 @@ struct ServerManagementView: View {
                 )
                 ForEach(proxyRepos, id: \.0) { id, repo in
                     ServerCard(
-                        repoID: id,
-                        repo: repo,
-                        repoService: repoService,
-                        mcpServerManager: mcpServerManager,
-                        processManager: processManager,
-                        configService: configService,
-                        onEdit: { editTarget = ServerEditTarget(id: id) }
+                        state: makeServerCardState(repoID: id, repo: repo),
+                        actions: makeServerCardActions(repoID: id)
                     )
+                    .equatable()
                 }
             }
         }
@@ -256,14 +329,10 @@ struct ServerManagementView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 ForEach(repos, id: \.0) { id, repo in
                     ServerCard(
-                        repoID: id,
-                        repo: repo,
-                        repoService: repoService,
-                        mcpServerManager: mcpServerManager,
-                        processManager: processManager,
-                        configService: configService,
-                        onEdit: { editTarget = ServerEditTarget(id: id) }
+                        state: makeServerCardState(repoID: id, repo: repo),
+                        actions: makeServerCardActions(repoID: id)
                     )
+                    .equatable()
                 }
             }
         }
@@ -278,24 +347,51 @@ private struct ServerEditTarget: Identifiable, Equatable {
 
 // MARK: - Server Card
 
-private struct ServerCard: View {
+/// `ServerCard` の描画に必要な値を 1 つの Equatable struct に集約。`@ObservedObject`
+/// を card に持たせず、親で computed 済みの state を渡すことで `EquatableView`
+/// 経由で「変化が無ければ body を skip」できる構造にする。
+private struct ServerCardState: Equatable {
     let repoID: String
     let repo: RepoConfig
-    @ObservedObject var repoService: RepoService
-    @ObservedObject var mcpServerManager: MCPServerManager
-    @ObservedObject var processManager: ProcessManager
-    @ObservedObject var configService: ConfigService
+    let isActiveEngine: Bool
+    let displayPort: Int?
+    let engineStatus: ServerStatus?
+    let mcpIsActive: Bool
+    let llamaModelSelected: Bool
+    let llamaIsActive: Bool
+    let proxyEnabled: Bool
+    let sandboxEnabled: Bool
+    let canChangeProcessSettings: Bool
+}
+
+private struct ServerCardActions {
     let onEdit: () -> Void
+    let onClone: () async -> Void
+    let onMcpToggle: () -> Void
+    let onLlamaToggle: () -> Void
+    let onProxyToggle: (Bool) -> Void
+    let onSandboxToggle: (Bool) -> Void
+}
+
+private struct ServerCard: View, Equatable {
+    let state: ServerCardState
+    let actions: ServerCardActions
 
     @State private var isCloning: Bool = false
+
+    /// `actions` クロージャは parent が body 評価のたびに新規構築するので比較対象に
+    /// しない。state の変更だけで body を再評価する。
+    nonisolated static func == (lhs: ServerCard, rhs: ServerCard) -> Bool {
+        lhs.state == rhs.state
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(repo.name)
+                Text(state.repo.name)
                     .font(.headline)
                     .lineLimit(1)
-                if isActiveEngine {
+                if state.isActiveEngine {
                     Text("使用中")
                         .font(.caption2)
                         .padding(.horizontal, 6)
@@ -305,7 +401,7 @@ private struct ServerCard: View {
                         .cornerRadius(4)
                 }
                 Spacer()
-                Button(action: onEdit) {
+                Button(action: actions.onEdit) {
                     Image(systemName: "pencil")
                         .foregroundColor(.secondary)
                 }
@@ -313,7 +409,7 @@ private struct ServerCard: View {
                 .help("編集")
             }
 
-            if let port = displayPort {
+            if let port = state.displayPort {
                 Text("127.0.0.1:\(String(port))")
                     .font(.system(.caption, design: .monospaced))
                     .foregroundColor(.secondary)
@@ -323,7 +419,7 @@ private struct ServerCard: View {
             }
 
             HStack(spacing: 6) {
-                Text(repo.repoType.rawValue)
+                Text(state.repo.repoType.rawValue)
                     .font(.caption2)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -345,32 +441,16 @@ private struct ServerCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(
-                    isActiveEngine ? Color.accentColor : Color.secondary.opacity(0.25),
-                    lineWidth: isActiveEngine ? 1.5 : 1
+                    state.isActiveEngine ? Color.accentColor : Color.secondary.opacity(0.25),
+                    lineWidth: state.isActiveEngine ? 1.5 : 1
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private var isActiveEngine: Bool {
-        guard let model = configService.selectedModel() else { return false }
-        switch repo.repoType {
-        case .llamaCpp: return !model.isMLX
-        case .proxy: return model.isMLX && processManager.useMLXProxy
-        case .mcpServer, .other: return false
-        }
-    }
-
-    private var displayPort: Int? {
-        if repo.repoType == .llamaCpp {
-            return 8080
-        }
-        return repo.serverConfig?.port
-    }
-
     @ViewBuilder
     private var statusBadge: some View {
-        switch repo.cloneStatus {
+        switch state.repo.cloneStatus {
         case .notCloned:
             HStack(spacing: 4) {
                 Image(systemName: "circle")
@@ -386,12 +466,12 @@ private struct ServerCard: View {
             .font(.caption2)
             .foregroundColor(.secondary)
         case .cloned:
-            if let status = engineStatus {
+            if let status = state.engineStatus {
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(serverStatusColor(status))
+                        .fill(Self.serverStatusColor(status))
                         .frame(width: 8, height: 8)
-                    Text(serverStatusLabel(status))
+                    Text(Self.serverStatusLabel(status))
                 }
                 .font(.caption2)
             } else {
@@ -416,12 +496,12 @@ private struct ServerCard: View {
 
     private var actionRow: some View {
         HStack {
-            switch repo.cloneStatus {
+            switch state.repo.cloneStatus {
             case .notCloned, .error:
                 Button {
                     isCloning = true
                     Task {
-                        await repoService.cloneRepo(id: repoID)
+                        await actions.onClone()
                         isCloning = false
                     }
                 } label: {
@@ -435,11 +515,11 @@ private struct ServerCard: View {
             case .cloning:
                 ProgressView().controlSize(.small)
             case .cloned:
-                if repo.repoType == .llamaCpp {
+                if state.repo.repoType == .llamaCpp {
                     llamaCppActionView
-                } else if repo.repoType == .proxy {
+                } else if state.repo.repoType == .proxy {
                     proxyHintView
-                } else if repo.serverConfig != nil {
+                } else if state.repo.serverConfig != nil {
                     mcpToggleButton
                 } else {
                     Text("メニューバーから起動")
@@ -451,59 +531,30 @@ private struct ServerCard: View {
         }
     }
 
-    @ViewBuilder
     private var mcpToggleButton: some View {
-        let status = mcpServerManager.status(for: repoID)
-        let isActive = status == .running || status == .starting || mcpServerManager.isRunning(repoID)
-
         Button {
-            if isActive {
-                mcpServerManager.stopServer(repoID: repoID)
-            } else {
-                mcpServerManager.startServer(repoID: repoID)
-            }
+            actions.onMcpToggle()
         } label: {
-            Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+            Label(
+                state.mcpIsActive ? "停止" : "起動",
+                systemImage: state.mcpIsActive ? "stop.fill" : "play.fill"
+            )
         }
-        .tint(isActive ? .red : .green)
-    }
-
-    /// ProcessManager-driven status (llama.cpp / MLX Proxy)
-    private var engineStatus: ServerStatus? {
-        switch repo.repoType {
-        case .llamaCpp:
-            if let model = configService.selectedModel(), !model.isMLX {
-                return processManager.status
-            }
-            return nil
-        case .proxy:
-            if let model = configService.selectedModel(), model.isMLX, processManager.useMLXProxy {
-                return processManager.status
-            }
-            return nil
-        case .mcpServer:
-            return mcpServerManager.status(for: repoID)
-        case .other:
-            return nil
-        }
+        .tint(state.mcpIsActive ? .red : .green)
     }
 
     @ViewBuilder
     private var llamaCppActionView: some View {
-        if let model = configService.selectedModel(), !model.isMLX {
-            let status = processManager.status
-            let isActive = status == .running || status == .starting || (status == .error && processManager.hasProcess)
-
+        if state.llamaModelSelected {
             Button {
-                if isActive {
-                    processManager.stop()
-                } else {
-                    processManager.start(model: model)
-                }
+                actions.onLlamaToggle()
             } label: {
-                Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+                Label(
+                    state.llamaIsActive ? "停止" : "起動",
+                    systemImage: state.llamaIsActive ? "stop.fill" : "play.fill"
+                )
             }
-            .tint(isActive ? .red : .green)
+            .tint(state.llamaIsActive ? .red : .green)
         } else {
             Text("llama.cpp モデルを選択")
                 .font(.caption)
@@ -514,40 +565,40 @@ private struct ServerCard: View {
 
     private var sandboxToggle: some View {
         Toggle(isOn: Binding(
-            get: { processManager.sandboxEnabled },
-            set: { processManager.setSandboxEnabled($0) }
+            get: { state.sandboxEnabled },
+            set: { actions.onSandboxToggle($0) }
         )) {
             Label(
-                processManager.sandboxEnabled ? "Sandbox 有効" : "Sandbox 無効",
-                systemImage: processManager.sandboxEnabled ? "lock.shield.fill" : "lock.open"
+                state.sandboxEnabled ? "Sandbox 有効" : "Sandbox 無効",
+                systemImage: state.sandboxEnabled ? "lock.shield.fill" : "lock.open"
             )
         }
         .toggleStyle(.button)
         .controlSize(.small)
         .tint(.blue)
-        .disabled(processManager.status != .stopped)
-        .help(processManager.status == .stopped ? "ネットワーク制限 (localhost のみ許可)" : "サーバー停止中のみ変更可能")
+        .disabled(!state.canChangeProcessSettings)
+        .help(state.canChangeProcessSettings ? "ネットワーク制限 (localhost のみ許可)" : "サーバー停止中のみ変更可能")
     }
 
     private var proxyHintView: some View {
         Toggle(isOn: Binding(
-            get: { processManager.useMLXProxy },
-            set: { processManager.setUseMLXProxy($0) }
+            get: { state.proxyEnabled },
+            set: { actions.onProxyToggle($0) }
         )) {
             Label(
-                processManager.useMLXProxy ? "Proxy 有効" : "Proxy 無効",
-                systemImage: processManager.useMLXProxy ? "checkmark.circle.fill" : "power"
+                state.proxyEnabled ? "Proxy 有効" : "Proxy 無効",
+                systemImage: state.proxyEnabled ? "checkmark.circle.fill" : "power"
             )
         }
         .toggleStyle(.button)
         .controlSize(.small)
         .tint(.green)
-        .disabled(processManager.status != .stopped)
-        .help(processManager.status == .stopped ? "MLXモデル起動時に自動起動" : "サーバー停止中のみ変更可能")
+        .disabled(!state.canChangeProcessSettings)
+        .help(state.canChangeProcessSettings ? "MLXモデル起動時に自動起動" : "サーバー停止中のみ変更可能")
     }
 
     private var typeColor: Color {
-        switch repo.repoType {
+        switch state.repo.repoType {
         case .llamaCpp: return .purple
         case .mcpServer: return .blue
         case .proxy: return .orange
@@ -555,7 +606,7 @@ private struct ServerCard: View {
         }
     }
 
-    private func serverStatusColor(_ status: ServerStatus) -> Color {
+    private static func serverStatusColor(_ status: ServerStatus) -> Color {
         switch status {
         case .running: return .green
         case .starting: return .orange
@@ -564,7 +615,7 @@ private struct ServerCard: View {
         }
     }
 
-    private func serverStatusLabel(_ status: ServerStatus) -> String {
+    private static func serverStatusLabel(_ status: ServerStatus) -> String {
         switch status {
         case .running: return "実行中"
         case .starting: return "起動中"
@@ -1140,12 +1191,11 @@ private struct ServerEditSheet: View {
     }
 
     private func logScrollView(lines: [String], anchor: String) -> some View {
-        // SwiftUI `Text(joined)` は行が増えるたびに全文 wrap layout を再計算するので、
-        // 数百行のログだと展開した瞬間にメインスレッドが詰まる。LogPanelView と同じ
-        // く `MonospacedTextView` (TextKit) に逃がして、増分更新で済ませる。
+        // `IncrementalLogTextView` は NSTextStorage に増分 append する設計なので、
+        // 数百行に達した状態でも 1 行追加されるたびのコストが O(delta) で済む。
         ScrollViewReader { proxy in
             ScrollView {
-                MonospacedTextView(attributedText: Self.logAttributed(lines: lines))
+                IncrementalLogTextView(lines: lines)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)
                 Color.clear.frame(height: 0).id(anchor)
@@ -1159,17 +1209,6 @@ private struct ServerEditSheet: View {
         .frame(maxHeight: 180)
         .background(Color.black.opacity(0.05))
         .cornerRadius(4)
-    }
-
-    private static func logAttributed(lines: [String]) -> NSAttributedString {
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        return NSAttributedString(
-            string: lines.joined(separator: "\n"),
-            attributes: [
-                .font: font,
-                .foregroundColor: NSColor.labelColor
-            ]
-        )
     }
 
     // MARK: - Server status helpers
@@ -1796,12 +1835,14 @@ private struct EmbeddingIndexSheet: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        let topLevel = targetService.targets.filter { $0.parentID == nil }
-                        ForEach(topLevel) { parent in
+                        // top-level 抽出と「親→子」グルーピングを 1 パスで行い、
+                        // parent ごとに `targets.filter` を回していた O(M^2) を解消。
+                        let tree = targetTree()
+                        ForEach(tree.topLevel) { parent in
                             targetRow(parent, isChild: false)
                             Divider()
                             // 親直下の worktree を子として展開表示
-                            let children = targetService.targets.filter { $0.parentID == parent.id }
+                            let children = tree.childrenByParent[parent.id] ?? []
                             ForEach(children) { child in
                                 targetRow(child, isChild: true)
                                 Divider()
@@ -1829,6 +1870,24 @@ private struct EmbeddingIndexSheet: View {
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.unitsStyle = .full
         return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    private struct TargetTree {
+        let topLevel: [ExplorationTarget]
+        let childrenByParent: [UUID: [ExplorationTarget]]
+    }
+
+    private func targetTree() -> TargetTree {
+        var topLevel: [ExplorationTarget] = []
+        var childrenByParent: [UUID: [ExplorationTarget]] = [:]
+        for target in targetService.targets {
+            if let parentID = target.parentID {
+                childrenByParent[parentID, default: []].append(target)
+            } else {
+                topLevel.append(target)
+            }
+        }
+        return TargetTree(topLevel: topLevel, childrenByParent: childrenByParent)
     }
 
     private func targetRow(_ target: ExplorationTarget, isChild: Bool = false) -> some View {
