@@ -30,25 +30,50 @@ final class SlashCommandService: ObservableObject {
 
     // MARK: - Public API
 
+    /// `~/.claude/commands` 配下を走査して `globalCommands` を更新する。FS 走査・
+    /// Markdown 読込・frontmatter parse は detached task で行い、結果配列だけを
+    /// MainActor で反映する。`onAppear` から呼ばれた時に UI スレッドが
+    /// ブロックされないようにするため。
     func reloadGlobal() {
         let dir = globalCommandsDirectory
-        globalCommands = scan(directory: dir, scope: .global)
+        Task { [weak self] in
+            let scanned = await Task.detached(priority: .userInitiated) {
+                Self.scan(directory: dir, scope: .global)
+            }.value
+            self?.globalCommands = scanned
+        }
     }
 
     func reloadProject(target: ExplorationTarget) {
         let root = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
         let dir = root.appendingPathComponent(".claude/commands")
-        projectCommands[target.id] = scan(directory: dir, scope: .project(target.id))
+        let scope = SlashCommand.Scope.project(target.id)
+        let targetID = target.id
+        Task { [weak self] in
+            let scanned = await Task.detached(priority: .userInitiated) {
+                Self.scan(directory: dir, scope: scope)
+            }.value
+            self?.projectCommands[targetID] = scanned
+        }
     }
 
     func reloadAllProjects(targets: [ExplorationTarget]) {
-        var next: [UUID: [SlashCommand]] = [:]
-        for target in targets {
+        // 親 View からは「いま選択されてる targets」がそのまま渡されるので、
+        // detached 側へは値型のスナップショットを移送して同期しない設計にする。
+        let snapshots = targets.map { target -> (UUID, URL, SlashCommand.Scope) in
             let root = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
-            let dir = root.appendingPathComponent(".claude/commands")
-            next[target.id] = scan(directory: dir, scope: .project(target.id))
+            return (target.id, root.appendingPathComponent(".claude/commands"), .project(target.id))
         }
-        projectCommands = next
+        Task { [weak self] in
+            let next = await Task.detached(priority: .userInitiated) {
+                var result: [UUID: [SlashCommand]] = [:]
+                for (id, dir, scope) in snapshots {
+                    result[id] = Self.scan(directory: dir, scope: scope)
+                }
+                return result
+            }.value
+            self?.projectCommands = next
+        }
     }
 
     /// セッションの選択対象に紐づくコマンド一覧 (project が同名 global を上書き)。
@@ -182,7 +207,10 @@ final class SlashCommandService: ObservableObject {
         fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/commands")
     }
 
-    private func scan(directory: URL, scope: SlashCommand.Scope) -> [SlashCommand] {
+    /// nonisolated にして detached task からも呼べるようにする。FileManager / 文字列
+    /// パースしか触らないので isolation を持たせる必要がない。
+    nonisolated private static func scan(directory: URL, scope: SlashCommand.Scope) -> [SlashCommand] {
+        let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
             return []
@@ -208,10 +236,10 @@ final class SlashCommandService: ObservableObject {
         return commands
     }
 
-    private func parseCommand(at url: URL, base: URL, scope: SlashCommand.Scope) -> SlashCommand? {
+    nonisolated private static func parseCommand(at url: URL, base: URL, scope: SlashCommand.Scope) -> SlashCommand? {
         guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        let (frontmatter, body) = splitFrontmatter(raw)
-        let meta = parseFrontmatter(frontmatter)
+        let (frontmatter, body) = Self.splitFrontmatter(raw)
+        let meta = Self.parseFrontmatter(frontmatter)
 
         let baseName = url.deletingPathExtension().lastPathComponent
         let parentDir = url.deletingLastPathComponent()
@@ -245,7 +273,7 @@ final class SlashCommandService: ObservableObject {
 
     /// `---` 〜 `---` の frontmatter を本文と分離する。frontmatter が無ければ
     /// `("", whole)` を返す。
-    private func splitFrontmatter(_ text: String) -> (String, String) {
+    nonisolated private static func splitFrontmatter(_ text: String) -> (String, String) {
         let trimmed = text.hasPrefix("\n") ? String(text.drop { $0 == "\n" }) : text
         guard trimmed.hasPrefix("---") else { return ("", text) }
         let afterFirst = trimmed.dropFirst(3)
@@ -272,7 +300,7 @@ final class SlashCommandService: ObservableObject {
 
     /// シンプルな `key: value` 行をパースする。フル YAML ではなく、Claude Code の
     /// frontmatter で実際に使われる平坦なキーだけ拾う。値の前後クォートは外す。
-    private func parseFrontmatter(_ text: String) -> [String: String] {
+    nonisolated private static func parseFrontmatter(_ text: String) -> [String: String] {
         var result: [String: String] = [:]
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let str = String(line)
