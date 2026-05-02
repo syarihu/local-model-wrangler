@@ -86,6 +86,11 @@ final class ChatSession: ObservableObject, Identifiable {
     @Published var pendingContinuation: Bool
     @Published var currentTurnStartedAt: Date?
     @Published var lastTurnElapsed: TimeInterval?
+    /// SSE リクエストを投げてから最初のバイトが届くまでの待ち開始時刻。
+    /// セッション切替で KV cache が捨てられた直後など、prompt 再評価で長時間
+    /// 無音になるケースを UI で「再計算中」として可視化するために使う。
+    /// 最初のイベント受信時に nil に戻す。
+    @Published var awaitingFirstByteSince: Date?
 
     init(
         id: UUID,
@@ -95,7 +100,8 @@ final class ChatSession: ObservableObject, Identifiable {
         targetIDs: [UUID],
         pendingContinuation: Bool = false,
         currentTurnStartedAt: Date? = nil,
-        lastTurnElapsed: TimeInterval? = nil
+        lastTurnElapsed: TimeInterval? = nil,
+        awaitingFirstByteSince: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -105,5 +111,6 @@ final class ChatSession: ObservableObject, Identifiable {
         self.pendingContinuation = pendingContinuation
         self.currentTurnStartedAt = currentTurnStartedAt
         self.lastTurnElapsed = lastTurnElapsed
+        self.awaitingFirstByteSince = awaitingFirstByteSince
     }
 }

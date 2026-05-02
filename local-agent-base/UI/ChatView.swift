@@ -365,7 +365,8 @@ struct ChatView: View {
                         MessageRowView(
                             message: message,
                             isStreaming: chatService.isStreaming,
-                            isLastAssistant: message.id == lastAssistantID
+                            isLastAssistant: message.id == lastAssistantID,
+                            session: session
                         )
                         .id(message.id)
                     }
@@ -1429,6 +1430,11 @@ private struct MessageRowView: View {
     @ObservedObject var message: ChatMessage
     let isStreaming: Bool
     let isLastAssistant: Bool
+    /// `ThinkingIndicator` に渡すための session 参照。`@ObservedObject` ではなく
+    /// `let` で受けることで、`session.awaitingFirstByteSince` 等が変わっても
+    /// この row 自身は再評価されない (子の `ThinkingIndicator` だけが observe する)。
+    /// クラス参照は同一性で比較されるので SwiftUI 的にも値の差分は出ない。
+    let session: ChatSession
 
     var body: some View {
         // 旧コードは body 評価ごとに `message.content.trimmingCharacters(...)` で
@@ -1459,15 +1465,11 @@ private struct MessageRowView: View {
                     }
 
                     if isThinking {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("考え中…")
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.secondary.opacity(0.1))
-                        .cornerRadius(10)
+                        ThinkingIndicator(session: session)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.1))
+                            .cornerRadius(10)
                     } else {
                         if hasContent {
                             // Streaming 中 (`completedAt == nil`) はフル Markdown
@@ -1493,6 +1495,73 @@ private struct MessageRowView: View {
                     }
                 }
                 Spacer(minLength: 40)
+            }
+        }
+    }
+}
+
+/// 「考え中…」インジケータ。`session.awaitingFirstByteSince` を自前で
+/// `@ObservedObject` で購読することで、`MessageRowView` 自体は session 変化に
+/// 反応せず、変わったのが「考え中」状態だけのときに会話リスト全体を
+/// 再評価しないようにする (購読範囲をこのインジケータに閉じる)。
+///
+/// 待ちが閾値 (60s) を超えたら「プロンプト処理中… 〇.〇s」に切り替えて、
+/// KV cache 再構築や warm-up で長くなっている局面をユーザーに可視化する。
+/// 閾値到達までは静的表示のままにして、その間 `TimelineView` の periodic
+/// 駆動を走らせない (見た目が変わらないのに 0.5s 刻みで body 評価する無駄を回避)。
+private struct ThinkingIndicator: View {
+    @ObservedObject var session: ChatSession
+
+    static let promptProcessingThreshold: TimeInterval = 60
+
+    var body: some View {
+        if let startedAt = session.awaitingFirstByteSince {
+            ActiveIndicator(startedAt: startedAt)
+        } else {
+            Self.staticLabel
+        }
+    }
+
+    fileprivate static var staticLabel: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("考え中…")
+                .foregroundColor(.secondary)
+        }
+    }
+
+    /// 閾値到達後だけ `TimelineView(.periodic)` を起動するサブ view。
+    /// `.task(id: startedAt)` で待機開始時刻が変わるたびにスリープをやり直すので、
+    /// 同一ターン内で `awaitingFirstByteSince` が変わらない限り wakeup は 1 回だけ。
+    private struct ActiveIndicator: View {
+        let startedAt: Date
+        @State private var thresholdReached: Bool = false
+
+        var body: some View {
+            Group {
+                if thresholdReached {
+                    TimelineView(.periodic(from: startedAt, by: 0.5)) { context in
+                        let elapsed = context.date.timeIntervalSince(startedAt)
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(String(format: "プロンプト処理中… %.1fs", elapsed))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                } else {
+                    ThinkingIndicator.staticLabel
+                }
+            }
+            .task(id: startedAt) {
+                thresholdReached = false
+                let remaining = ThinkingIndicator.promptProcessingThreshold
+                    - Date().timeIntervalSince(startedAt)
+                if remaining > 0 {
+                    try? await Task.sleep(for: .seconds(remaining))
+                }
+                if !Task.isCancelled {
+                    thresholdReached = true
+                }
             }
         }
     }

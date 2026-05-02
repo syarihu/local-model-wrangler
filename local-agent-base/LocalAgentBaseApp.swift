@@ -61,6 +61,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         EmbeddingCacheService.shared.saveSync()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
         statusBarManager?.stopServerSync(timeout: 3.0)
+        // SSE 用の専用 URLSession を解放。他の長寿命リソースと足並みを揃えて、
+        // 接続・内部キューを明示的に閉じる。
+        ChatService.shared.shutdown()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {

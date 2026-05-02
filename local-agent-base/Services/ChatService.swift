@@ -10,6 +10,13 @@ class ChatService: ObservableObject {
     @Published var lastError: String?
 
     private var streamTask: Task<Void, Never>?
+    /// 進行中ターンの世代 ID。`cancelStreaming()` でキャンセルした旧ターンが
+    /// 非同期に走り続けて、新しく開始したターンの session 状態
+    /// (`awaitingFirstByteSince` / `currentTurnStartedAt` / `lastTurnElapsed`)
+    /// や `isStreaming` を上書きするのを防ぐためのトークン。各ターン開始時に
+    /// 新しい UUID を割り当て、cleanup 系書き込みは「自分のターンと一致する時」
+    /// だけ実行する。キャンセル時は `nil` にして旧ターンの defer を無効化する。
+    private var activeTurnID: UUID?
     /// 1 ターン (ユーザー発話 → 最終回答) で許容するツール呼び出しラウンド数。
     /// `AppSettings.maxToolRounds` から都度読む — 設定変更が即時反映される。
     /// ローカル LLM のクセに合わせて手動で広げたり縮めたりできるようにする。
@@ -59,7 +66,19 @@ class ChatService: ObservableObject {
     func cancelStreaming() {
         streamTask?.cancel()
         streamTask = nil
+        // 旧ターンが非同期に走ってる間に新ターンが開始されると、defer の
+        // cleanup が新ターンの状態を上書きしうる。activeTurnID を nil にして
+        // 旧ターンの defer 内ガード (`activeTurnID == turnID`) を不成立にする。
+        activeTurnID = nil
         isStreaming = false
+    }
+
+    /// アプリ終了時に SSE 用 URLSession の接続・内部キューを明示的に解放する。
+    /// 他の長寿命リソース (子プロセス・埋め込みサーバー等) は
+    /// `applicationWillTerminate` で停止しているので、SSE セッションだけ
+    /// ライフサイクル管理から漏れないようにここで揃える。
+    nonisolated func shutdown() {
+        Self.sseSession.invalidateAndCancel()
     }
 
     func send(
@@ -72,11 +91,12 @@ class ChatService: ObservableObject {
         guard let sessionID = currentSessionID, !isStreaming else { return }
 
         appendUserMessage(sessionID: sessionID, content: message, displayContent: displayContent)
-        startTurn(sessionID: sessionID)
+        let turnID = startTurn(sessionID: sessionID)
 
         streamTask = Task { @MainActor [weak self] in
             await self?.runConversation(
                 sessionID: sessionID,
+                turnID: turnID,
                 baseURL: baseURL,
                 modelName: modelName,
                 targets: targets
@@ -87,11 +107,12 @@ class ChatService: ObservableObject {
     func continueConversation(baseURL: URL, modelName: String, targets: [ExplorationTarget]) {
         guard let sessionID = currentSessionID, !isStreaming else { return }
 
-        startTurn(sessionID: sessionID)
+        let turnID = startTurn(sessionID: sessionID)
 
         streamTask = Task { @MainActor [weak self] in
             await self?.runConversation(
                 sessionID: sessionID,
+                turnID: turnID,
                 baseURL: baseURL,
                 modelName: modelName,
                 targets: targets
@@ -104,19 +125,28 @@ class ChatService: ObservableObject {
         session.pendingContinuation = value
     }
 
-    private func startTurn(sessionID: UUID) {
-        guard let session = session(id: sessionID) else { return }
+    @discardableResult
+    private func startTurn(sessionID: UUID) -> UUID {
+        let turnID = UUID()
+        activeTurnID = turnID
+        guard let session = session(id: sessionID) else { return turnID }
         session.currentTurnStartedAt = Date()
         session.lastTurnElapsed = nil
         BackendStatsService.shared.startTurn()
+        return turnID
     }
 
-    private func finishTurn(sessionID: UUID) {
+    /// 自分のターンと一致する時だけ cleanup を実行する。キャンセルされた旧ターンの
+    /// defer や、新ターンに切り替わったあとの遅延書き込みが現在の状態を壊さないように
+    /// するためのガード。
+    private func finishTurn(sessionID: UUID, turnID: UUID) {
+        guard activeTurnID == turnID else { return }
         guard let session = session(id: sessionID) else { return }
         if let startedAt = session.currentTurnStartedAt {
             session.lastTurnElapsed = Date().timeIntervalSince(startedAt)
         }
         session.currentTurnStartedAt = nil
+        activeTurnID = nil
     }
 
     private func failConversation(sessionID: UUID, content: String) {
@@ -361,6 +391,7 @@ class ChatService: ObservableObject {
 
     private func runConversation(
         sessionID: UUID,
+        turnID: UUID,
         baseURL: URL,
         modelName: String,
         targets: [ExplorationTarget]
@@ -369,8 +400,13 @@ class ChatService: ObservableObject {
         lastError = nil
         setPendingContinuation(sessionID: sessionID, value: false)
         defer {
-            isStreaming = false
-            finishTurn(sessionID: sessionID)
+            // 自分のターンが活きてる時だけ isStreaming を落とす。
+            // キャンセル直後に新ターンが開始されてた場合、旧 defer が
+            // `isStreaming = false` で新ターンを誤って止めるのを防ぐ。
+            if activeTurnID == turnID {
+                isStreaming = false
+            }
+            finishTurn(sessionID: sessionID, turnID: turnID)
         }
 
         // CLAUDE.md / AGENTS.md など Global Context の関連チャンクを最新ユーザー
@@ -434,6 +470,7 @@ class ChatService: ObservableObject {
 
             let result = await streamOnce(
                 sessionID: sessionID,
+                turnID: turnID,
                 assistantID: assistantID,
                 baseURL: baseURL,
                 modelName: modelName,
@@ -547,6 +584,7 @@ class ChatService: ObservableObject {
 
     private func streamOnce(
         sessionID: UUID,
+        turnID: UUID,
         assistantID: UUID,
         baseURL: URL,
         modelName: String,
@@ -615,9 +653,20 @@ class ChatService: ObservableObject {
             lastFlushAt = Date()
         }
 
+        // 最初のバイトが届くまでの待ち時間を UI 側で「再計算中」として可視化する
+        // ためのフラグ。セッション切替で KV cache が捨てられたあとはここが
+        // 数十秒かかることがあり、ユーザーが固まったと誤認するのを防ぐ。
+        // 旧ターンが非同期に走ってる間に新ターンが session.awaitingFirstByteSince
+        // をセットしたあと、こっちが上書き / クリアしないように turnID で守る。
+        if activeTurnID == turnID {
+            session.awaitingFirstByteSince = Date()
+        }
         let events = Self.streamSSE(request: request)
         for await event in events {
             if Task.isCancelled { break }
+            if activeTurnID == turnID, session.awaitingFirstByteSince != nil {
+                session.awaitingFirstByteSince = nil
+            }
             switch event {
             case let .contentDelta(text):
                 pendingText += text
@@ -648,6 +697,9 @@ class ChatService: ObservableObject {
                 )
             case let .error(message):
                 output.error = message
+                if activeTurnID == turnID {
+                    session.awaitingFirstByteSince = nil
+                }
                 return output
             }
 
@@ -656,6 +708,12 @@ class ChatService: ObservableObject {
             }
         }
         flush()
+        // ストリームが空のまま終了するケース (HTTP エラーで即 finish 等) でも
+        // 必ずクリアして UI を「待ち」状態のままにしないようにする。
+        // ただし新ターンに切り替わってる場合は触らない (race ガード)。
+        if activeTurnID == turnID {
+            session.awaitingFirstByteSince = nil
+        }
 
         // Finalize tool calls in original index order
         let finalized = accumulating.keys.sorted().compactMap { accumulating[$0] }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
@@ -672,6 +730,18 @@ class ChatService: ObservableObject {
         case error(String)
     }
 
+    /// SSE 用の専用 URLSession。`URLSession.shared` のデフォルト 60 秒だと、
+    /// セッション切替で KV cache が捨てられたあとの長い prompt 再評価
+    /// (最初の token が出るまで何のデータも流れない) を待ちきれず通信エラーになる。
+    /// `timeoutIntervalForRequest` は「次のバイトが届くまでの最大無音時間」、
+    /// `timeoutIntervalForResource` はリクエスト全体の上限。
+    private nonisolated static let sseSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 3600
+        return URLSession(configuration: config)
+    }()
+
     /// SSE バイト読み取りと JSON デコードを MainActor 外で走らせる。返した
     /// AsyncStream を MainActor 側で `for await` すれば、デコード結果だけが
     /// MainActor に戻ってくる。
@@ -679,7 +749,7 @@ class ChatService: ObservableObject {
         AsyncStream { continuation in
             let task = Task.detached {
                 do {
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await sseSession.bytes(for: request)
                     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                         continuation.yield(.error("HTTPエラー: \(http.statusCode)"))
                         continuation.finish()
