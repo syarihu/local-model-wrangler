@@ -369,16 +369,25 @@ struct ChatView: View {
             // これを入れないと、上にスクロールした状態でストリーミングトークンが来るたびに末尾へ
             // 強制スクロールが走り、LazyVStack が現在位置〜末尾の全メッセージを realize して
             // TextKit ビューを一気に生成しようとしてメインスレッドが飽和し「応答なし」になる。
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                let distanceToBottom = geometry.contentSize.height
-                    - (geometry.contentOffset.y + geometry.containerSize.height)
-                return distanceToBottom < 60
-            } action: { _, newIsAtBottom in
-                isAtBottom = newIsAtBottom
-                if newIsAtBottom {
-                    // 末尾に戻ったら新着フラグもクリアする (button が消える)。
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        hasNewBelow = false
+            //
+            // 注意: contentHeight が増えた (= ストリーミングで下に伸びた) ときに isAtBottom を
+            // 即 false に倒すと、その後の onChange でユーザーが本当は末尾を追ってるのに
+            // auto-scroll が止まってしまう。「ユーザーが動いた時だけ」isAtBottom を更新する。
+            .onScrollGeometryChange(for: ScrollSnapshot.self) { geometry in
+                ScrollSnapshot(
+                    offsetY: geometry.contentOffset.y,
+                    contentHeight: geometry.contentSize.height,
+                    containerHeight: geometry.containerSize.height
+                )
+            } action: { old, new in
+                let contentChanged = abs(new.contentHeight - old.contentHeight) > 1
+                guard !contentChanged else { return } // ストリーミング由来の変化は無視
+                let distance = new.contentHeight - (new.offsetY + new.containerHeight)
+                let nowAtBottom = distance < 60
+                if nowAtBottom != isAtBottom {
+                    isAtBottom = nowAtBottom
+                    if nowAtBottom {
+                        withAnimation(.easeOut(duration: 0.15)) { hasNewBelow = false }
                     }
                 }
             }
@@ -405,6 +414,15 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    /// `onScrollGeometryChange` が old/new を比較できるよう、必要な値を 1 つの
+    /// Equatable 値型にまとめる。「コンテンツが伸びた」と「ユーザーが動いた」を
+    /// 区別するために contentHeight と offsetY を両方持つ。
+    private struct ScrollSnapshot: Equatable {
+        let offsetY: CGFloat
+        let contentHeight: CGFloat
+        let containerHeight: CGFloat
     }
 
     private func scrollToLatestButton(proxy: ScrollViewProxy) -> some View {
