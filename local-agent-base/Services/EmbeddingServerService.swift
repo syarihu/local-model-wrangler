@@ -34,6 +34,13 @@ class EmbeddingServerService: ObservableObject {
     private var downloadTask: URLSessionDownloadTask?
     private var downloadDelegate: DownloadDelegate?
 
+    /// URLSession の delegate は数十 Hz で didWriteData を呼ぶので、その都度
+    /// `status = .downloading(progress:)` で publish すると `EmbeddingServerCard`
+    /// 親グリッドが連打される。100ms より早い更新は捨てて、ダウンロード完了
+    /// (>= 1.0) の最終値だけは必ず通すようにスロットルする。
+    private var lastProgressPublishAt: Date = .distantPast
+    private static let progressPublishInterval: TimeInterval = 0.1
+
     private let appSettings = AppSettingsService.shared
 
     init() {
@@ -126,6 +133,9 @@ class EmbeddingServerService: ObservableObject {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
+        // 新しいダウンロード開始時はスロットラーをリセットして、最初の進捗
+        // イベントを取りこぼさないようにする。
+        lastProgressPublishAt = .distantPast
         status = .downloading(progress: 0)
         appendLog("Downloading \(variant.fileName) from \(variant.downloadURL.host ?? "")")
 
@@ -134,7 +144,7 @@ class EmbeddingServerService: ObservableObject {
                 destinationURL: destinationURL,
                 onProgress: { [weak self] progress in
                     Task { @MainActor in
-                        self?.status = .downloading(progress: progress)
+                        self?.publishDownloadProgress(progress)
                     }
                 },
                 onComplete: { [weak self] result in
@@ -323,6 +333,17 @@ class EmbeddingServerService: ObservableObject {
 
     private func appendLog(_ text: String) {
         logBuffer.append(text)
+    }
+
+    /// 進捗 publish のスロットル。100ms 以内の更新は捨て、完了 (>= 1.0) は
+    /// 必ず通す。
+    private func publishDownloadProgress(_ progress: Double) {
+        let now = Date()
+        let elapsed = now.timeIntervalSince(lastProgressPublishAt)
+        if progress >= 1.0 || elapsed >= Self.progressPublishInterval {
+            status = .downloading(progress: progress)
+            lastProgressPublishAt = now
+        }
     }
 
     private func clearPort(_ port: Int) {
