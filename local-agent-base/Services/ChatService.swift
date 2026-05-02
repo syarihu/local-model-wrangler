@@ -665,7 +665,7 @@ class ChatService: ObservableObject {
 
     // MARK: - SSE consumption (off MainActor)
 
-    fileprivate enum StreamEvent: Sendable {
+    fileprivate enum StreamEvent {
         case contentDelta(String)
         case toolCallDelta([StreamChunk.ToolCallDelta])
         case usage(prompt: Int, completion: Int, total: Int)
@@ -675,7 +675,7 @@ class ChatService: ObservableObject {
     /// SSE バイト読み取りと JSON デコードを MainActor 外で走らせる。返した
     /// AsyncStream を MainActor 側で `for await` すれば、デコード結果だけが
     /// MainActor に戻ってくる。
-    nonisolated private static func streamSSE(request: URLRequest) -> AsyncStream<StreamEvent> {
+    private nonisolated static func streamSSE(request: URLRequest) -> AsyncStream<StreamEvent> {
         AsyncStream { continuation in
             let task = Task.detached {
                 do {
@@ -840,33 +840,33 @@ class ChatService: ObservableObject {
 
     // MARK: - Stream Chunk
 
-    fileprivate struct StreamChunk: Decodable, Sendable {
+    fileprivate struct StreamChunk: Decodable {
         let choices: [Choice]
         let usage: Usage?
 
-        struct Usage: Decodable, Sendable {
+        struct Usage: Decodable {
             let prompt_tokens: Int
             let completion_tokens: Int
             let total_tokens: Int
         }
 
-        struct Choice: Decodable, Sendable {
+        struct Choice: Decodable {
             let delta: Delta?
             let finish_reason: String?
         }
 
-        struct Delta: Decodable, Sendable {
+        struct Delta: Decodable {
             let content: String?
             let tool_calls: [ToolCallDelta]?
         }
 
-        struct ToolCallDelta: Decodable, Sendable {
+        struct ToolCallDelta: Decodable {
             let index: Int
             let id: String?
             let function: FunctionDelta?
         }
 
-        struct FunctionDelta: Decodable, Sendable {
+        struct FunctionDelta: Decodable {
             let name: String?
             let arguments: String?
         }

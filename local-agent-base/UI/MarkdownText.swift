@@ -81,9 +81,9 @@ struct MarkdownText: View {
 
     // MARK: - Cache
 
-    // ストリーミング中に他メッセージの body 再評価が走っても、内容が変わっていない
-    // メッセージは parse / Markdown 解析をスキップできるようにするキャッシュ。
-    // NSCache はメモリ圧で自動退避され、countLimit で上限も決まる。
+    /// ストリーミング中に他メッセージの body 再評価が走っても、内容が変わっていない
+    /// メッセージは parse / Markdown 解析をスキップできるようにするキャッシュ。
+    /// NSCache はメモリ圧で自動退避され、countLimit で上限も決まる。
     private static let blocksCache: NSCache<NSString, CachedBlocks> = {
         let cache = NSCache<NSString, CachedBlocks>()
         cache.countLimit = 256
@@ -228,16 +228,20 @@ struct MarkdownText: View {
     }
 }
 
-// AttributedString と Block 配列はどちらも値型なので、NSCache に載せるために
-// クラスでラップする。
+/// AttributedString と Block 配列はどちらも値型なので、NSCache に載せるために
+/// クラスでラップする。
 private final class CachedBlocks {
     let blocks: [MarkdownText.Block]
-    init(_ blocks: [MarkdownText.Block]) { self.blocks = blocks }
+    init(_ blocks: [MarkdownText.Block]) {
+        self.blocks = blocks
+    }
 }
 
 private final class CachedAttributed {
     let value: AttributedString
-    init(_ value: AttributedString) { self.value = value }
+    init(_ value: AttributedString) {
+        self.value = value
+    }
 }
 
 // MARK: - Code block
