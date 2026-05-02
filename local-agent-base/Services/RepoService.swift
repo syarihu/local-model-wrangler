@@ -5,8 +5,16 @@ import Yams
 class RepoService: ObservableObject {
     static let shared = RepoService()
 
-    @Published var reposConfig: ReposConfig = .init()
+    @Published var reposConfig: ReposConfig = .init() {
+        didSet { sortedReposCache = nil }
+    }
+
     @Published var lastError: String?
+
+    /// `sortedRepos` の memoized キャッシュ。`reposConfig` 更新時 (`didSet`) に
+    /// 無効化される。`ServerManagementView` 親が body 評価ごとに dictionary を
+    /// 並べ替えていたコストを回避する。
+    private var sortedReposCache: [(String, RepoConfig)]?
 
     /// repoID 毎のビルドログを `buildLogStorage` に分離。`ServerManagementView`
     /// 親はビルドログ flush で再評価されないようにし、編集シートやログパネル
@@ -286,6 +294,11 @@ class RepoService: ObservableObject {
     }
 
     var sortedRepos: [(String, RepoConfig)] {
-        reposConfig.repos.sorted { $0.value.name < $1.value.name }
+        if let cached = sortedReposCache {
+            return cached
+        }
+        let computed = reposConfig.repos.sorted { $0.value.name < $1.value.name }
+        sortedReposCache = computed
+        return computed
     }
 }
