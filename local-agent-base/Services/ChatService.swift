@@ -594,69 +594,134 @@ class ChatService: ObservableObject {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = bodyData
 
+        // SSE 受信・JSON decode・tool_call delta の組み立ては全て detached task
+        // (= 非 MainActor) で動く。MainActor 側はイベントを受け取って
+        // 30ms 単位でテキストとトークン数を flush するだけにする。
         var accumulating: [Int: ToolInvocation] = [:]
+        var pendingText = ""
+        var pendingTokens = 0
+        var lastFlushAt = Date()
+        let flushInterval: TimeInterval = 0.030
 
-        do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode != 200 {
-                output.error = "HTTPエラー: \(httpResponse.statusCode)"
+        func flush() {
+            if !pendingText.isEmpty {
+                appendToAssistantMessage(sessionID: sessionID, messageID: assistantID, text: pendingText)
+                pendingText = ""
+            }
+            if pendingTokens > 0 {
+                BackendStatsService.shared.recordOutputTokens(count: pendingTokens)
+                pendingTokens = 0
+            }
+            lastFlushAt = Date()
+        }
+
+        let events = Self.streamSSE(request: request)
+        for await event in events {
+            if Task.isCancelled { break }
+            switch event {
+            case let .contentDelta(text):
+                pendingText += text
+                pendingTokens += 1
+            case let .toolCallDelta(deltas):
+                for call in deltas {
+                    var existing = accumulating[call.index] ?? ToolInvocation(
+                        id: "",
+                        name: "",
+                        arguments: "",
+                        resultText: nil,
+                        isError: false
+                    )
+                    if let id = call.id { existing.id = id }
+                    if let name = call.function?.name { existing.name = name }
+                    if let args = call.function?.arguments { existing.arguments += args }
+                    accumulating[call.index] = existing
+                }
+                pendingTokens += 1
+            case let .usage(prompt, completion, total):
+                // バッファされたトークン数も先に flush しておかないと、turnOutputTokens
+                // の最終確定値とユーザーが見るカウンタがズレる。
+                flush()
+                BackendStatsService.shared.setUsage(
+                    promptTokens: prompt,
+                    completionTokens: completion,
+                    totalTokens: total
+                )
+            case let .error(message):
+                output.error = message
                 return output
             }
 
-            for try await line in bytes.lines {
-                try Task.checkCancellation()
-                guard line.hasPrefix("data: ") else { continue }
-                let payload = String(line.dropFirst(6))
-                if payload == "[DONE]" { break }
-                guard let data = payload.data(using: .utf8) else { continue }
-                guard let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data) else { continue }
-
-                if let usage = chunk.usage {
-                    BackendStatsService.shared.setUsage(
-                        promptTokens: usage.prompt_tokens,
-                        completionTokens: usage.completion_tokens,
-                        totalTokens: usage.total_tokens
-                    )
-                }
-
-                guard let choice = chunk.choices.first else { continue }
-
-                let hasContentDelta = !(choice.delta?.content?.isEmpty ?? true)
-                let hasToolCallDelta = !(choice.delta?.tool_calls?.isEmpty ?? true)
-                if hasContentDelta || hasToolCallDelta {
-                    BackendStatsService.shared.recordOutputToken()
-                }
-
-                if let delta = choice.delta?.content, !delta.isEmpty {
-                    appendToAssistantMessage(sessionID: sessionID, messageID: assistantID, text: delta)
-                }
-                if let calls = choice.delta?.tool_calls {
-                    for call in calls {
-                        var existing = accumulating[call.index] ?? ToolInvocation(
-                            id: "",
-                            name: "",
-                            arguments: "",
-                            resultText: nil,
-                            isError: false
-                        )
-                        if let id = call.id { existing.id = id }
-                        if let name = call.function?.name { existing.name = name }
-                        if let args = call.function?.arguments { existing.arguments += args }
-                        accumulating[call.index] = existing
-                    }
-                }
+            if Date().timeIntervalSince(lastFlushAt) >= flushInterval {
+                flush()
             }
-        } catch is CancellationError {
-            // user cancelled
-        } catch {
-            output.error = "通信エラー: \(error.localizedDescription)"
-            return output
         }
+        flush()
 
         // Finalize tool calls in original index order
         let finalized = accumulating.keys.sorted().compactMap { accumulating[$0] }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
         output.toolCalls = finalized
         return output
+    }
+
+    // MARK: - SSE consumption (off MainActor)
+
+    fileprivate enum StreamEvent: Sendable {
+        case contentDelta(String)
+        case toolCallDelta([StreamChunk.ToolCallDelta])
+        case usage(prompt: Int, completion: Int, total: Int)
+        case error(String)
+    }
+
+    /// SSE バイト読み取りと JSON デコードを MainActor 外で走らせる。返した
+    /// AsyncStream を MainActor 側で `for await` すれば、デコード結果だけが
+    /// MainActor に戻ってくる。
+    nonisolated private static func streamSSE(request: URLRequest) -> AsyncStream<StreamEvent> {
+        AsyncStream { continuation in
+            let task = Task.detached {
+                do {
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                        continuation.yield(.error("HTTPエラー: \(http.statusCode)"))
+                        continuation.finish()
+                        return
+                    }
+
+                    let decoder = JSONDecoder()
+                    for try await line in bytes.lines {
+                        try Task.checkCancellation()
+                        guard line.hasPrefix("data: ") else { continue }
+                        let payload = String(line.dropFirst(6))
+                        if payload == "[DONE]" { break }
+                        guard let data = payload.data(using: .utf8) else { continue }
+                        guard let chunk = try? decoder.decode(StreamChunk.self, from: data) else { continue }
+
+                        if let usage = chunk.usage {
+                            continuation.yield(.usage(
+                                prompt: usage.prompt_tokens,
+                                completion: usage.completion_tokens,
+                                total: usage.total_tokens
+                            ))
+                        }
+
+                        guard let choice = chunk.choices.first else { continue }
+
+                        if let delta = choice.delta?.content, !delta.isEmpty {
+                            continuation.yield(.contentDelta(delta))
+                        }
+                        if let calls = choice.delta?.tool_calls, !calls.isEmpty {
+                            continuation.yield(.toolCallDelta(calls))
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.yield(.error("通信エラー: \(error.localizedDescription)"))
+                    continuation.finish()
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     private func executeToolCalls(sessionID: UUID, assistantID: UUID, calls: [ToolInvocation]) async {
@@ -775,33 +840,33 @@ class ChatService: ObservableObject {
 
     // MARK: - Stream Chunk
 
-    private struct StreamChunk: Decodable {
+    fileprivate struct StreamChunk: Decodable, Sendable {
         let choices: [Choice]
         let usage: Usage?
 
-        struct Usage: Decodable {
+        struct Usage: Decodable, Sendable {
             let prompt_tokens: Int
             let completion_tokens: Int
             let total_tokens: Int
         }
 
-        struct Choice: Decodable {
+        struct Choice: Decodable, Sendable {
             let delta: Delta?
             let finish_reason: String?
         }
 
-        struct Delta: Decodable {
+        struct Delta: Decodable, Sendable {
             let content: String?
             let tool_calls: [ToolCallDelta]?
         }
 
-        struct ToolCallDelta: Decodable {
+        struct ToolCallDelta: Decodable, Sendable {
             let index: Int
             let id: String?
             let function: FunctionDelta?
         }
 
-        struct FunctionDelta: Decodable {
+        struct FunctionDelta: Decodable, Sendable {
             let name: String?
             let arguments: String?
         }
