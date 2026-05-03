@@ -32,6 +32,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
         win.contentView = hostingView
 
         super.init(window: win)
+        win.delegate = self
     }
 
     override init(window _: NSWindow?) {
@@ -53,6 +54,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
         win.contentView = hostingView
 
         super.init(window: win)
+        win.delegate = self
     }
 
     @available(*, unavailable)
@@ -61,7 +63,14 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
     }
 
     override func showWindow(_ sender: Any?) {
+        // ウィンドウを開いている間だけ通常アプリ扱いにして Dock / ⌘Tab に出す。
+        // 閉じたら windowWillClose で .accessory に戻し、メニューバー常駐に復帰する。
+        NSApp.setActivationPolicy(.regular)
         super.showWindow(sender)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_: Notification) {
+        NSApp.setActivationPolicy(.accessory)
     }
 }
