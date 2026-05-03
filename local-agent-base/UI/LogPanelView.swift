@@ -337,6 +337,13 @@ private struct LogScrollPane: View {
     let lines: [String]
     let anchor: String
 
+    /// ユーザーが上にスクロールして履歴を読んでいるときに、新しいログ行が来る
+    /// たびに末尾へ強制スクロールしてしまうと読めなくなるので、最下部近傍に
+    /// 居る時だけ自動追従するチャット風の挙動にする。これでチャットの
+    /// ストリーミングと同時にログが流れる時にメインスレッドが二重スクロール
+    /// 負荷を受けないようにもなる (geometry 経路 1 本に絞られる)。
+    @State private var isAtBottom: Bool = true
+
     var body: some View {
         // ログは「高頻度追記 × 大量テキスト」で SwiftUI の `Text` だと描画が
         // 線形コストになる。`IncrementalLogTextView` は内部 NSTextStorage に
@@ -350,6 +357,19 @@ private struct LogScrollPane: View {
                     .id(anchor)
             }
             .background(Color(nsColor: .textBackgroundColor))
+            .onScrollGeometryChange(for: LogScrollSnapshot.self) { geometry in
+                LogScrollSnapshot(
+                    offsetY: geometry.contentOffset.y,
+                    contentHeight: geometry.contentSize.height,
+                    containerHeight: geometry.containerSize.height
+                )
+            } action: { _, new in
+                let distance = new.contentHeight - (new.offsetY + new.containerHeight)
+                let nowAtBottom = distance < 60
+                if nowAtBottom != isAtBottom {
+                    isAtBottom = nowAtBottom
+                }
+            }
             .task {
                 try? await Task.sleep(nanoseconds: 16_000_000)
                 proxy.scrollTo(anchor, anchor: .bottom)
@@ -358,8 +378,17 @@ private struct LogScrollPane: View {
                 // ログ更新ごとに `withAnimation` を重ねるとアニメーション manager
                 // が積み上がってメインスレッドに余分な負荷がかかる。throttle 後の
                 // ~6Hz でも目視ではスムーズに見えるので即時 scroll で十分。
-                proxy.scrollTo(anchor, anchor: .bottom)
+                // ただし「ユーザーが上にスクロールしてる」時は追従しない。
+                if isAtBottom {
+                    proxy.scrollTo(anchor, anchor: .bottom)
+                }
             }
         }
+    }
+
+    private struct LogScrollSnapshot: Equatable {
+        let offsetY: CGFloat
+        let contentHeight: CGFloat
+        let containerHeight: CGFloat
     }
 }
