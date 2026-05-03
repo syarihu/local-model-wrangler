@@ -25,6 +25,12 @@ struct ChatView: View {
     /// この時だけ「最新へ」ボタンを表示して、ユーザーがクリックすると末尾へ復帰。
     /// `isAtBottom` が true に戻ったら自動的に false に戻る。
     @State private var hasNewBelow: Bool = false
+    /// プログラム経由 (「最新へ」ボタン) の scrollTo 実行中は、その動作で発生する
+    /// `onScrollGeometryChange` の contentGrew / offsetMoved による追加の scrollTo
+    /// を抑止する。ボタン経路 → geometry 経路 → onChange(messages.count) と多重に
+    /// scrollTo が積み上がって LazyVStack の中間セルを一気に realize してメイン
+    /// スレッドが詰まる「雪だるま」フリーズを防ぐためのフラグ。
+    @State private var suppressAutoScroll: Bool = false
 
     var body: some View {
         HSplitView {
@@ -394,10 +400,19 @@ struct ChatView: View {
                     containerHeight: geometry.containerSize.height
                 )
             } action: { old, new in
+                // ボタン経由 scrollTo の実行中は、その動作で発生する geometry 変化で
+                // 追加の scrollTo / hasNewBelow 変更を起こさない。isAtBottom の
+                // 再計算もスキップ (途中位置で false に落ちると後段の geometry
+                // event でさらに scrollTo が走り雪だるま化するため)。
+                if suppressAutoScroll { return }
+
                 let contentGrew = (new.contentHeight - old.contentHeight) > 1
                 let offsetMoved = abs(new.offsetY - old.offsetY) > 1
-                // ユーザーが動かしてないのに content が伸びた = ストリーミング更新。
-                // 末尾追従中なら scrollTo、そうでなければ「最新へ」ボタンを出す。
+                // ユーザーが動かしてないのに content が伸びた = ストリーミング更新 or
+                // 新メッセージ追加。末尾追従中なら scrollTo、そうでなければ「最新へ」
+                // ボタンを出す。messages.count 単独監視は廃止し、この経路に一本化
+                // することで 1 ターン中の連続 append (user / assistant placeholder /
+                // tool placeholder...) で scrollTo が連発する問題を防ぐ。
                 if contentGrew, !offsetMoved {
                     if isAtBottom {
                         proxy.scrollTo("bottom", anchor: .bottom)
@@ -414,17 +429,6 @@ struct ChatView: View {
                     if nowAtBottom {
                         withAnimation(.easeOut(duration: 0.15)) { hasNewBelow = false }
                     }
-                }
-            }
-            // 新しいメッセージが追加された時の保険的トリガ。LazyVStack が新規 row を
-            // 即 realize しないケースに備えて scrollTo を打つ (geometry handler だけ
-            // だと placeholder の高さがゼロのまま contentHeight が伸びないことが
-            // ある)。
-            .onChange(of: session.messages.count) {
-                if isAtBottom {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                } else {
-                    withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
                 }
             }
             .overlay(alignment: .bottom) {
@@ -450,21 +454,34 @@ struct ChatView: View {
         Button {
             // 上にスクロールしている状態で末尾へ飛ぶと LazyVStack が中間の全
             // メッセージを realize してメインスレッドが長時間ブロックされる。
-            // 加えて、その実行中にストリーミングトークンの onChange が来ると
-            // `isAtBottom` が再評価される前に古い `false` を見てしまい、まだ
-            // ボタン経路の scrollTo 完了前に追加の scrollTo が積み上がって雪だ
-            // るま化する。先に `isAtBottom` を true にして以降の onChange を
-            // 「末尾追従」経路に乗せ、scrollTo 自体はアニメ無効で snap させ、
-            // 実行は次の runloop に逃がしてボタンの dismiss アニメを先に走ら
-            // せる。`hasNewBelow` のリセットは scrollTo 完了後に
-            // `onScrollGeometryChange` 経由で行われるのでここでは外す。
+            // 加えて、その実行中にストリーミングトークンの geometry change が
+            // 来ると、追加の scrollTo が積み上がって雪だるま化する。
+            //
+            // 対策:
+            //  - `suppressAutoScroll` を立てて、scrollTo 中に走る geometry handler
+            //    の追加 scrollTo を完全に止める。
+            //  - 先に `isAtBottom = true` / `hasNewBelow = false` にして UI 状態を
+            //    「末尾」確定にし、ボタンの dismiss アニメを scrollTo より先に
+            //    流す。
+            //  - scrollTo 自体はアニメ無効で snap させ、次の runloop に逃がす。
+            //  - 抑止フラグは複数フレーム後に解除して、SwiftUI が scrollTo の
+            //    結果を反映し終えた段階で geometry handler の通常追跡に戻す。
+            suppressAutoScroll = true
             isAtBottom = true
+            if hasNewBelow {
+                withAnimation(.easeOut(duration: 0.15)) { hasNewBelow = false }
+            }
             Task { @MainActor in
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
+                // scrollTo 完了後の geometry settle イベントが連続で飛んでくる間は
+                // 抑止を維持する。LazyVStack の realize が走り切るまでに数フレーム
+                // 必要なので、ここはシビアに切らず 0.25s 程度の余裕を持たせる。
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                suppressAutoScroll = false
             }
         } label: {
             HStack(spacing: 6) {
@@ -1282,11 +1299,18 @@ private struct ToolCallView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         // grep / read_file / MCP 結果など長文を返すツールは
-                        // SwiftUI `Text` だとストリーミング中の展開で応答なし
-                        // 化するので、行背景なしの素 `MonospacedTextView` で
-                        // TextKit に逃がす。
-                        MonospacedTextView(attributedText: Self.plainResultAttributed(result))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // 高さ上限つき `BoundedMonospacedTextView` に逃がす。
+                        // - 短い結果: テキスト高さで自然に収まる
+                        // - 長い結果: 上限 400pt の内側スクロールで読む
+                        // この上限が無いと、最下部ジャンプ時に LazyVStack が
+                        // セルを realize する過程で TextKit が全文を同期
+                        // layout してメインスレッドが固まる。上限を切ることで
+                        // 1 セルの layout コストが viewport 周辺だけに留まる。
+                        BoundedMonospacedTextView(
+                            attributedText: Self.plainResultAttributed(result),
+                            maxHeight: 400
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }

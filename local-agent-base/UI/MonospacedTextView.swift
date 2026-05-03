@@ -117,6 +117,123 @@ final class WidthTrackingTextView: NSTextView {
     }
 }
 
+/// 高さ上限つきモノスペース表示ビュー。`NSScrollView` の中に `NSTextView` を
+/// 埋めて、内部スクロールで巨大テキストを「viewport ぶん + α」だけ layout する
+/// ようにする。
+///
+/// なぜ要るか:
+/// - `MonospacedTextView` は intrinsicContentSize がテキスト全文の高さなので、
+///   SwiftUI が高さを問い合わせるたびに `layoutManager.ensureLayout(for:)` で
+///   全テキストを同期 layout する。`ToolCallView` の結果展開やコードブロックで
+///   1 メッセージ内に巨大セルが複数入ると、最下部ジャンプ時の LazyVStack 一斉
+///   realize で TextKit の全文 layout が直列で走ってメインスレッドが詰まる。
+/// - こちらは「高さは maxHeight に上限」「スクロールは内側 NSScrollView」という
+///   構造にして、巨大テキストでも layout コストを viewport 周辺だけに留める。
+///   `allowsNonContiguousLayout = true` で TextKit が見えてる範囲だけ layout し、
+///   ユーザーがスクロールしたら追加部分を遅延 layout する。
+struct BoundedMonospacedTextView: NSViewRepresentable {
+    let attributedText: NSAttributedString
+    /// 高さの上限。これを超える長文は内側スクロールで読む。短文ではこの値より
+    /// テキスト高さの方が小さいので、その時はテキスト高さに自動で収まる。
+    let maxHeight: CGFloat
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context _: Context) -> BoundedTextScrollView {
+        let scrollView = BoundedTextScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        let layoutManager = LineBackgroundLayoutManager()
+        // viewport ぶんだけ同期 layout し、残りは遅延 fill。これがバウンド版の本丸。
+        layoutManager.allowsNonContiguousLayout = true
+        let textStorage = NSTextStorage()
+        textStorage.addLayoutManager(layoutManager)
+
+        let textContainer = NSTextContainer(
+            size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = true
+        textContainer.lineFragmentPadding = 0
+        layoutManager.addTextContainer(textContainer)
+
+        let textView = NSTextView(frame: .zero, textContainer: textContainer)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textContainerInset = .zero
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: BoundedTextScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView,
+              let storage = textView.textStorage else { return }
+        scrollView.maxHeight = maxHeight
+        if context.coordinator.lastApplied === attributedText {
+            return
+        }
+        storage.beginEditing()
+        storage.setAttributedString(attributedText)
+        storage.endEditing()
+        context.coordinator.lastApplied = attributedText
+        scrollView.invalidateIntrinsicContentSize()
+    }
+
+    final class Coordinator {
+        var lastApplied: NSAttributedString?
+    }
+}
+
+/// `BoundedMonospacedTextView` 用の NSScrollView 拡張。
+/// - 短文: テキスト高さに合わせる (上限 `maxHeight`)。
+/// - 長文 (storage が `cheapMeasureLimit` を超える): layout を走らせず即座に
+///   `maxHeight` を返す。これで「巨大セル一斉 realize で全文 layout が直列に
+///   走る」最悪ケースを回避する。
+final class BoundedTextScrollView: NSScrollView {
+    var maxHeight: CGFloat = 400 {
+        didSet {
+            if maxHeight != oldValue {
+                invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
+    /// この長さを超えるテキストは intrinsic 計算で layout を走らせず、上限値を
+    /// そのまま返す。1 セル数 ms 程度の固有計算だが、LazyVStack 同時 realize で
+    /// 直列に積み上がるとメインスレッド秒単位ブロックの主因になるため。
+    private static let cheapMeasureLimit = 4000
+
+    override var intrinsicContentSize: NSSize {
+        guard let textView = documentView as? NSTextView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer
+        else {
+            return NSSize(width: NSView.noIntrinsicMetric, height: maxHeight)
+        }
+        let storageLength = textView.textStorage?.length ?? 0
+        if storageLength > Self.cheapMeasureLimit {
+            return NSSize(width: NSView.noIntrinsicMetric, height: maxHeight)
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        let height = min(ceil(used.height), maxHeight)
+        return NSSize(width: NSView.noIntrinsicMetric, height: height)
+    }
+}
+
 /// 行配列を受け取って `NSTextStorage` に増分 append するログ専用ビュー。
 ///
 /// 既存の `MonospacedTextView` は毎回 `setAttributedString` で全文置換するので、

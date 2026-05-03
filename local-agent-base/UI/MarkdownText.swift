@@ -431,13 +431,19 @@ private struct CodeBlockView: View {
             .background(Color.secondary.opacity(0.12))
 
             // ストリーミング中の長いコードブロックを SwiftUI `Text` で描画すると
-            // 再レイアウトが線形コストになりメインスレッドが詰まる。`MonospacedTextView`
-            // (TextKit) に逃がして、コード本体はコンテナ幅で word-wrap させる。
+            // 再レイアウトが線形コストになりメインスレッドが詰まる。
+            // `BoundedMonospacedTextView` に逃がして、コード本体はコンテナ幅で
+            // word-wrap させつつ高さは 600pt で打ち切る。長大なコードは内側
+            // スクロールで読むことで、最下部ジャンプ時の TextKit 全文 layout
+            // (= 巨大セル一斉 realize でメインスレッドが秒単位ブロック) を回避。
             // 旧来の横スクロールは捨てるが、チャット幅では折り返しの方が読みやすい。
-            MonospacedTextView(attributedText: Self.codeAttributed(code))
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+            BoundedMonospacedTextView(
+                attributedText: Self.codeAttributed(code),
+                maxHeight: 600
+            )
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
         }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(
