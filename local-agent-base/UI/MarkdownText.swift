@@ -158,13 +158,11 @@ struct MarkdownText: View {
                     for item in items {
                         _ = cachedInlineAttributed(item)
                     }
-                case .codeBlock:
-                    // コードブロック側のキャッシュは `CodeBlockView` 内の private
-                    // `codeAttributed` が握っているのでここでは触らない。
-                    // 初回レンダリング時に同期で走るが、コードブロックは
-                    // `BoundedMonospacedTextView` 経由なので 1 セルあたりの cost
-                    // は限定的。
-                    break
+                case let .codeBlock(_, code):
+                    // コード多めの履歴で「履歴を上にスクロール → コードブロック
+                    // が realize される瞬間の `NSAttributedString` 構築」が同期で
+                    // 走るのを避けるため、ここでも事前にキャッシュを温める。
+                    _ = CodeBlockView.codeAttributed(code)
                 }
             }
         }
@@ -502,7 +500,7 @@ private struct CodeBlockView: View {
         )
     }
 
-    private static let codeCache: NSCache<NSString, NSAttributedString> = {
+    fileprivate nonisolated(unsafe) static let codeCache: NSCache<NSString, NSAttributedString> = {
         let cache = NSCache<NSString, NSAttributedString>()
         cache.countLimit = 4096
         cache.totalCostLimit = 50 * 1024 * 1024
@@ -513,7 +511,9 @@ private struct CodeBlockView: View {
     /// 側は `Coordinator.lastApplied === attributedText` で identity 比較するので、
     /// 同一 `code` に対して同一インスタンスを返すことで親 View の再評価ごとの
     /// `setAttributedString` を抑える。
-    private static func codeAttributed(_ source: String) -> NSAttributedString {
+    /// `MarkdownText.prewarm` からも呼べるよう `fileprivate` + `nonisolated` に
+    /// しておく (バックグラウンドでコードブロックも事前ビルドする経路用)。
+    fileprivate nonisolated static func codeAttributed(_ source: String) -> NSAttributedString {
         let key = source as NSString
         if let hit = codeCache.object(forKey: key) {
             return hit
