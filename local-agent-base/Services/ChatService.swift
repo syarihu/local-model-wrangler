@@ -451,6 +451,10 @@ class ChatService: ObservableObject {
 
             if assistantMessage.completedAt == nil {
                 assistantMessage.completedAt = Date()
+                // Markdown 解析をバックグラウンドで先回りキャッシュ。ユーザーが
+                // 履歴を上にスクロールして久しぶりにこの行が realize された時、
+                // 同期 parse / AttributedString 構築が走らないようにする。
+                MarkdownText.prewarm(content: assistantMessage.content)
             }
 
             if Task.isCancelled { return }

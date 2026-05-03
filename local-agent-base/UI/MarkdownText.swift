@@ -83,30 +83,42 @@ struct MarkdownText: View {
 
     /// ストリーミング中に他メッセージの body 再評価が走っても、内容が変わっていない
     /// メッセージは parse / Markdown 解析をスキップできるようにするキャッシュ。
-    /// NSCache はメモリ圧で自動退避され、countLimit で上限も決まる。
-    private static let blocksCache: NSCache<NSString, CachedBlocks> = {
+    /// NSCache はメモリ圧で自動退避され、countLimit / totalCostLimit で上限も決まる。
+    ///
+    /// 旧設定 (countLimit 256 / 1024) では、長い会話で `scrollTo` が古い行を
+    /// realize した時に entry が evict されてその場で `parseBlocks` /
+    /// `AttributedString(markdown:)` が同期再実行され、スクロールジャンプ時の
+    /// 一時停止 (= 「最新へ」押下フリーズの一因) になっていた。
+    /// 1 メッセージ内の各 text block が 1 entry を消費する関係で inline 側は
+    /// 数十倍のオーダーで膨らむため、count を桁違いに広げ、合算メモリ上限も
+    /// `totalCostLimit` で押さえる構造に変えた (NSCache はメモリ圧でも evict する
+    /// ので過大設定にはならない)。
+    private nonisolated(unsafe) static let blocksCache: NSCache<NSString, CachedBlocks> = {
         let cache = NSCache<NSString, CachedBlocks>()
-        cache.countLimit = 256
+        cache.countLimit = 4096
+        // ~50MB を上限に、各 entry の cost は元 source の文字数で近似する。
+        cache.totalCostLimit = 50 * 1024 * 1024
         return cache
     }()
 
-    private static let inlineCache: NSCache<NSString, CachedAttributed> = {
+    private nonisolated(unsafe) static let inlineCache: NSCache<NSString, CachedAttributed> = {
         let cache = NSCache<NSString, CachedAttributed>()
-        cache.countLimit = 1024
+        cache.countLimit = 16384
+        cache.totalCostLimit = 50 * 1024 * 1024
         return cache
     }()
 
-    fileprivate static func cachedBlocks(_ source: String) -> [Block] {
+    fileprivate nonisolated static func cachedBlocks(_ source: String) -> [Block] {
         let key = source as NSString
         if let hit = blocksCache.object(forKey: key) {
             return hit.blocks
         }
         let parsed = parseBlocks(source)
-        blocksCache.setObject(CachedBlocks(parsed), forKey: key)
+        blocksCache.setObject(CachedBlocks(parsed), forKey: key, cost: source.utf8.count)
         return parsed
     }
 
-    fileprivate static func cachedInlineAttributed(_ text: String) -> AttributedString {
+    fileprivate nonisolated static func cachedInlineAttributed(_ text: String) -> AttributedString {
         let key = text as NSString
         if let hit = inlineCache.object(forKey: key) {
             return hit.value
@@ -116,11 +128,49 @@ struct MarkdownText: View {
             failurePolicy: .returnPartiallyParsedIfPossible
         )
         let value = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-        inlineCache.setObject(CachedAttributed(value), forKey: key)
+        inlineCache.setObject(CachedAttributed(value), forKey: key, cost: text.utf8.count)
         return value
     }
 
-    private static func parseBlocks(_ source: String) -> [Block] {
+    /// assistant メッセージ完了時に呼ばれる前処理。バックグラウンドで `parseBlocks`
+    /// と `AttributedString(markdown:)` を走らせてキャッシュに載せておく。
+    /// ユーザーが履歴を上にスクロールして久しぶりにその行が realize された時、
+    /// すでにキャッシュヒット状態になっていて MainActor 上での同期パースが
+    /// 走らないようにするための事前ウォームアップ。`NSCache` は thread-safe で、
+    /// `parseBlocks` / `AttributedString(markdown:)` も非 MainActor で安全。
+    nonisolated static func prewarm(content: String) {
+        // 軽量化: 既にキャッシュにあるならスキップ。
+        let key = content as NSString
+        if blocksCache.object(forKey: key) != nil {
+            return
+        }
+        Task.detached(priority: .utility) {
+            let blocks = cachedBlocks(content)
+            // text block / heading の中身を inlineCache にも詰めておく。
+            // 巨大 message でもまとめて 1 度パースするだけ。
+            for block in blocks {
+                switch block {
+                case let .text(text):
+                    _ = cachedInlineAttributed(text)
+                case let .heading(_, text):
+                    _ = cachedInlineAttributed(text)
+                case let .list(items, _):
+                    for item in items {
+                        _ = cachedInlineAttributed(item)
+                    }
+                case .codeBlock:
+                    // コードブロック側のキャッシュは `CodeBlockView` 内の private
+                    // `codeAttributed` が握っているのでここでは触らない。
+                    // 初回レンダリング時に同期で走るが、コードブロックは
+                    // `BoundedMonospacedTextView` 経由なので 1 セルあたりの cost
+                    // は限定的。
+                    break
+                }
+            }
+        }
+    }
+
+    private nonisolated static func parseBlocks(_ source: String) -> [Block] {
         var blocks: [Block] = []
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var idx = 0
@@ -183,7 +233,7 @@ struct MarkdownText: View {
         return blocks
     }
 
-    private static func parseHeading(_ line: String) -> (level: Int, text: String)? {
+    private nonisolated static func parseHeading(_ line: String) -> (level: Int, text: String)? {
         guard line.hasPrefix("#") else { return nil }
         var level = 0
         for char in line {
@@ -196,7 +246,7 @@ struct MarkdownText: View {
         return (level, String(rest.dropFirst()).trimmingCharacters(in: .whitespaces))
     }
 
-    private static func parseListItem(_ line: String) -> (text: String, ordered: Bool)? {
+    private nonisolated static func parseListItem(_ line: String) -> (text: String, ordered: Bool)? {
         // Tolerate up to 3 leading spaces (markdown allows this without making it a sub-list).
         let stripped = line.drop(while: { $0 == " " })
         guard line.count - stripped.count <= 3 else { return nil }
@@ -454,7 +504,8 @@ private struct CodeBlockView: View {
 
     private static let codeCache: NSCache<NSString, NSAttributedString> = {
         let cache = NSCache<NSString, NSAttributedString>()
-        cache.countLimit = 256
+        cache.countLimit = 4096
+        cache.totalCostLimit = 50 * 1024 * 1024
         return cache
     }()
 
@@ -475,7 +526,7 @@ private struct CodeBlockView: View {
                 .foregroundColor: NSColor.labelColor
             ]
         )
-        codeCache.setObject(attr, forKey: key)
+        codeCache.setObject(attr, forKey: key, cost: source.utf8.count)
         return attr
     }
 
