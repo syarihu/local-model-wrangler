@@ -124,12 +124,17 @@ final class AgentMetricsLogger: ObservableObject {
     /// どれくらいの長さで注入されたか、ヒットゼロで skip されたかを後段で
     /// 集計するためのフック。`exit_reason` / `last_finish_reason` と関連付け
     /// 可能な turnID 紐付き。
+    /// `isFallback` は「通常の char limit に乗らなかったので、トップ 1 件を頭から
+    /// 切り詰めて注入した救済モード」フラグ。`truncated_to_zero` で完全 skip して
+    /// しまうケースを救うための仕組みで、後段で「fallback がどれくらい発火してるか」
+    /// を集計してチャンクサイズ / cap の調整シグナルにする。
     func logCodeAutoRAGInjected(
         turnID: UUID,
         chunkCount: Int,
         charCount: Int,
         topScore: Float?,
-        truncated: Bool
+        truncated: Bool,
+        isFallback: Bool = false
     ) {
         let now = Date()
         var parts: [String] = [
@@ -140,6 +145,7 @@ final class AgentMetricsLogger: ObservableObject {
             parts.append(String(format: "top=%.2f", topScore))
         }
         if truncated { parts.append("truncated") }
+        if isFallback { parts.append("fallback") }
         logBuffer.append(parts.joined(separator: " "))
 
         var payload: [String: Any] = [
@@ -148,11 +154,30 @@ final class AgentMetricsLogger: ObservableObject {
             "turn_id": turnID.uuidString,
             "chunk_count": chunkCount,
             "char_count": charCount,
-            "truncated": truncated
+            "truncated": truncated,
+            "is_fallback": isFallback
         ]
         if let topScore {
             payload["top_score"] = Double(topScore)
         }
+        appendJSONL(payload: payload)
+    }
+
+    /// 「空応答 + finish_reason=stop」を検出して自動再開した事実を記録する。
+    /// agent loop が tool を 1 回でも走らせた後にモデルが何も返さず止まるパターンを
+    /// 救済するための retry をトリガしたタイミングで呼ぶ。再現頻度を後段で計測し、
+    /// プロンプト改善 / モデル評価のシグナルにする。
+    func logEmptyResponseAutoRetry(turnID: UUID, roundIndex: Int) {
+        let now = Date()
+        logBuffer.append(
+            "\(timeFormatter.string(from: now)) [auto_retry] empty_response round=\(roundIndex)"
+        )
+        let payload: [String: Any] = [
+            "ts": isoFormatter.string(from: now),
+            "kind": "empty_response_auto_retry",
+            "turn_id": turnID.uuidString,
+            "round_index": roundIndex
+        ]
         appendJSONL(payload: payload)
     }
 

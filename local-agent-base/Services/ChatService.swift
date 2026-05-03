@@ -287,6 +287,26 @@ class ChatService: ObservableObject {
         session.messages.removeAll { $0.id == messageID }
     }
 
+    /// 「直前のラウンドで空応答 (`finish_reason: stop` + content="") が返ってきて、
+    /// その前に少なくとも 1 つの tool 実行があった」場合の自動 1 回リトライで使う、
+    /// turn スコープの nudge system message。役割は「空応答=やめろ」というモデル誤解
+    /// を矯正することで、「最終回答を書く / もう 1 つ tool を呼ぶ」のどちらかを促す。
+    /// 配置は session.messages の **末尾** (= 直近 tool 結果の直後)。これで
+    /// `buildPayloadMessages(messages: ...dropLast())` で次の assistant placeholder を
+    /// drop した payload に nudge が末尾として残り、強い直近指示として効く。
+    /// turn 終了 defer で必ず削除する (preassembly と同じ寿命管理)。
+    private func appendEmptyResponseNudge(sessionID: UUID) -> UUID? {
+        guard let session = session(id: sessionID) else { return nil }
+        let id = UUID()
+        let nudge = "NOTE: Your previous completion was empty after running a tool. "
+            + "An empty response is treated as 'I am done', but your work is not finished yet. "
+            + "Either: (a) write a final user-facing reply summarizing what you accomplished and any caveats, "
+            + "OR (b) call another tool to continue the task. Do not stop with empty output again."
+        let msg = ChatMessage(id: id, role: .system, content: nudge, createdAt: Date())
+        session.messages.append(msg)
+        return id
+    }
+
     /// 新しい assistant プレースホルダ message を末尾に追加し、その class 参照を
     /// 返す。ストリーミング中の token append (`message.content += text`) を呼び出し
     /// 側が直接 ref に対して行えるようにすることで、flush ごとに
@@ -439,6 +459,16 @@ class ChatService: ObservableObject {
         var exitReason: AgentMetricsLogger.TurnExitReason = .cancelled
         // 最後の streamOnce が返した finish_reason を保持して turn_summary に出す。
         var lastFinishReason: String?
+        // ターン中に少なくとも 1 つツールを実行したか。empty_response 自動リトライ
+        // (codex 助言) の発火条件「直前に tool 実行あり」の判定用。完全に空の対話
+        // (ユーザーが挨拶しただけ) で空応答が来てもリトライしないように。
+        var ranAnyToolThisTurn = false
+        // empty_response 自動リトライの発火回数。1 回だけ許可、それ以降は通常の
+        // empty_response 経路に落とす (無限ループ防止)。
+        var emptyResponseRetries = 0
+        // empty_response リトライ用の nudge system message ID。ターン終了 defer で
+        // 必ず削除して履歴を汚さない。
+        var emptyResponseNudgeID: UUID?
         defer {
             // 自分のターンが活きてる時だけ isStreaming を落とす。
             // キャンセル直後に新ターンが開始されてた場合、旧 defer が
@@ -447,6 +477,11 @@ class ChatService: ObservableObject {
                 isStreaming = false
             }
             finishTurn(sessionID: sessionID, turnID: turnID)
+            // empty_response リトライ用 nudge を最後に必ず削除。次の turn に
+            // 持ち越さないため。
+            if let id = emptyResponseNudgeID {
+                removeMessage(sessionID: sessionID, messageID: id)
+            }
             // 計測: 完了/中断のいずれの経路でもターン要約を必ず吐く。
             // `displayedTotalContext` は LLM 側の usage 報告に基づく最新値。
             let totalInputChars = session(id: sessionID)
@@ -567,6 +602,12 @@ class ChatService: ObservableObject {
                 assistantMessage.preassemblyContexts = preassemblyContexts
             }
 
+            // この round で nudge が payload に含まれるかどうかを保存しておく。
+            // streamOnce の後で「nudge は仕事を終えた」ので即座に削除する。
+            // defer 削除だけだと retry round が tool call を選んだ場合に nudge が
+            // turn 中ずっと居残って恒久 instruction 化してしまう (codex 助言)。
+            let nudgeWasPresent = emptyResponseNudgeID != nil
+
             // preassembly は session.messages に turn スコープの system message
             // として既に挿入済みなので、streamOnce には渡さない (=nil)。
             // buildPayloadMessages が session.messages を変換する時に自然に拾う。
@@ -579,8 +620,19 @@ class ChatService: ObservableObject {
                 toolDefinitions: toolDefinitions,
                 preassembly: nil
             )
-            if let reason = result.finishReason {
+            // round-local の finish_reason。retry 判定はこの round の値だけを見る
+            // (前 round の "stop" が居残って誤発火するのを防ぐ)。turn_summary 用の
+            // `lastFinishReason` は rolling-last-non-nil で維持する。
+            let currentRoundFinishReason = result.finishReason
+            if let reason = currentRoundFinishReason {
                 lastFinishReason = reason
+            }
+
+            // nudge は payload に乗ってこの round の出力を矯正する役目を終えた。
+            // 後続 round に居残らせない。
+            if nudgeWasPresent, let id = emptyResponseNudgeID {
+                removeMessage(sessionID: sessionID, messageID: id)
+                emptyResponseNudgeID = nil
             }
 
             if assistantMessage.completedAt == nil {
@@ -609,15 +661,50 @@ class ChatService: ObservableObject {
             }
 
             if calls.isEmpty {
+                // `\n` だけ返るような whitespace-only の応答も「実質空」として扱う。
+                // 単純な `.isEmpty` だと final_answer 経路に流れて `final_answer_chars`
+                // が小さい異常 turn として観察しづらくなる。
+                let assistantContentEmpty = assistantMessage.content
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                // 自動リトライ条件:
+                //   - content が空 (whitespace のみも含む)
+                //   - 直前に少なくとも 1 つの tool が走っている (= モデルが
+                //     早期に「やめた」可能性が高い)
+                //   - **この round** で finish_reason="stop" が返ってきた
+                //     (length 切り捨て・nil = stream 中断 / error は別経路)
+                //   - これまでにこのターンで 1 回もリトライしていない
+                // ローカル LLM は Edit を 1 回打った直後に「終わった」と誤判断して
+                // 空応答で stop することがある (実測 turn 350 秒で起きた)。
+                // 「nudge を 1 回出して再回答を促す」ことで救済する。
+                let shouldAutoRetry =
+                    assistantContentEmpty
+                        && ranAnyToolThisTurn
+                        && currentRoundFinishReason == "stop"
+                        && emptyResponseRetries < 1
+                if shouldAutoRetry {
+                    emptyResponseRetries += 1
+                    AgentMetricsLogger.shared.logEmptyResponseAutoRetry(
+                        turnID: turnID, roundIndex: rounds
+                    )
+                    // 空のままの assistant placeholder を取り除く。残すと履歴に
+                    // "empty assistant turn" が積み上がってモデル/UI が混乱する。
+                    removeMessage(sessionID: sessionID, messageID: assistantID)
+                    // nudge を 1 回だけ挿入。次 round の streamOnce 後に即削除される。
+                    if emptyResponseNudgeID == nil {
+                        emptyResponseNudgeID = appendEmptyResponseNudge(sessionID: sessionID)
+                    }
+                    continue
+                }
                 lastFinalAnswer = assistantMessage.content
                 // content が空かどうかで「正常終了」と「モデルが何も返さなかった」を
                 // 区別する。後者は context 飽和や llama-server の挙動で起きうるが、
                 // 単に「最終回答」と区別できないと原因切り分けに困る。
-                exitReason = assistantMessage.content.isEmpty ? .emptyResponse : .finalAnswer
+                exitReason = assistantContentEmpty ? .emptyResponse : .finalAnswer
                 return
             }
 
             assistantMessage.toolCalls = calls
+            ranAnyToolThisTurn = true
             await executeToolCalls(
                 sessionID: sessionID,
                 turnID: turnID,
@@ -738,8 +825,10 @@ class ChatService: ObservableObject {
             return nil
         }
 
-        // 上限文字数を超えたら超過分を捨てる。降順で取りに行ってるので捨てるのは
-        // スコア低い末尾側。
+        // 上限文字数を超えたら超過分を捨てる。素朴に「最初に超えた時点で break」だと
+        // top1 が単独で巨大なときに後続の小さい有用 chunk まで巻き添えで捨ててしまう
+        // (codex 助言)。代わりに `continue` で「fit するものだけ拾う」走査にし、
+        // skip した chunk があった事実だけ truncated フラグで記録する。
         var lines: [String] = []
         lines.append("Relevant code chunks for the user's question (auto-retrieved by semantic search; cite the path/lines when you use them):")
         var totalChars = lines[0].count
@@ -751,24 +840,26 @@ class ChatService: ObservableObject {
             let chunkChars = header.count + 1 + match.content.count + 1
             if totalChars + chunkChars > Self.codeAutoRAGCharLimit {
                 truncated = true
-                break
+                continue
             }
             lines.append(header)
             lines.append(match.content)
             totalChars += chunkChars
             includedCount += 1
         }
-        guard includedCount > 0 else {
-            // 1 件も入らなかった (1 chunk だけで cap 超過) のは skip 扱いに。
-            // 後段で「char limit を見直すべき」シグナルとして使える。
-            logger.logCodeAutoRAGSkipped(
-                turnID: turnID,
-                reason: .truncatedToZero,
-                detail: "topScore=\(results.first.map { String(format: "%.2f", $0.score) } ?? "nil")"
-            )
-            return nil
+
+        // top1 が cap を単独で超えてて、かつ他に拾えた chunk が無いなら、せめて
+        // top1 を頭から切り詰めて注入する fallback を出す。すでに top1 自身は
+        // 大きすぎて入らなかったので `truncated` は true、`includedCount == 0`。
+        // top2+ から fit する chunk が拾えてた場合は無理に excerpt を入れない
+        // (情報量と一貫性のバランス)。
+        if includedCount == 0, let top = results.first {
+            return buildTruncatedFallback(turnID: turnID, top: top)
         }
 
+        // top1 単独で cap 超過したけど、他の chunk は拾えてるケース。RAG 主目的は
+        // 達成できてるので excerpt は追加しない。`truncated=true` で「拾えなかった
+        // 高スコア候補があった」事実だけログに残す。
         let text = lines.joined(separator: "\n")
         logger.logCodeAutoRAGInjected(
             turnID: turnID,
@@ -779,6 +870,54 @@ class ChatService: ObservableObject {
         )
         return text
     }
+
+    /// `codeAutoRAGCharLimit` を超えるサイズのチャンクしか拾えなかった場合の fallback。
+    /// トップ 1 件を「先頭 `fallbackHeadLines` 行 + 先頭 `fallbackHeadChars` 字」
+    /// に切り詰めて注入する。ヘッダに `[head excerpt only]` と明記して LLM 側に
+    /// 「これは先頭抜粋」と分かるようにする。`truncated_to_zero` の救済として
+    /// injected 経路で記録 (`isFallback: true`)。
+    private func buildTruncatedFallback(
+        turnID: UUID,
+        top: SearchResult
+    ) -> String? {
+        let headChars = Self.codeAutoRAGFallbackHeadChars
+        let headLines = Self.codeAutoRAGFallbackHeadLines
+        let truncatedContent = Self.headExcerpt(
+            top.content, maxLines: headLines, maxChars: headChars
+        )
+        let header = "--- \(top.relativePath) L\(top.startLine)-\(top.endLine) "
+            + "(score \(String(format: "%.2f", top.score)), head excerpt only) ---"
+        let intro = "Relevant code chunks for the user's question "
+            + "(auto-retrieved by semantic search, the top hit was too large so only "
+            + "its first \(headLines) lines are shown; call read_file for the rest):"
+        let text = [intro, header, truncatedContent].joined(separator: "\n")
+        AgentMetricsLogger.shared.logCodeAutoRAGInjected(
+            turnID: turnID,
+            chunkCount: 1,
+            charCount: text.count,
+            topScore: top.score,
+            truncated: true,
+            isFallback: true
+        )
+        return text
+    }
+
+    /// 文字列を先頭から `maxLines` 行 / `maxChars` 文字のうち**短い方**で切り詰めて
+    /// 返す。fallback 注入のサイズを安全側に倒すための二重制限。
+    private static func headExcerpt(_ content: String, maxLines: Int, maxChars: Int) -> String {
+        let lines = content.components(separatedBy: "\n")
+        let head = Array(lines.prefix(maxLines))
+        var headText = head.joined(separator: "\n")
+        if headText.count > maxChars {
+            headText = String(headText.prefix(maxChars))
+        }
+        return headText
+    }
+
+    /// fallback 注入時の先頭抜粋上限 (行数 / 文字数)。codex 助言で「N=80 はやや
+    /// 大きい、40-60 行 + 1500-2500 字」を採用。
+    private static let codeAutoRAGFallbackHeadLines = 50
+    private static let codeAutoRAGFallbackHeadChars = 2000
 
     private func buildGlobalContextPreassembly(
         sessionID: UUID,
