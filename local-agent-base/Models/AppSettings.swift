@@ -91,14 +91,28 @@ struct AppSettings: Codable {
     }
 
     init(from decoder: Decoder) throws {
+        // 全フィールドを `decodeIfPresent ?? デフォルト` で読む。1 フィールドでも
+        // 失敗すると `init(from:)` が throw して `AppSettingsService.load` が
+        // `settings = .default` で全体を巻き戻す挙動になっていた。例えば新しい enum 値
+        // が追加された後に古い YAML を開くと `embeddingModelVariant` で失敗 →
+        // `maxToolRounds: 50` も含めて全部 default に戻る、という事故が起きる。
+        // 各フィールドが個別にデフォルトに落ちるだけにして、無関係な設定が
+        // 巻き添えで消えないようにする。
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        baseDirectory = try c.decode(String.self, forKey: .baseDirectory)
-        uvPath = try c.decode(String.self, forKey: .uvPath)
-        mlxVenvPath = try c.decode(String.self, forKey: .mlxVenvPath)
-        statusBarDisplayMode = try c.decodeIfPresent(StatusBarDisplayMode.self, forKey: .statusBarDisplayMode) ?? .iconOnly
-        semanticSearchState = try c.decodeIfPresent(SemanticSearchState.self, forKey: .semanticSearchState) ?? .undecided
-        embeddingModelVariant = try c.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant) ?? .q4kM
-        maxToolRounds = try c.decodeIfPresent(Int.self, forKey: .maxToolRounds) ?? Self.defaultMaxToolRounds
+        baseDirectory = (try? c.decodeIfPresent(String.self, forKey: .baseDirectory))
+            .flatMap { $0 } ?? Self.defaultBaseDirectory
+        uvPath = (try? c.decodeIfPresent(String.self, forKey: .uvPath))
+            .flatMap { $0 } ?? Self.defaultUvPath
+        mlxVenvPath = (try? c.decodeIfPresent(String.self, forKey: .mlxVenvPath))
+            .flatMap { $0 } ?? Self.defaultMlxVenvPath
+        statusBarDisplayMode = (try? c.decodeIfPresent(StatusBarDisplayMode.self, forKey: .statusBarDisplayMode))
+            .flatMap { $0 } ?? .iconOnly
+        semanticSearchState = (try? c.decodeIfPresent(SemanticSearchState.self, forKey: .semanticSearchState))
+            .flatMap { $0 } ?? .undecided
+        embeddingModelVariant = (try? c.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant))
+            .flatMap { $0 } ?? .q4kM
+        maxToolRounds = (try? c.decodeIfPresent(Int.self, forKey: .maxToolRounds))
+            .flatMap { $0 } ?? Self.defaultMaxToolRounds
     }
 
     enum CodingKeys: String, CodingKey {
