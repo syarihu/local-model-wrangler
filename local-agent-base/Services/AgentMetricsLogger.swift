@@ -102,7 +102,7 @@ final class AgentMetricsLogger: ObservableObject {
     /// 増えてるか」が見える。
     func logCodeAutoRAGSkipped(turnID: UUID, reason: CodeAutoRAGSkipReason, detail: String? = nil) {
         let now = Date()
-        var parts: [String] = [
+        var parts = [
             "\(timeFormatter.string(from: now)) [auto_rag_skip] reason=\(reason.rawValue)"
         ]
         if let detail { parts.append("detail=\(detail)") }
