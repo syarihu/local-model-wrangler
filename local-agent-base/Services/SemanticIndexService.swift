@@ -527,22 +527,27 @@ class SemanticIndexService: ObservableObject {
         // (score desc, absolutePath asc, startLine asc) の複合キーで安定化する。
         scored.sort(by: Self.searchOrdering)
 
-        // 同一ファイル偏重抑制: 各ファイルで `maxPerFile` 件まで採用。`scored` は
+        // 処理順は **merge → cap → prefix(k)**:
+        // 隣接 chunk を merge してから per-file cap を適用しないと、`maxPerFile=1`
+        // のような厳しい cap で merge 候補が最初から捨てられて mergeAdjacent が
+        // 実質無効化される (codex 9 周目 High 指摘)。merge を先にしておけば、
+        // 同一ファイルの隣接 chunk は 1 件の merged 結果に集約され、cap の対象は
+        // 「離れた位置にある同一ファイル chunk」だけに絞れる。
+        let merged = mergeAdjacent ? mergeAdjacentChunks(scored) : scored
+
+        // 同一ファイル偏重抑制: 各ファイルで `maxPerFile` 件まで採用。`merged` は
         // 既にスコア降順なので、上位から順に拾えば各ファイル上位 N 件になる。
         var perFileCount: [String: Int] = [:]
         var capped: [(IndexedChunk, Float)] = []
-        for entry in scored {
+        for entry in merged {
             let cnt = perFileCount[entry.0.absolutePath] ?? 0
             if cnt >= maxPerFile { continue }
             perFileCount[entry.0.absolutePath] = cnt + 1
             capped.append(entry)
-            if capped.count >= k * 4 { break } // merge 段階の余裕を確保
+            if capped.count >= k { break }
         }
 
-        // 上位 k * 4 件を merge 候補として保持してから k で切るのは、merge が起きる
-        // と件数が減るため。たとえば k=5 を狙って merge 後 3 件に縮むのを避ける。
-        let merged = mergeAdjacent ? mergeAdjacentChunks(capped) : capped
-        let top = merged.prefix(k)
+        let top = capped.prefix(k)
         return top.map { chunk, score in
             SearchResult(
                 score: score,
