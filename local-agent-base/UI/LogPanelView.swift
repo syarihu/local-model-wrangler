@@ -44,6 +44,7 @@ struct LogPanelView: View {
     private static let maxHeight: Double = 600
 
     enum LogSource: Hashable {
+        case agent
         case chatServer
         case embeddingServer
         case mcp(String) // repoID
@@ -156,6 +157,7 @@ private struct LogSourcePicker: View {
 
     var body: some View {
         Picker("", selection: $selectedSource) {
+            Text("エージェント").tag(LogPanelView.LogSource.agent)
             Text("サーバー (chat)").tag(LogPanelView.LogSource.chatServer)
             Text("埋め込みサーバー").tag(LogPanelView.LogSource.embeddingServer)
             ForEach(mcpRepos, id: \.id) { repo in
@@ -187,12 +189,34 @@ private struct LogSummaryAndCopy: View {
 
     var body: some View {
         switch source {
+        case .agent:
+            AgentLogSummary()
         case .chatServer:
             ChatServerLogSummary(processManager: processManager)
         case .embeddingServer:
             EmbeddingServerLogSummary(embeddingServer: embeddingServer)
         case let .mcp(repoID):
             MCPLogSummary(mcpServerManager: mcpServerManager, repoID: repoID)
+        }
+    }
+}
+
+/// エージェントの tool 呼び出し / turn 要約専用ヘッダー。"Finder で開く" ボタンで
+/// `~/.local-agent-base/logs/agent.jsonl` を直接見せるオプションを提供する。
+private struct AgentLogSummary: View {
+    @ObservedObject var buffer: LogBuffer = AgentMetricsLogger.shared.logBuffer
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LogSummaryRow(lines: buffer.logLines)
+            Button {
+                AgentMetricsLogger.shared.revealLogFileInFinder()
+            } label: {
+                Image(systemName: "folder")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("agent.jsonl を Finder で表示")
         }
     }
 }
@@ -279,6 +303,8 @@ private struct LogContentPane: View {
 
     var body: some View {
         switch source {
+        case .agent:
+            AgentLogContent()
         case .chatServer:
             ChatServerLogContent(processManager: processManager)
         case .embeddingServer:
@@ -286,6 +312,13 @@ private struct LogContentPane: View {
         case let .mcp(repoID):
             MCPLogContent(mcpServerManager: mcpServerManager, repoID: repoID)
         }
+    }
+}
+
+private struct AgentLogContent: View {
+    @ObservedObject var buffer: LogBuffer = AgentMetricsLogger.shared.logBuffer
+    var body: some View {
+        LogScrollPane(lines: buffer.logLines, anchor: "agentLogTail")
     }
 }
 

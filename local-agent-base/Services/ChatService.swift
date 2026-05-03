@@ -210,6 +210,25 @@ class ChatService: ObservableObject {
             lines.append("- ALWAYS pass an ABSOLUTE path that is one of the listed paths above or a subpath under them.")
             lines.append("- NEVER pass relative paths like \".\", \"./src\", \"src/foo.swift\", or just a filename. Tools will reject them.")
             lines.append("- Do not guess at paths outside the listed targets. The user only granted access to the listed paths; reaching outside (e.g. ~/Desktop, ~/Documents) will fail with a macOS permission prompt and waste tool rounds.")
+            lines.append("")
+            lines.append("TOOL SELECTION RULES (follow strictly to save tool rounds and tokens):")
+            lines.append(
+                "1. CONCEPTUAL queries (\"auth flow\", \"where errors are logged\", "
+                    + "\"ログ出してる場所\", \"how does X work\") → call `semantic_search` FIRST. "
+                    + "It returns ranked snippets in one shot, often eliminating follow-up reads."
+            )
+            lines.append(
+                "2. EXACT-IDENTIFIER queries (known function name, error message, type name) "
+                    + "→ use `grep` for the literal string."
+            )
+            lines.append(
+                "3. `read_file` is a LAST RESORT — first narrow the target with `semantic_search` "
+                    + "or `grep`. Reading large files blindly burns context."
+            )
+            lines.append(
+                "4. If `semantic_search` is not in your available tools (embedding server off "
+                    + "or index empty), fall back to `grep` for both case 1 and case 2."
+            )
         }
 
         lines.append("Reply to the user concisely in Japanese.")
@@ -371,6 +390,9 @@ class ChatService: ObservableObject {
         isStreaming = true
         lastError = nil
         setPendingContinuation(sessionID: sessionID, value: false)
+        let turnStart = Date()
+        var rounds = 0
+        var lastFinalAnswer = ""
         defer {
             // 自分のターンが活きてる時だけ isStreaming を落とす。
             // キャンセル直後に新ターンが開始されてた場合、旧 defer が
@@ -379,6 +401,18 @@ class ChatService: ObservableObject {
                 isStreaming = false
             }
             finishTurn(sessionID: sessionID, turnID: turnID)
+            // 計測: 完了/中断のいずれの経路でもターン要約を必ず吐く。
+            // `displayedTotalContext` は LLM 側の usage 報告に基づく最新値。
+            let totalInputChars = session(id: sessionID)
+                .map { $0.messages.reduce(0) { $0 + $1.content.count } } ?? 0
+            AgentMetricsLogger.shared.logTurnSummary(
+                turnID: turnID,
+                toolRounds: rounds,
+                totalInputChars: totalInputChars,
+                finalAnswerChars: lastFinalAnswer.count,
+                totalContextTokens: BackendStatsService.shared.displayedTotalContext,
+                elapsedSeconds: Date().timeIntervalSince(turnStart)
+            )
         }
 
         // CLAUDE.md / AGENTS.md など Global Context の関連チャンクを最新ユーザー
@@ -423,7 +457,6 @@ class ChatService: ObservableObject {
         }
         let toolDefinitions: [[String: Any]]? = definitions.isEmpty ? nil : definitions
 
-        var rounds = 0
         while rounds < maxToolRounds {
             rounds += 1
 
@@ -471,11 +504,17 @@ class ChatService: ObservableObject {
             }
 
             if calls.isEmpty {
+                lastFinalAnswer = assistantMessage.content
                 return
             }
 
             assistantMessage.toolCalls = calls
-            await executeToolCalls(sessionID: sessionID, assistantID: assistantID, calls: calls)
+            await executeToolCalls(
+                sessionID: sessionID,
+                turnID: turnID,
+                assistantID: assistantID,
+                calls: calls
+            )
         }
 
         // Loop exited due to maxToolRounds — tool calls remain pending.
@@ -811,7 +850,12 @@ class ChatService: ObservableObject {
         }
     }
 
-    private func executeToolCalls(sessionID: UUID, assistantID: UUID, calls: [ToolInvocation]) async {
+    private func executeToolCalls(
+        sessionID: UUID,
+        turnID: UUID,
+        assistantID: UUID,
+        calls: [ToolInvocation]
+    ) async {
         let client = MCPClient.shared
         let mcpReady = client.isInitialized
 
@@ -846,21 +890,54 @@ class ChatService: ObservableObject {
                         args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
                     }
 
+                    // Builtin tools self-log via AgentMetricsLogger (consumes
+                    // `_turn_id`); MCP tools are logged here after the call.
                     if BuiltinToolProvider.handles(call.name) {
+                        args["_turn_id"] = turnID.uuidString
                         let result = await BuiltinToolProvider.callTool(name: call.name, arguments: args)
                         let isError = result.hasPrefix("Error:")
                         return ToolOutcome(callID: call.id, text: result, isError: isError)
                     }
 
+                    let mcpInputBytes = call.arguments.utf8.count
+                    let mcpStart = Date()
                     guard mcpReady else {
                         let err = "ツール '\(call.name)' を提供する MCP サーバーが起動していません"
+                        await AgentMetricsLogger.shared.logToolCall(
+                            turnID: turnID,
+                            toolName: call.name,
+                            inputBytes: mcpInputBytes,
+                            outputBytes: err.count,
+                            durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
+                            truncated: false,
+                            isError: true
+                        )
                         return ToolOutcome(callID: call.id, text: err, isError: true)
                     }
                     do {
                         let result = try await client.callTool(name: call.name, arguments: args)
+                        await AgentMetricsLogger.shared.logToolCall(
+                            turnID: turnID,
+                            toolName: call.name,
+                            inputBytes: mcpInputBytes,
+                            outputBytes: result.count,
+                            durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
+                            truncated: false,
+                            isError: false
+                        )
                         return ToolOutcome(callID: call.id, text: result, isError: false)
                     } catch {
-                        return ToolOutcome(callID: call.id, text: error.localizedDescription, isError: true)
+                        let msg = error.localizedDescription
+                        await AgentMetricsLogger.shared.logToolCall(
+                            turnID: turnID,
+                            toolName: call.name,
+                            inputBytes: mcpInputBytes,
+                            outputBytes: msg.count,
+                            durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
+                            truncated: false,
+                            isError: true
+                        )
+                        return ToolOutcome(callID: call.id, text: msg, isError: true)
                     }
                 }
             }

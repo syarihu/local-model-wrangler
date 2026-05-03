@@ -79,15 +79,18 @@ enum BuiltinToolProvider {
     static let semanticSearchTool = MCPTool(
         name: "semantic_search",
         description: """
-        Search indexed code by meaning rather than exact text. Use this for \
-        conceptual queries like "authentication flow", "cache implementation", \
-        or "where errors are logged" — including queries in Japanese. Returns \
-        ranked code chunks with file paths, line ranges, and content. Prefer \
-        this over grep when the user's intent is conceptual; prefer grep when \
-        you know an exact identifier. When you know the working directory \
-        you're operating in (e.g. a specific worktree), pass it as `target_hint` \
-        to limit the search to that target only — useful when multiple worktrees \
-        of the same repo are indexed and you only care about your own.
+        PREFERRED FIRST STEP for code exploration. Search indexed code by \
+        meaning rather than exact text. Use this BEFORE grep / read_file for \
+        any conceptual / "where is X" / "how does Y work" / "find the place \
+        that does Z" question — including queries in Japanese. Returns ranked \
+        code chunks with file paths, line ranges, and content, so you usually \
+        learn the relevant location AND its content in one call (no follow-up \
+        read_file needed for short snippets). Only fall back to grep when you \
+        already know the exact identifier or string to find. When you know the \
+        working directory you're operating in (e.g. a specific worktree), pass \
+        it as `target_hint` to limit the search to that target only — useful \
+        when multiple worktrees of the same repo are indexed and you only care \
+        about your own.
         """,
         inputSchema: [
             "type": "object",
@@ -133,7 +136,11 @@ enum BuiltinToolProvider {
             name: "read_file",
             description: """
             Read the contents of a file. `path` MUST be an absolute path \
-            inside one of the listed exploration targets.
+            inside one of the listed exploration targets. \
+            COST WARNING: this returns the full file (up to 32KB) and burns \
+            context fast. Before reading a large file, narrow your target with \
+            `semantic_search` (for conceptual lookups) or `grep` (for exact \
+            identifiers) so you read only what you actually need.
             """,
             inputSchema: [
                 "type": "object",
@@ -181,7 +188,13 @@ enum BuiltinToolProvider {
             description: """
             Search for a regex pattern inside file contents (like grep -rn). \
             `root_path` MUST be an absolute path inside one of the listed \
-            exploration targets.
+            exploration targets. \
+            USE FOR EXACT MATCHES ONLY: known identifiers, error strings, \
+            specific tokens. For conceptual / meaning-based queries ("auth \
+            flow", "where caching happens", "ログ出してる場所") use \
+            `semantic_search` instead — it returns ranked snippets in one \
+            call, while grep often gives many spurious hits that need \
+            follow-up read_file calls.
             """,
             inputSchema: [
                 "type": "object",
@@ -221,32 +234,64 @@ enum BuiltinToolProvider {
     }
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
+        let start = Date()
+        let turnID = (arguments["_turn_id"] as? String).flatMap(UUID.init(uuidString:))
+        let inputBytes = sanitizedInputBytes(arguments)
+
+        let raw: String
         if name == currentDatetimeTool.name {
-            return currentDatetimeOutput()
-        }
-        if BuiltinShellTools.handles(name) {
-            let raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
-            return truncateResult(raw)
-        }
-        if BuiltinWriteTools.handles(name) {
-            let raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
-            return truncateResult(raw)
-        }
-        if name == semanticSearchTool.name {
+            raw = currentDatetimeOutput()
+        } else if BuiltinShellTools.handles(name) {
+            raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
+        } else if BuiltinWriteTools.handles(name) {
+            raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
+        } else if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
             let k = (arguments["k"] as? Int) ?? 8
             let targetIDStrings = (arguments["_target_ids"] as? [String]) ?? []
             let targetHint = arguments["target_hint"] as? String
-            let raw = await callSemanticSearch(
+            raw = await callSemanticSearch(
                 query: query,
                 k: k,
                 targetIDStrings: targetIDStrings,
                 targetHint: targetHint
             )
-            return truncateResult(raw)
+        } else {
+            raw = dispatchTool(name: name, arguments: arguments)
         }
-        let raw = dispatchTool(name: name, arguments: arguments)
-        return truncateResult(raw)
+
+        let truncated = raw.count > maxResultChars
+        let result = truncated ? truncateResult(raw) : raw
+        let durationMs = Int(Date().timeIntervalSince(start) * 1000)
+        let isError = result.hasPrefix("Error:")
+
+        if let turnID {
+            await AgentMetricsLogger.shared.logToolCall(
+                turnID: turnID,
+                toolName: name,
+                inputBytes: inputBytes,
+                outputBytes: result.count,
+                durationMs: durationMs,
+                truncated: truncated,
+                isError: isError
+            )
+        }
+
+        return result
+    }
+
+    /// Compute the size the LLM "spent" on this tool call's arguments, excluding
+    /// runtime metadata that ChatService injects (`_turn_id`, `_target_ids`).
+    /// Without stripping, those keys inflate every measurement and make
+    /// before/after comparisons noisy.
+    private static func sanitizedInputBytes(_ arguments: [String: Any]) -> Int {
+        var clean = arguments
+        clean.removeValue(forKey: "_turn_id")
+        clean.removeValue(forKey: "_target_ids")
+        if let data = try? JSONSerialization.data(withJSONObject: clean) {
+            return data.count
+        }
+        return 0
     }
 
     @MainActor
