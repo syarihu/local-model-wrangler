@@ -24,6 +24,52 @@ struct PreassemblyContextRef: Identifiable, Hashable {
     var score: Float
 }
 
+/// auto-retry がどう着地したかを表す終端ラベル。`runConversation` の
+/// `exitReason` と相関するが「retry 視点での結末」を独立させる。`RecoveryMetadata`
+/// と JSONL `empty_response_auto_retry_resolved` の両方が共通参照する。
+enum AutoRetryOutcome: String {
+    /// 復帰した round で最終テキスト回答が出た。
+    case finalAnswer = "final_answer"
+    /// 復帰しきれずもう一度空応答が来た。
+    case emptyAgain = "empty_again"
+    /// turn 自体がキャンセルされた。
+    case cancelled
+    /// SSE / 通信エラーで終わった。
+    case error
+    /// retry 後も tool 連打で max_rounds を踏んだ。
+    case maxRounds = "max_rounds"
+}
+
+/// 自動再開 (auto-retry) で復帰した assistant 行に表示するバッジ用の投影データ。
+/// 真のソースは ChatService の per-turn auto-retry event log で、JSONL にも
+/// 別 kind (`empty_response_auto_retry` / `empty_response_auto_retry_resolved`) で
+/// 落ちている。
+///
+/// `eventID` は JSONL 上の event と同じ ID を持っていて、UI <-> JSONL <-> debug
+/// 取り出しの三方を一意に紐づけられる。`outcome` は projection 時点では nil で、
+/// turn 終了時に確定値で置き換わる (構造体は immutable なので新しい
+/// `RecoveryMetadata` を生成して assistant に再代入する)。
+struct RecoveryMetadata: Hashable {
+    /// per-turn の auto-retry event を一意に識別する ID。JSONL `retry_event_id`
+    /// と同じ値が入る。
+    let eventID: UUID
+    /// 空応答が起きた round (= retry を発火させた側)。
+    let triggerRound: Int
+    /// turn 終了時に確定する outcome。projection 時点では nil。
+    let outcome: AutoRetryOutcome?
+}
+
+/// `ChatMessage` の保存 role と payload 送信 role を分離するための明示マーカー。
+/// 現状は内部 nudge を `.system` で保存しつつ payload では `.user` で送る用途
+/// のみ想定。将来別のパターンが必要になったら新しい case を足して限定列挙の
+/// まま運用する (ChatRole? を全許容にしないことで、不正な組み合わせを型レベル
+/// で塞ぐ)。
+enum TransportRoleOverride: Equatable {
+    /// 保存 `.system` → payload `.user`。`ChatMessage` 側で role==.system の時
+    /// だけ受け付けるよう init で assert している。
+    case systemAsUser
+}
+
 /// メッセージは参照型 ObservableObject にして row 単位の購読範囲にする。
 /// ストリーミング token append (`message.content += text`) は session の
 /// `@Published var messages: [ChatMessage]` を発火させない (配列内 class ref が
@@ -46,6 +92,16 @@ final class ChatMessage: ObservableObject, Identifiable {
     /// チャンク参照。UI で「Context: ..」チップを出すために使う (ターンの最初の
     /// assistant placeholder にだけ付けて、ツールラウンド継続中は重複させない)。
     @Published var preassemblyContexts: [PreassemblyContextRef]?
+    /// payload 構築時に書き換えて送る role の限定マーカー (例: 内部 nudge を
+    /// `.system` で保存しつつ payload では `.user` で送る用途)。`buildPayloadMessages`
+    /// がこれを見て payload 上の role 文字列を変換する。
+    /// `nil` の通常メッセージは保存 role がそのまま payload role になる。
+    /// 不正組み合わせ (例: assistant role に systemAsUser を付ける) は init で
+    /// assertion 失敗にして dev で気づける形にしている。
+    let transportRoleOverride: TransportRoleOverride?
+    /// auto-retry 等の内部イベント由来でこの assistant に付ける UI バッジ情報。
+    /// ChatService が per-turn event log から projection として書き込む。
+    @Published var recoveryMetadata: RecoveryMetadata?
 
     init(
         id: UUID,
@@ -56,8 +112,21 @@ final class ChatMessage: ObservableObject, Identifiable {
         toolCalls: [ToolInvocation]? = nil,
         toolCallID: String? = nil,
         displayContent: String? = nil,
-        preassemblyContexts: [PreassemblyContextRef]? = nil
+        preassemblyContexts: [PreassemblyContextRef]? = nil,
+        transportRoleOverride: TransportRoleOverride? = nil,
+        recoveryMetadata: RecoveryMetadata? = nil
     ) {
+        // override の組み合わせガード。release ビルドでは assert は no-op だが、
+        // dev で「保存 role と override が噛み合ってない」呼び出しを早期に検知する。
+        if let override = transportRoleOverride {
+            switch override {
+            case .systemAsUser:
+                assert(
+                    role == .system,
+                    "transportRoleOverride=.systemAsUser requires stored role=.system, got \(role)"
+                )
+            }
+        }
         self.id = id
         self.role = role
         self.content = content
@@ -67,6 +136,8 @@ final class ChatMessage: ObservableObject, Identifiable {
         self.toolCallID = toolCallID
         self.displayContent = displayContent
         self.preassemblyContexts = preassemblyContexts
+        self.transportRoleOverride = transportRoleOverride
+        self.recoveryMetadata = recoveryMetadata
     }
 }
 

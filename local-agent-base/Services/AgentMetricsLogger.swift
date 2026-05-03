@@ -167,17 +167,76 @@ final class AgentMetricsLogger: ObservableObject {
     /// agent loop が tool を 1 回でも走らせた後にモデルが何も返さず止まるパターンを
     /// 救済するための retry をトリガしたタイミングで呼ぶ。再現頻度を後段で計測し、
     /// プロンプト改善 / モデル評価のシグナルにする。
-    func logEmptyResponseAutoRetry(turnID: UUID, roundIndex: Int) {
+    /// `retryEventID` は同じ retry サイクルの `_resolved` イベントと突き合わせ
+    /// できる UUID。`triggerRound` は `_resolved` 側のキー名と揃えてある。
+    func logEmptyResponseAutoRetry(
+        turnID: UUID,
+        retryEventID: UUID,
+        triggerRound: Int
+    ) {
         let now = Date()
         logBuffer.append(
-            "\(timeFormatter.string(from: now)) [auto_retry] empty_response round=\(roundIndex)"
+            "\(timeFormatter.string(from: now)) [auto_retry] empty_response round=\(triggerRound)"
         )
         let payload: [String: Any] = [
             "ts": isoFormatter.string(from: now),
             "kind": "empty_response_auto_retry",
             "turn_id": turnID.uuidString,
-            "round_index": roundIndex
+            "retry_event_id": retryEventID.uuidString,
+            "trigger_round": triggerRound
         ]
+        appendJSONL(payload: payload)
+    }
+
+    /// auto-retry が turn 終了時にどう着地したかを記録する。`logEmptyResponseAutoRetry`
+    /// で発火だけ捕えていた状態に対して、復帰の有無 (final_answer / empty_again /
+    /// cancelled / error / max_rounds) を後段で集計可能にするための対サイドイベント。
+    ///
+    /// `retryEventID` は発火側 (`empty_response_auto_retry`) と共通で、両イベントを
+    /// turn を跨いだ集計でも 1:1 に join できる。`retryRecovered` は「retry 自身が
+    /// 機能したか」を outcome (turn 終了経路) と独立して表す。`outcome == .maxRounds`
+    /// でも `retryRecovered == true` なら「retry は復帰したが loop が長く回って
+    /// 上限到達」と判別できる。
+    /// `resolvedRound` は `nil` のまま渡される場合がある (cancel / maxRounds で
+    /// 復帰 round が一度も開始されなかった等) — その時は JSONL から `resolved_round`
+    /// キー自体を省略して「未開始」を明示する (codex N-1)。
+    func logEmptyResponseAutoRetryResolved(
+        turnID: UUID,
+        retryEventID: UUID,
+        triggerRound: Int,
+        resolvedRound: Int?,
+        resolvedAssistantID: UUID?,
+        outcome: String,
+        retryRecovered: Bool
+    ) {
+        let now = Date()
+        var displayParts = [
+            "\(timeFormatter.string(from: now)) [auto_retry] resolved",
+            "trigger=\(triggerRound)",
+            "resolved=\(resolvedRound.map(String.init) ?? "-")",
+            "outcome=\(outcome)",
+            "recovered=\(retryRecovered)"
+        ]
+        if let resolvedAssistantID {
+            displayParts.append("assistant=\(resolvedAssistantID.uuidString.prefix(8))")
+        }
+        logBuffer.append(displayParts.joined(separator: " "))
+
+        var payload: [String: Any] = [
+            "ts": isoFormatter.string(from: now),
+            "kind": "empty_response_auto_retry_resolved",
+            "turn_id": turnID.uuidString,
+            "retry_event_id": retryEventID.uuidString,
+            "trigger_round": triggerRound,
+            "outcome": outcome,
+            "retry_recovered": retryRecovered
+        ]
+        if let resolvedRound {
+            payload["resolved_round"] = resolvedRound
+        }
+        if let resolvedAssistantID {
+            payload["resolved_assistant_id"] = resolvedAssistantID.uuidString
+        }
         appendJSONL(payload: payload)
     }
 

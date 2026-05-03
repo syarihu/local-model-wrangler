@@ -1578,6 +1578,9 @@ private struct MessageRowView: View {
                     .textSelection(.enabled)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let metadata = message.recoveryMetadata {
+                        AutoRetryRecoveryChip(metadata: metadata)
+                    }
                     if let contexts = message.preassemblyContexts, !contexts.isEmpty {
                         PreassemblyChip(contexts: contexts)
                     }
@@ -1689,6 +1692,51 @@ private struct ThinkingIndicator: View {
 /// ホバーするとどの CLAUDE.md/AGENTS.md からどの行範囲が使われたか tooltip で
 /// 出る。これでローカル LLM が preassembly に支えられて即答できたことが
 /// ユーザーに伝わる (Mac アプリの付加価値の見える化)。
+/// 「直前ラウンドが空応答だったので自動再開した」ことを assistant の上に
+/// 小さい capsule で見せる。データ源は `ChatMessage.recoveryMetadata` で、
+/// ChatService が auto-retry 復帰側の最も新しい assistant にだけ projection する。
+/// tool call を経由して復帰した場合でも最終可視 assistant に貼り直されるので、
+/// ユーザーには「retry が確定的に届いた行」だけがマークされる形になる。
+/// help (tooltip) では JSONL の `retry_event_id` と同じ ID を出して、UI 上の
+/// この行と JSONL `empty_response_auto_retry_resolved` を 1:1 で突合できる
+/// ようにする。
+private struct AutoRetryRecoveryChip: View {
+    let metadata: RecoveryMetadata
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.clockwise")
+                .font(.caption2)
+            Text("自動再開")
+                .font(.caption2)
+        }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.secondary.opacity(0.12))
+        .clipShape(Capsule())
+        .help(tooltipText)
+    }
+
+    private var tooltipText: String {
+        let prefix = "空応答 (round \(metadata.triggerRound)) を検出して自動的に会話を再開しました"
+        let outcomeLabel: String? = metadata.outcome.map { outcome in
+            switch outcome {
+            case .finalAnswer: return "最終回答に復帰"
+            case .emptyAgain: return "再度空応答 (復帰失敗)"
+            case .cancelled: return "ターンがキャンセルされました"
+            case .error: return "通信エラーで終了"
+            case .maxRounds: return "ラウンド上限に到達"
+            }
+        }
+        let idHint = " · event=\(metadata.eventID.uuidString.prefix(8))"
+        if let outcomeLabel {
+            return "\(prefix)\n結末: \(outcomeLabel)\(idHint)"
+        }
+        return prefix + idHint
+    }
+}
+
 private struct PreassemblyChip: View {
     let contexts: [PreassemblyContextRef]
 

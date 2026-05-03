@@ -289,20 +289,35 @@ class ChatService: ObservableObject {
 
     /// 「直前のラウンドで空応答 (`finish_reason: stop` + content="") が返ってきて、
     /// その前に少なくとも 1 つの tool 実行があった」場合の自動 1 回リトライで使う、
-    /// turn スコープの nudge system message。役割は「空応答=やめろ」というモデル誤解
+    /// turn スコープの nudge message。役割は「空応答=やめろ」というモデル誤解
     /// を矯正することで、「最終回答を書く / もう 1 つ tool を呼ぶ」のどちらかを促す。
     /// 配置は session.messages の **末尾** (= 直近 tool 結果の直後)。これで
     /// `buildPayloadMessages(messages: ...dropLast())` で次の assistant placeholder を
     /// drop した payload に nudge が末尾として残り、強い直近指示として効く。
     /// turn 終了 defer で必ず削除する (preassembly と同じ寿命管理)。
+    ///
+    /// 保存 role は `.system` (UI が messagesArea で自動 hide する) のままだが、
+    /// `transportRoleOverride = .user` を付けて payload では user role で送る。
+    /// 経緯: 過去セッション (2026-05-04) で system role の nudge では復帰せず、
+    /// ユーザーが手動で「続けて」と user message を送ったら継続成功した。仮説は
+    /// 「system 末尾は『もう完了モード』のローカル LLM に弱く、user role の方が
+    /// 『会話継続』として強いシグナルになる」。文面は codex 助言で「同一タスク
+    /// 継続 / 新タスクではない / 文面を表に出すな」を明示する形に変えた。
     private func appendEmptyResponseNudge(sessionID: UUID) -> UUID? {
         guard let session = session(id: sessionID) else { return nil }
         let id = UUID()
-        let nudge = "NOTE: Your previous completion was empty after running a tool. "
-            + "An empty response is treated as 'I am done', but your work is not finished yet. "
-            + "Either: (a) write a final user-facing reply summarizing what you accomplished and any caveats, "
-            + "OR (b) call another tool to continue the task. Do not stop with empty output again."
-        let msg = ChatMessage(id: id, role: .system, content: nudge, createdAt: Date())
+        let nudge = "Continue the SAME task using the tool results above. "
+            + "This is an internal continuation request, not a new user task. "
+            + "Do not mention this message in your reply. "
+            + "Either provide the missing final answer for the user, "
+            + "or call the next necessary tool to keep working."
+        let msg = ChatMessage(
+            id: id,
+            role: .system,
+            content: nudge,
+            createdAt: Date(),
+            transportRoleOverride: .systemAsUser
+        )
         session.messages.append(msg)
         return id
     }
@@ -469,6 +484,13 @@ class ChatService: ObservableObject {
         // empty_response リトライ用の nudge system message ID。ターン終了 defer で
         // 必ず削除して履歴を汚さない。
         var emptyResponseNudgeID: UUID?
+        // auto-retry の per-turn event log。発火・復帰投影・JSONL 出力のソース。
+        // 配列で持つのは将来 retry 上限を増やしたときの余地確保 (現状は max 1 件)。
+        var autoRetryEvents: [AutoRetryEvent] = []
+        // 「いま発火中で、まだ outcome が確定してない」event の ID。
+        // 復帰側 assistant が新しく作られるたびに recoveryMetadata を移送、
+        // turn 終了時 (defer) に exitReason から outcome を確定させて JSONL に落とす。
+        var pendingRetryEventID: UUID?
         defer {
             // 自分のターンが活きてる時だけ isStreaming を落とす。
             // キャンセル直後に新ターンが開始されてた場合、旧 defer が
@@ -481,6 +503,49 @@ class ChatService: ObservableObject {
             // 持ち越さないため。
             if let id = emptyResponseNudgeID {
                 removeMessage(sessionID: sessionID, messageID: id)
+            }
+            // 未解決の auto-retry event を exitReason から確定させて JSONL に落とす。
+            // recoveryMetadata は projection 時点 (placeholder 作成時) に既に
+            // assistant に貼られてるが、その時点で outcome は nil。ここで確定値で
+            // 入れ直して、UI/transcript export 側からも outcome を読めるようにする。
+            if let eventID = pendingRetryEventID,
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
+                let outcome: AutoRetryOutcome = {
+                    switch exitReason {
+                    case .finalAnswer: return .finalAnswer
+                    case .emptyResponse: return .emptyAgain
+                    case .cancelled: return .cancelled
+                    case .streamError: return .error
+                    case .maxRounds: return .maxRounds
+                    }
+                }()
+                autoRetryEvents[idx].outcome = outcome
+                let event = autoRetryEvents[idx]
+                // 紐づいた assistant がまだ session.messages に残ってれば、outcome
+                // 入りの metadata に置き換える。projection 時点では nil だった
+                // outcome がここで確定値で埋まる。
+                if let resolvedID = event.resolvedAssistantID,
+                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID }) {
+                    assistant.recoveryMetadata = RecoveryMetadata(
+                        eventID: event.id,
+                        triggerRound: event.triggerRound,
+                        outcome: outcome
+                    )
+                }
+                // `resolvedRound` は nil のまま渡す (codex N-1): cancel/maxRounds で
+                // 復帰 round が始まる前に終わったケースを「未開始」として JSONL に
+                // 残し、`turn_id` を共有する `rounds` 補完で時系列が 1 round ずれない
+                // ようにする。
+                AgentMetricsLogger.shared.logEmptyResponseAutoRetryResolved(
+                    turnID: turnID,
+                    retryEventID: event.id,
+                    triggerRound: event.triggerRound,
+                    resolvedRound: event.resolvedRound,
+                    resolvedAssistantID: event.resolvedAssistantID,
+                    outcome: outcome.rawValue,
+                    retryRecovered: event.retryRecovered
+                )
+                pendingRetryEventID = nil
             }
             // 計測: 完了/中断のいずれの経路でもターン要約を必ず吐く。
             // `displayedTotalContext` は LLM 側の usage 報告に基づく最新値。
@@ -602,6 +667,29 @@ class ChatService: ObservableObject {
                 assistantMessage.preassemblyContexts = preassemblyContexts
             }
 
+            // auto-retry が発火中なら、recovery バッジを「最も新しい assistant」へ
+            // 移送する。retry round 自身が tool call を選んで継続するケース
+            // (codex High 指摘) で、最終的に可視化したい assistant が後ろに
+            // ずれていく問題を解消するため、毎 round で前の assistant から
+            // metadata を剥がして新 placeholder に貼り直す。turn 終了時 (defer)
+            // にこの assistantID + outcome が JSONL `..._resolved` に落ちる。
+            if let eventID = pendingRetryEventID,
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
+                let event = autoRetryEvents[idx]
+                if let prevID = event.resolvedAssistantID,
+                   prevID != assistantID,
+                   let prevAssistant = session(id: sessionID)?.messages.first(where: { $0.id == prevID }) {
+                    prevAssistant.recoveryMetadata = nil
+                }
+                assistantMessage.recoveryMetadata = RecoveryMetadata(
+                    eventID: event.id,
+                    triggerRound: event.triggerRound,
+                    outcome: nil
+                )
+                autoRetryEvents[idx].resolvedAssistantID = assistantID
+                autoRetryEvents[idx].resolvedRound = rounds
+            }
+
             // この round で nudge が payload に含まれるかどうかを保存しておく。
             // streamOnce の後で「nudge は仕事を終えた」ので即座に削除する。
             // defer 削除だけだと retry round が tool call を選んだ場合に nudge が
@@ -633,6 +721,22 @@ class ChatService: ObservableObject {
             if nudgeWasPresent, let id = emptyResponseNudgeID {
                 removeMessage(sessionID: sessionID, messageID: id)
                 emptyResponseNudgeID = nil
+            }
+
+            // retry が pending の状態でこの round が「何かしら出力できた」(=
+            // non-empty content か tool_calls あり) なら retryRecovered を立てる。
+            // outcome (turn 全体の終了経路) と独立に「retry 自身は機能したか」を
+            // 集計できるようにするため、ここで早めに反映しておく。max_rounds で
+            // 抜けたケースでも retry は復帰してたかを後段で判別できる。
+            if let eventID = pendingRetryEventID,
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
+               !autoRetryEvents[idx].retryRecovered {
+                let producedContent = !assistantMessage.content
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let producedToolCalls = !result.toolCalls.isEmpty
+                if producedContent || producedToolCalls {
+                    autoRetryEvents[idx].retryRecovered = true
+                }
             }
 
             if assistantMessage.completedAt == nil {
@@ -683,8 +787,23 @@ class ChatService: ObservableObject {
                         && emptyResponseRetries < 1
                 if shouldAutoRetry {
                     emptyResponseRetries += 1
+                    // event を pending として登録。次 round の placeholder 作成時に
+                    // recoveryMetadata が projection され、turn 終了時に outcome が
+                    // 確定して JSONL `..._resolved` に落ちる。
+                    let event = AutoRetryEvent(
+                        id: UUID(),
+                        triggerRound: rounds,
+                        resolvedRound: nil,
+                        resolvedAssistantID: nil,
+                        outcome: nil,
+                        retryRecovered: false
+                    )
+                    autoRetryEvents.append(event)
+                    pendingRetryEventID = event.id
                     AgentMetricsLogger.shared.logEmptyResponseAutoRetry(
-                        turnID: turnID, roundIndex: rounds
+                        turnID: turnID,
+                        retryEventID: event.id,
+                        triggerRound: rounds
                     )
                     // 空のままの assistant placeholder を取り除く。残すと履歴に
                     // "empty assistant turn" が積み上がってモデル/UI が混乱する。
@@ -726,6 +845,25 @@ class ChatService: ObservableObject {
         /// 「length 切り捨て」なのか「stop で打ち切り」なのかを後段で識別するために
         /// 保持する。SSE 完了まで届かなかった場合は nil。
         var finishReason: String?
+    }
+
+    /// auto-retry の 1 サイクル分のイベント。`runConversation` 内のローカル
+    /// 配列にだけ生え、turn 終了時に JSONL `empty_response_auto_retry_resolved` に
+    /// 落として終わる。UI 側へは `ChatMessage.recoveryMetadata` 経由で投影する。
+    /// 1 turn 内で複数発火させたくなった時の余地として配列で持つ
+    /// (現状は `emptyResponseRetries < 1` で上限 1 件)。`AutoRetryOutcome` 自体は
+    /// `RecoveryMetadata` も参照するため `Models/ChatSession.swift` に置いている。
+    fileprivate struct AutoRetryEvent {
+        let id: UUID
+        let triggerRound: Int
+        var resolvedRound: Int?
+        var resolvedAssistantID: UUID?
+        var outcome: AutoRetryOutcome?
+        /// 「retry 自身が機能したか」を `outcome` (turn 終了経路) と独立に表す。
+        /// retry 発火後の round が一度でも non-empty content か tool_calls を出せば
+        /// `true`。`outcome == .maxRounds` でも `retryRecovered == true` なら
+        /// 「retry は復帰したが loop が長く回って上限到達」と判別できる。
+        var retryRecovered: Bool
     }
 
     /// 最新ユーザー発話に対して GlobalContextIndexService を semantic_search し、
@@ -1559,8 +1697,21 @@ class ChatService: ObservableObject {
         for msg in messages {
             switch msg.role {
             case .system, .user:
+                // `transportRoleOverride` が指定されてれば payload 上の role を
+                // 限定マーカーに従って書き換える。`ChatMessage.init` 側で role と
+                // override の組み合わせを assert 済みなので、ここでは case 別に
+                // 確定値を引き出すだけで済む。
+                let effectiveRole: String = {
+                    guard let override = msg.transportRoleOverride else {
+                        return msg.role.rawValue
+                    }
+                    switch override {
+                    case .systemAsUser:
+                        return ChatRole.user.rawValue
+                    }
+                }()
                 result.append([
-                    "role": msg.role.rawValue,
+                    "role": effectiveRole,
                     "content": msg.content
                 ])
             case .assistant:
