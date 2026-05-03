@@ -410,6 +410,8 @@ class ChatService: ObservableObject {
         // 既定値は cancelled。各 return 経路 / ループ末尾で適切な値に上書きしてから
         // return / 抜ける。defer はこの最終値を turn_summary に流す。
         var exitReason: AgentMetricsLogger.TurnExitReason = .cancelled
+        // 最後の streamOnce が返した finish_reason を保持して turn_summary に出す。
+        var lastFinishReason: String?
         defer {
             // 自分のターンが活きてる時だけ isStreaming を落とす。
             // キャンセル直後に新ターンが開始されてた場合、旧 defer が
@@ -427,6 +429,7 @@ class ChatService: ObservableObject {
                 toolRounds: rounds,
                 configuredMaxToolRounds: configuredMaxToolRounds,
                 exitReason: exitReason,
+                lastFinishReason: lastFinishReason,
                 totalInputChars: totalInputChars,
                 finalAnswerChars: lastFinalAnswer.count,
                 totalContextTokens: BackendStatsService.shared.displayedTotalContext,
@@ -504,6 +507,9 @@ class ChatService: ObservableObject {
                 toolDefinitions: toolDefinitions,
                 preassembly: preassembly
             )
+            if let reason = result.finishReason {
+                lastFinishReason = reason
+            }
 
             if assistantMessage.completedAt == nil {
                 assistantMessage.completedAt = Date()
@@ -556,6 +562,11 @@ class ChatService: ObservableObject {
     private struct StreamResult {
         var toolCalls: [ToolInvocation] = []
         var error: String?
+        /// llama-server / mlx_proxy が返す `finish_reason`
+        /// (`stop` / `length` / `tool_calls` 等)。`empty_response` 経路で抜けた時に
+        /// 「length 切り捨て」なのか「stop で打ち切り」なのかを後段で識別するために
+        /// 保持する。SSE 完了まで届かなかった場合は nil。
+        var finishReason: String?
     }
 
     /// 最新ユーザー発話に対して GlobalContextIndexService を semantic_search し、
@@ -695,6 +706,7 @@ class ChatService: ObservableObject {
         )
         output.error = consumed.error
         output.toolCalls = consumed.toolCalls
+        output.finishReason = consumed.finishReason
 
         // ストリームが空のまま終了するケース (HTTP エラーで即 finish 等) でも
         // 必ずクリアして UI を「待ち」状態のままにしないようにする。
@@ -787,6 +799,10 @@ class ChatService: ObservableObject {
                         totalTokens: total
                     )
                 }
+            case let .finishReason(reason):
+                // 最後の finishReason だけが意味を持つ (ツール呼び出し中の中間
+                // finish_reason は来ない想定だが、念のため上書きしていく)。
+                output.finishReason = reason
             case let .error(message):
                 output.error = message
                 await flush(force: true)
@@ -815,6 +831,7 @@ class ChatService: ObservableObject {
         case contentDelta(String)
         case toolCallDelta([StreamChunk.ToolCallDelta])
         case usage(prompt: Int, completion: Int, total: Int)
+        case finishReason(String)
         case error(String)
     }
 
@@ -868,6 +885,9 @@ class ChatService: ObservableObject {
                         }
                         if let calls = choice.delta?.tool_calls, !calls.isEmpty {
                             continuation.yield(.toolCallDelta(calls))
+                        }
+                        if let reason = choice.finish_reason, !reason.isEmpty {
+                            continuation.yield(.finishReason(reason))
                         }
                     }
                     continuation.finish()

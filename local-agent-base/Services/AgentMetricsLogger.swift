@@ -138,6 +138,7 @@ final class AgentMetricsLogger: ObservableObject {
         toolRounds: Int,
         configuredMaxToolRounds: Int,
         exitReason: TurnExitReason,
+        lastFinishReason: String?,
         totalInputChars: Int,
         finalAnswerChars: Int,
         totalContextTokens: Int?,
@@ -146,10 +147,13 @@ final class AgentMetricsLogger: ObservableObject {
         let now = Date()
         var parts: [String] = [
             "\(timeFormatter.string(from: now)) [turn] rounds=\(toolRounds)/\(configuredMaxToolRounds)",
-            "exit=\(exitReason.rawValue)",
-            "inputChars=\(totalInputChars)",
-            "answerChars=\(finalAnswerChars)"
+            "exit=\(exitReason.rawValue)"
         ]
+        if let lastFinishReason {
+            parts.append("finish=\(lastFinishReason)")
+        }
+        parts.append("inputChars=\(totalInputChars)")
+        parts.append("answerChars=\(finalAnswerChars)")
         if let totalContextTokens {
             parts.append("ctxTokens=\(totalContextTokens)")
         }
@@ -168,6 +172,12 @@ final class AgentMetricsLogger: ObservableObject {
             "total_input_chars": totalInputChars,
             "final_answer_chars": finalAnswerChars
         ]
+        if let lastFinishReason {
+            // 最後のラウンドで llama-server が返した `finish_reason`
+            // (`stop` / `length` / `tool_calls` 等)。`exit_reason: empty_response`
+            // と組み合わせて「context length 切り捨て」「stop で打ち切り」を判別。
+            payload["last_finish_reason"] = lastFinishReason
+        }
         if let totalContextTokens {
             payload["total_context_tokens"] = totalContextTokens
         }
