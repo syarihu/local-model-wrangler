@@ -122,7 +122,7 @@ class ChatService: ObservableObject {
 
     private func setPendingContinuation(sessionID: UUID, value: Bool) {
         guard let session = session(id: sessionID) else { return }
-        session.pendingContinuation = value
+        session.turnState.pendingContinuation = value
     }
 
     @discardableResult
@@ -130,8 +130,8 @@ class ChatService: ObservableObject {
         let turnID = UUID()
         activeTurnID = turnID
         guard let session = session(id: sessionID) else { return turnID }
-        session.currentTurnStartedAt = Date()
-        session.lastTurnElapsed = nil
+        session.turnState.currentTurnStartedAt = Date()
+        session.turnState.lastTurnElapsed = nil
         BackendStatsService.shared.startTurn()
         return turnID
     }
@@ -142,10 +142,10 @@ class ChatService: ObservableObject {
     private func finishTurn(sessionID: UUID, turnID: UUID) {
         guard activeTurnID == turnID else { return }
         guard let session = session(id: sessionID) else { return }
-        if let startedAt = session.currentTurnStartedAt {
-            session.lastTurnElapsed = Date().timeIntervalSince(startedAt)
+        if let startedAt = session.turnState.currentTurnStartedAt {
+            session.turnState.lastTurnElapsed = Date().timeIntervalSince(startedAt)
         }
-        session.currentTurnStartedAt = nil
+        session.turnState.currentTurnStartedAt = nil
         activeTurnID = nil
     }
 
@@ -599,7 +599,7 @@ class ChatService: ObservableObject {
         // 旧ターンが非同期に走ってる間に新ターンが session.awaitingFirstByteSince
         // をセットしたあと、こっちが上書き / クリアしないように turnID で守る。
         if activeTurnID == turnID {
-            session.awaitingFirstByteSince = Date()
+            session.turnState.awaitingFirstByteSince = Date()
         }
 
         // SSE 消費ループは MainActor から逃がす。旧実装は streamOnce 自体が
@@ -625,7 +625,7 @@ class ChatService: ObservableObject {
         // 必ずクリアして UI を「待ち」状態のままにしないようにする。
         // ただし新ターンに切り替わってる場合は触らない (race ガード)。
         if activeTurnID == turnID {
-            session.awaitingFirstByteSince = nil
+            session.turnState.awaitingFirstByteSince = nil
         }
 
         return output
@@ -671,8 +671,8 @@ class ChatService: ObservableObject {
                 if needsClearFirstByte,
                    service.activeTurnID == turnID,
                    let session = service.session(id: sessionID),
-                   session.awaitingFirstByteSince != nil {
-                    session.awaitingFirstByteSince = nil
+                   session.turnState.awaitingFirstByteSince != nil {
+                    session.turnState.awaitingFirstByteSince = nil
                 }
             }
             clearedFirstByte = true

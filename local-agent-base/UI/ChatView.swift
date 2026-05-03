@@ -106,14 +106,16 @@ struct ChatView: View {
                     serverStatusBar
                     Divider()
                     messagesArea(session: session)
-                    if let startedAt = session.currentTurnStartedAt {
-                        Divider()
-                        liveTurnTimer(startedAt: startedAt)
-                    }
-                    if session.pendingContinuation, !chatService.isStreaming {
-                        Divider()
-                        continuationBanner(session: session)
-                    }
+                    // turn 進行状態 (タイマー / 継続バナー) は `ChatTurnState` を
+                    // 単独で観測する小さい view にまとめる。`session.turnState.X`
+                    // の更新で `ObservingSession` 全体 (= `messagesArea` の
+                    // displayMessages 再構築を含む) を再評価しないために分離。
+                    TurnChromeView(
+                        turnState: session.turnState,
+                        isStreaming: chatService.isStreaming,
+                        maxToolRounds: chatService.maxToolRounds,
+                        onContinue: { continueConversation(session: session) }
+                    )
                     Divider()
                     targetBar(session: session)
                     StatsBarView()
@@ -165,28 +167,6 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-    }
-
-    private func continuationBanner(session: ChatSession) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.circle")
-                .foregroundColor(.orange)
-                .font(.caption)
-            Text("ツール呼び出しが上限 (\(chatService.maxToolRounds) 回) に達しました")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-            Button {
-                continueConversation(session: session)
-            } label: {
-                Label("続ける", systemImage: "arrow.right.circle.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.08))
     }
 
     private func continueConversation(session: ChatSession) {
@@ -358,8 +338,6 @@ struct ChatView: View {
                 continue
             }
         }
-        let showFinalFooter = !chatService.isStreaming && session.lastTurnElapsed != nil
-
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -372,13 +350,18 @@ struct ChatView: View {
                             message: message,
                             isStreaming: chatService.isStreaming,
                             isLastAssistant: message.id == lastAssistantID,
-                            session: session
+                            turnState: session.turnState
                         )
                         .id(message.id)
                     }
-                    if showFinalFooter, let elapsed = session.lastTurnElapsed {
-                        finalTurnFooter(elapsed: elapsed)
-                    }
+                    // 「合計 X.Xs」フッタは `turnState.lastTurnElapsed` だけを購読する
+                    // 小さい view に閉じ込める。`session.messages` の append で
+                    // ObservingSession が再評価されても displayMessages の再構築だけで
+                    // 済み、フッタ自身の更新は turnState 経由で独立して行われる。
+                    FinalTurnFooterView(
+                        turnState: session.turnState,
+                        isStreaming: chatService.isStreaming
+                    )
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding()
@@ -498,36 +481,6 @@ struct ChatView: View {
             .shadow(color: Color.black.opacity(0.15), radius: 4, y: 2)
         }
         .buttonStyle(.plain)
-    }
-
-    private func liveTurnTimer(startedAt: Date) -> some View {
-        // 表示は %.1fs 粒度でしか変わらないので、100ms 毎に redraw しても見た目が
-        // 変わらず再評価コストだけかかる。0.5s 間隔で十分自然に動いて見える。
-        TimelineView(.periodic(from: startedAt, by: 0.5)) { context in
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("実行中… \(formatElapsed(context.date.timeIntervalSince(startedAt)))")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .background(Color.accentColor.opacity(0.06))
-        }
-    }
-
-    private func finalTurnFooter(elapsed: TimeInterval) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark.seal.fill")
-                .foregroundColor(.green)
-                .font(.caption2)
-            Text("合計 \(formatElapsed(elapsed))")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-        }
-        .padding(.top, 4)
     }
 
     private func toolCallView(_ call: ToolInvocation) -> some View {
@@ -853,16 +806,109 @@ struct ChatView: View {
         }
         return model.id
     }
+}
 
-    private func formatElapsed(_ seconds: TimeInterval) -> String {
-        if seconds < 1.0 {
-            return "\(Int((seconds * 1000).rounded()))ms"
-        } else if seconds < 60 {
-            return String(format: "%.1fs", seconds)
-        } else {
-            let minutes = Int(seconds) / 60
-            let remaining = seconds - Double(minutes * 60)
-            return String(format: "%dm %.1fs", minutes, remaining)
+/// `ms` / `s` / `m s` の単位で経過時間を表示する。`TurnChromeView` 等の
+/// fileprivate サブ view からも使えるように ChatView の外に出してある。
+private func formatTurnElapsed(_ seconds: TimeInterval) -> String {
+    if seconds < 1.0 {
+        return "\(Int((seconds * 1000).rounded()))ms"
+    } else if seconds < 60 {
+        return String(format: "%.1fs", seconds)
+    } else {
+        let minutes = Int(seconds) / 60
+        let remaining = seconds - Double(minutes * 60)
+        return String(format: "%dm %.1fs", minutes, remaining)
+    }
+}
+
+/// `messagesArea` の下に挟まる「実行中… X.Xs」と「ツール呼び出し上限到達」
+/// バナー。両方とも `ChatTurnState` だけを購読し、`ChatSession` 全体や
+/// `messages` の変更には反応しない。`session.messages.append` で
+/// `ObservingSession` が再評価されるときも、この view の購読は別系統なので
+/// 不要な再評価が伝播しない。
+private struct TurnChromeView: View {
+    @ObservedObject var turnState: ChatTurnState
+    let isStreaming: Bool
+    let maxToolRounds: Int
+    let onContinue: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let startedAt = turnState.currentTurnStartedAt {
+                Divider()
+                LiveTurnTimerView(startedAt: startedAt)
+            }
+            if turnState.pendingContinuation, !isStreaming {
+                Divider()
+                continuationBanner
+            }
+        }
+    }
+
+    private var continuationBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle")
+                .foregroundColor(.orange)
+                .font(.caption)
+            Text("ツール呼び出しが上限 (\(maxToolRounds) 回) に達しました")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Button {
+                onContinue()
+            } label: {
+                Label("続ける", systemImage: "arrow.right.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.08))
+    }
+}
+
+/// 「実行中… X.Xs」をターン開始時刻基準で 0.5s ごとに更新する。`startedAt`
+/// だけを `let` で受けるので `TimelineView` の周期更新がこの view に閉じる。
+private struct LiveTurnTimerView: View {
+    let startedAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 0.5)) { context in
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("実行中… \(formatTurnElapsed(context.date.timeIntervalSince(startedAt)))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Color.accentColor.opacity(0.06))
+        }
+    }
+}
+
+/// `messagesArea` の `LazyVStack` 末尾に表示する「合計 X.Xs」フッタ。
+/// `ChatTurnState` を直接購読し、`session.messages` の append で
+/// `ObservingSession` 全体が再評価されてもこの view は影響を受けない (逆も同じ)。
+private struct FinalTurnFooterView: View {
+    @ObservedObject var turnState: ChatTurnState
+    let isStreaming: Bool
+
+    var body: some View {
+        if !isStreaming, let elapsed = turnState.lastTurnElapsed {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundColor(.green)
+                    .font(.caption2)
+                Text("合計 \(formatTurnElapsed(elapsed))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .padding(.top, 4)
         }
     }
 }
@@ -1454,11 +1500,11 @@ private struct MessageRowView: View {
     @ObservedObject var message: ChatMessage
     let isStreaming: Bool
     let isLastAssistant: Bool
-    /// `ThinkingIndicator` に渡すための session 参照。`@ObservedObject` ではなく
-    /// `let` で受けることで、`session.awaitingFirstByteSince` 等が変わっても
+    /// `ThinkingIndicator` に渡すための turnState 参照。`@ObservedObject` では
+    /// なく `let` で受けることで、`turnState.awaitingFirstByteSince` 等が変わっても
     /// この row 自身は再評価されない (子の `ThinkingIndicator` だけが observe する)。
     /// クラス参照は同一性で比較されるので SwiftUI 的にも値の差分は出ない。
-    let session: ChatSession
+    let turnState: ChatTurnState
 
     var body: some View {
         // 旧コードは body 評価ごとに `message.content.trimmingCharacters(...)` で
@@ -1489,7 +1535,7 @@ private struct MessageRowView: View {
                     }
 
                     if isThinking {
-                        ThinkingIndicator(session: session)
+                        ThinkingIndicator(turnState: turnState)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(Color.secondary.opacity(0.1))
@@ -1524,8 +1570,8 @@ private struct MessageRowView: View {
     }
 }
 
-/// 「考え中…」インジケータ。`session.awaitingFirstByteSince` を自前で
-/// `@ObservedObject` で購読することで、`MessageRowView` 自体は session 変化に
+/// 「考え中…」インジケータ。`turnState.awaitingFirstByteSince` を自前で
+/// `@ObservedObject` で購読することで、`MessageRowView` 自体は turnState 変化に
 /// 反応せず、変わったのが「考え中」状態だけのときに会話リスト全体を
 /// 再評価しないようにする (購読範囲をこのインジケータに閉じる)。
 ///
@@ -1534,12 +1580,12 @@ private struct MessageRowView: View {
 /// 閾値到達までは静的表示のままにして、その間 `TimelineView` の periodic
 /// 駆動を走らせない (見た目が変わらないのに 0.5s 刻みで body 評価する無駄を回避)。
 private struct ThinkingIndicator: View {
-    @ObservedObject var session: ChatSession
+    @ObservedObject var turnState: ChatTurnState
 
     static let promptProcessingThreshold: TimeInterval = 60
 
     var body: some View {
-        if let startedAt = session.awaitingFirstByteSince {
+        if let startedAt = turnState.awaitingFirstByteSince {
             ActiveIndicator(startedAt: startedAt)
         } else {
             Self.staticLabel
