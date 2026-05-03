@@ -154,7 +154,12 @@ enum BuiltinToolProvider {
             name: "search_files",
             description: """
             Search for files matching a glob pattern. `root_path` MUST be an \
-            absolute path inside one of the listed exploration targets.
+            absolute path inside one of the listed exploration targets. \
+            DO NOT REPEAT a failing pattern: if a previous call returned \
+            "No matches found.", the same `pattern` + `root_path` combination \
+            will not match this turn either. Either broaden the pattern \
+            (`**/*.<ext>` or `*<keyword>*`), pick a different `root_path`, or \
+            switch to `semantic_search` for conceptual lookups.
             """,
             inputSchema: [
                 "type": "object",
@@ -171,7 +176,11 @@ enum BuiltinToolProvider {
             description: """
             Search for files whose names match a regex pattern. `root_path` \
             MUST be an absolute path inside one of the listed exploration \
-            targets.
+            targets. \
+            DO NOT REPEAT a failing regex: if a previous call returned \
+            "No matches found.", the same regex will not match this turn \
+            either. Loosen the regex or switch to `semantic_search` for \
+            conceptual lookups.
             """,
             inputSchema: [
                 "type": "object",

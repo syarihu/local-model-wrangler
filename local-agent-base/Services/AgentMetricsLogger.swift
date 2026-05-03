@@ -52,16 +52,20 @@ final class AgentMetricsLogger: ObservableObject {
         outputBytes: Int,
         durationMs: Int,
         truncated: Bool,
-        isError: Bool
+        isError: Bool,
+        suppressedReason: String? = nil
     ) {
         let now = Date()
         let truncFlag = truncated ? " [TRUNC]" : ""
-        let errFlag = isError ? " [ERR]" : ""
+        let suppressedFlag = suppressedReason.map { " [SUPPRESSED:\($0)]" } ?? ""
+        // 抑止イベントは「機械的にスキップ」したもので「ツールが Error を返した」
+        // のとは原因が違うので、表示でも別マーカーにして混同を避ける。
+        let errFlag = (isError && suppressedReason == nil) ? " [ERR]" : ""
         let display = "\(timeFormatter.string(from: now)) [tool] \(toolName) "
-            + "in=\(inputBytes)B out=\(outputBytes)B \(durationMs)ms\(truncFlag)\(errFlag)"
+            + "in=\(inputBytes)B out=\(outputBytes)B \(durationMs)ms\(truncFlag)\(errFlag)\(suppressedFlag)"
         logBuffer.append(display)
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "ts": isoFormatter.string(from: now),
             "kind": "tool_call",
             "turn_id": turnID.uuidString,
@@ -72,6 +76,45 @@ final class AgentMetricsLogger: ObservableObject {
             "truncated": truncated,
             "is_error": isError
         ]
+        if let suppressedReason {
+            payload["suppressed_reason"] = suppressedReason
+        }
+        appendJSONL(payload: payload)
+    }
+
+    /// Mutating ツール (Write / Edit / git_commit) の成功時、または保守的に
+    /// mutation 扱いした失敗時に per-turn dedup 履歴を全クリアした事実を記録
+    /// する。後段で「clear 直後に抑止が来たか」「clear 頻度が異常に高くないか」
+    /// 「保守的 clear のうち precondition だけで実害ゼロだった割合」を集計
+    /// できるようにするためのフック。
+    /// `wasError` は「成功 clear」と「保守的 error clear」を 1 ビットで分ける
+    /// フラグ、`reason` は error clear の細分類 (例: `precondition_failed`
+    /// / `user_rejected` / `commit_failed_after_possible_mutation`)。
+    func logToolHistoryCleared(
+        turnID: UUID,
+        byToolName: String,
+        wasError: Bool = false,
+        reason: String? = nil
+    ) {
+        let now = Date()
+        var displayParts = [
+            "\(timeFormatter.string(from: now)) [history_cleared]",
+            "by=\(byToolName)"
+        ]
+        if wasError { displayParts.append("error=true") }
+        if let reason { displayParts.append("reason=\(reason)") }
+        logBuffer.append(displayParts.joined(separator: " "))
+
+        var payload: [String: Any] = [
+            "ts": isoFormatter.string(from: now),
+            "kind": "tool_history_cleared",
+            "turn_id": turnID.uuidString,
+            "by_tool": byToolName,
+            "was_error": wasError
+        ]
+        if let reason {
+            payload["reason"] = reason
+        }
         appendJSONL(payload: payload)
     }
 

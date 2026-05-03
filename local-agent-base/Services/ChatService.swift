@@ -17,6 +17,14 @@ class ChatService: ObservableObject {
     /// 新しい UUID を割り当て、cleanup 系書き込みは「自分のターンと一致する時」
     /// だけ実行する。キャンセル時は `nil` にして旧ターンの defer を無効化する。
     private var activeTurnID: UUID?
+    /// ターン内で発行済みのツール呼び出し署名 → 結果テキスト。同じ呼び出しを
+    /// 何度も繰り返してコンテキストを溶かす挙動を抑止するための per-turn dedup
+    /// テーブル。ローカル LLM は失敗したり空振りした call を平気で再試行するので
+    /// (実測: list_directory 空結果 4 回 / search_files "No matches" 7 回)、
+    /// 2 回目以降は実行せずに「すでに呼んだ」エラーを返してモデルに進路変更を
+    /// 促す。`startTurn()` で新しい turnID 用エントリを作り、`finishTurn()` で
+    /// 削除して長寿命会話でもメモリが膨らまないようにする。
+    private var toolCallHistory: [UUID: [String: String]] = [:]
     /// 1 ターン (ユーザー発話 → 最終回答) で許容するツール呼び出しラウンド数。
     /// `AppSettings.maxToolRounds` から都度読む — 設定変更が即時反映される。
     /// ローカル LLM のクセに合わせて手動で広げたり縮めたりできるようにする。
@@ -129,6 +137,7 @@ class ChatService: ObservableObject {
     private func startTurn(sessionID: UUID) -> UUID {
         let turnID = UUID()
         activeTurnID = turnID
+        toolCallHistory[turnID] = [:]
         guard let session = session(id: sessionID) else { return turnID }
         session.turnState.currentTurnStartedAt = Date()
         session.turnState.lastTurnElapsed = nil
@@ -140,6 +149,10 @@ class ChatService: ObservableObject {
     /// defer や、新ターンに切り替わったあとの遅延書き込みが現在の状態を壊さないように
     /// するためのガード。
     private func finishTurn(sessionID: UUID, turnID: UUID) {
+        // dedup テーブルだけは「自分のターンが活きてるか」関係なく必ず掃除する。
+        // キャンセル経由で activeTurnID が nil になった場合でも、その旧 turnID 用
+        // エントリは長寿命会話の度に積み残るとリークになる。
+        toolCallHistory.removeValue(forKey: turnID)
         guard activeTurnID == turnID else { return }
         guard let session = session(id: sessionID) else { return }
         if let startedAt = session.turnState.currentTurnStartedAt {
@@ -867,17 +880,91 @@ class ChatService: ObservableObject {
             .first(where: { $0.id == sessionID })
             .map { Set($0.targetIDs) } ?? []
 
+        // Per-turn dedup: 同じ name + args の呼び出しが既に走っていたら短絡して
+        // モデルにエラーを返す。実測で list_directory 空結果や search_files
+        // "No matches found." を 4-7 回繰り返してコンテキスト溶かす挙動が確認
+        // されたので、2 回目以降は実行せず「やめろ」と教える。
+        // - 過去ラウンドの履歴 (`historyForTurn`) と
+        // - 同一バッチ内で先に検出済みの signature (`seenThisBatch`)
+        // 両方に当たって投入前に落とす。前者だけだと「並列で同じ read_file を 3 個」
+        // のような同ラウンド重複は防げない (実測で発生済み)。
+        var historyForTurn = toolCallHistory[turnID] ?? [:]
+        var sigByCallID: [String: String] = [:]
+        var nameByCallID: [String: String] = [:]
+        var seenThisBatch: Set<String> = []
+        var dupOutcomes: [(call: ToolInvocation, outcome: ToolOutcome)] = []
+        var toExecute: [ToolInvocation] = []
+        for call in calls {
+            let signature = canonicalToolSignature(name: call.name, argumentsJSON: call.arguments)
+            sigByCallID[call.id] = signature
+            nameByCallID[call.id] = call.name
+            let priorFromHistory = historyForTurn[signature]
+            let inSameBatch = seenThisBatch.contains(signature)
+            if priorFromHistory != nil || inSameBatch {
+                let scope = inSameBatch
+                    ? "earlier in this same parallel batch"
+                    : "earlier in this turn"
+                let priorChars = priorFromHistory?.count ?? 0
+                let priorChunk = priorChars > 0 ? " (prior result was \(priorChars) chars)" : ""
+                let msg = "Error: this exact \(call.name) call was already issued \(scope)"
+                    + "\(priorChunk). Do NOT repeat — refer to the prior tool result above. "
+                    + "If you need different information, change the arguments or pick a different tool."
+                let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
+                dupOutcomes.append((call: call, outcome: outcome))
+            } else {
+                seenThisBatch.insert(signature)
+                toExecute.append(call)
+            }
+        }
+
+        // Mixed batch (mutating + non-mutating) は完了順依存になる:
+        // 例えば `[Edit(X), read_file(X)]` を並列投入したとき、Edit が先に終わって
+        // history を clear しても、後から完了する read_file は pre-Edit 状態を読んで
+        // いた可能性がある。その stale な outcome を history に書き込むと、次ラウンド
+        // の同じ read_file を「重複」として誤抑止し古い値を返してしまう。
+        // 安全側に倒して、「mutating を含むバッチ」では non-mutating の outcome を
+        // 履歴に残さない (= 次ラウンドで再実行を許可する) 方針にする。
+        let batchHasMutation = toExecute.contains {
+            Self.mutatingToolNames.contains($0.name)
+        }
+
         // Append placeholders sequentially so the visual order matches the call order.
         var placeholders: [String: UUID] = [:]
         for call in calls {
             placeholders[call.id] = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
         }
 
+        // Resolve duplicate outcomes immediately (no actual tool work). Logged
+        // with `suppressed_reason: "duplicate_tool_call"` so jq can isolate
+        // dedup events from genuine tool errors.
+        for entry in dupOutcomes {
+            if let mid = placeholders[entry.outcome.callID] {
+                updateToolMessage(sessionID: sessionID, messageID: mid, content: entry.outcome.text)
+                attachToolResult(
+                    sessionID: sessionID,
+                    assistantID: assistantID,
+                    callID: entry.outcome.callID,
+                    result: entry.outcome.text,
+                    isError: true
+                )
+            }
+            AgentMetricsLogger.shared.logToolCall(
+                turnID: turnID,
+                toolName: entry.call.name,
+                inputBytes: 0,
+                outputBytes: entry.outcome.text.count,
+                durationMs: 0,
+                truncated: false,
+                isError: true,
+                suppressedReason: "duplicate_tool_call"
+            )
+        }
+
         // Run the calls in parallel. Builtin tools execute synchronously off the
         // MainActor (closure body is non-isolated); MCP calls await URLSession,
         // releasing the MainActor for parallel HTTP roundtrips.
         await withTaskGroup(of: ToolOutcome.self) { group in
-            for call in calls {
+            for call in toExecute {
                 group.addTask {
                     let argsData = call.arguments.data(using: .utf8) ?? Data()
                     var args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
@@ -942,6 +1029,42 @@ class ChatService: ObservableObject {
                 }
             }
             for await outcome in group {
+                let toolName = nameByCallID[outcome.callID]
+                let isMutating = toolName.map(Self.mutatingToolNames.contains) ?? false
+                let didMutateState = Self.didMutateState(
+                    toolName: toolName,
+                    isError: outcome.isError
+                )
+
+                // 状態変化を伴うツール (Write / Edit / git_commit) が成功した場合、
+                // または `git_commit` のように失敗時にも副作用がありうるツールが
+                // error を返した場合は、同 args の `read_file` や `git status` の
+                // 結果が変わりうるので、それ以前の dedup 履歴は信用できない。
+                // outcome 自身の signature はこの直後に再記録されるので連続実行は
+                // 引き続きブロックされる。
+                if didMutateState {
+                    historyForTurn.removeAll(keepingCapacity: true)
+                    let reason = Self.clearReason(
+                        toolName: toolName,
+                        isError: outcome.isError,
+                        outputText: outcome.text
+                    )
+                    AgentMetricsLogger.shared.logToolHistoryCleared(
+                        turnID: turnID,
+                        byToolName: toolName ?? "?",
+                        wasError: outcome.isError,
+                        reason: reason
+                    )
+                }
+
+                // Mixed batch のときは non-mutating outcome を永続化しない (race で
+                // pre-mutation な値を読んでた可能性があるため)。mutating 自身の
+                // 結果は信頼できるので残す。
+                if let sig = sigByCallID[outcome.callID] {
+                    if !batchHasMutation || isMutating {
+                        historyForTurn[sig] = outcome.text
+                    }
+                }
                 guard let mid = placeholders[outcome.callID] else { continue }
                 updateToolMessage(sessionID: sessionID, messageID: mid, content: outcome.text)
                 attachToolResult(
@@ -953,6 +1076,93 @@ class ChatService: ObservableObject {
                 )
             }
         }
+        toolCallHistory[turnID] = historyForTurn
+    }
+
+    /// ファイルシステム / git 状態を変化させうるツールの名前。これらが走った
+    /// 後は dedup 履歴を一旦無効化して、同 args の `read_file` や `git` 系の
+    /// 再呼び出しを「重複」として誤抑止しないようにする。`didMutateState` で
+    /// 成功時のみ clear するか、保守的に失敗時も clear するかをツール毎に判定
+    /// する (例えば `git_commit` の失敗は pre-commit hook 経由で副作用がある
+    /// ことがあるので一律 clear)。MCP 側にも書き込みツールはありうるが、
+    /// こちらから動作を保証できないので builtin の既知集合だけホワイトリスト
+    /// 化する。
+    private static let mutatingToolNames: Set<String> = [
+        "Write",
+        "Edit",
+        "git_commit"
+    ]
+
+    /// あるツール呼び出しが「実際にディスク / git 状態を変化させたか」判定する。
+    /// 単純に `isMutating && !isError` だと `git_commit` の落とし穴に嵌る:
+    /// - `paths` 指定時は最初に `git add` で index を変えてから `commit` を試すので、
+    ///   `user rejected` / `commit failed` でも `Error:` を返しつつ index は変化済み。
+    /// - `paths` 空でも、`git commit` 起動中に pre-commit hook が整形・再 stage して
+    ///   から非 0 で落ちると、index/worktree は変化済みのまま `Error:` が返る。
+    /// 厳密な判定は `runGitCommit` 側からの構造化結果が必要だが、ここでは保守側に
+    /// 倒して `git_commit` の error は一律 mutation 扱いにする。誤判定 (= 余計な
+    /// clear) は次ラウンドで dedup 機会を 1 回逃すだけでロジック上の正しさは
+    /// 失われない (false positive はコスト小、false negative は stale 抑止のリスク大)。
+    /// `Write` / `Edit` は `atomically:true` で書き込むため `isError == true` なら
+    /// 実際の書き込みは起きていない (ファイルシステムに副作用なし) ので
+    /// `!isError` のままでよい。
+    private static func didMutateState(toolName: String?, isError: Bool) -> Bool {
+        guard let toolName, mutatingToolNames.contains(toolName) else { return false }
+        if !isError { return true }
+        // git_commit は git add / pre-commit hook いずれの経路でも error 時に
+        // 状態が変化しうるので、保守的に true を返す。
+        return toolName == "git_commit"
+    }
+
+    /// `tool_history_cleared` イベントに付ける `reason` を分類する。
+    /// 成功時は `nil` (=「正常な mutation 後 clear」とログから読める)。
+    /// `git_commit` の error は実害の有無で 3 段階に分ける:
+    /// - `precondition_failed`: `git add` も `git commit` も走っておらず、
+    ///   実際は state 変化なし。clear は false positive で、後段の集計で
+    ///   「保守的すぎた」回数を測るのに使える。
+    /// - `user_rejected`: ユーザが承認ダイアログで拒否した。`paths` 付きなら
+    ///   `git add` は走っているので index は変化済みの可能性がある。
+    /// - `commit_failed_after_possible_mutation`: `git commit` 自体が非 0
+    ///   で落ちた。pre-commit hook が整形・再 stage してから失敗していると
+    ///   index/worktree は変化済み。
+    /// `git_commit` 以外の mutating tool error は (現状の Write/Edit では
+    /// `didMutateState` で false になるため) この関数まで到達しないが、
+    /// 将来の拡張を考慮して fallback の `tool_error_conservative` を返す。
+    private static func clearReason(
+        toolName: String?,
+        isError: Bool,
+        outputText: String
+    ) -> String? {
+        if !isError { return nil }
+        guard toolName == "git_commit" else { return "tool_error_conservative" }
+
+        // BuiltinWriteTools.runGitCommit の error メッセージ前置と対応:
+        // (順序は runGitCommit の return 順)
+        if outputText.hasPrefix("Error: missing required argument") { return "precondition_failed" }
+        if outputText.contains("no exploration targets selected") { return "precondition_failed" }
+        if outputText.contains("is outside the session's selected targets") { return "precondition_failed" }
+        if outputText.contains("no staged changes to commit") { return "precondition_failed" }
+        if outputText.hasPrefix("Error: git add failed") { return "commit_failed_after_possible_mutation" }
+        if outputText.contains("user rejected the commit") { return "user_rejected" }
+        if outputText.hasPrefix("Error: git commit failed") { return "commit_failed_after_possible_mutation" }
+        return "git_commit_error_unclassified"
+    }
+
+    /// 同じ意味のツール呼び出しが「JSON 整形違いで別物に見える」状況を防ぐため、
+    /// arguments を一度デコードして key を sort し直してから signature にする。
+    /// 内部メタデータ (`_turn_id` / `_target_ids`) は ChatService が後で注入する
+    /// もので LLM が制御してないので除外する。
+    private func canonicalToolSignature(name: String, argumentsJSON: String) -> String {
+        let argsData = argumentsJSON.data(using: .utf8) ?? Data()
+        if var parsed = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] {
+            parsed.removeValue(forKey: "_turn_id")
+            parsed.removeValue(forKey: "_target_ids")
+            if let canon = try? JSONSerialization.data(withJSONObject: parsed, options: [.sortedKeys]),
+               let str = String(data: canon, encoding: .utf8) {
+                return "\(name)::\(str)"
+            }
+        }
+        return "\(name)::\(argumentsJSON)"
     }
 
     private struct ToolOutcome {
