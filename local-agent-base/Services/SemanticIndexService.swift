@@ -495,7 +495,23 @@ class SemanticIndexService: ObservableObject {
 
     // MARK: - Search
 
-    func search(query: String, k: Int = 10, targetIDs: Set<UUID>? = nil) async throws -> [SearchResult] {
+    /// `query` に対する関連チャンクを返す。auto-RAG 注入や semantic_search ツール
+    /// から使われる。
+    /// - `minScore`: 下限スコア (cosine similarity)。これ未満は捨てる。auto-RAG では
+    ///   ノイズが文脈を圧迫するので、`semantic_search` ツール (デフォルト 0) と
+    ///   違って厳しめにする想定。
+    /// - `maxPerFile`: 同一ファイルから採用する chunk の上限。1 ファイル内の隣接
+    ///   chunk が上位を独占して結果が偏るのを防ぐ。
+    /// - `mergeAdjacent`: 同一ファイル内で行範囲が近接 (gap ≤ 5) する chunk を 1 件に
+    ///   マージするか。auto-RAG に注入するときの件数を減らせる。
+    func search(
+        query: String,
+        k: Int = 10,
+        targetIDs: Set<UUID>? = nil,
+        minScore: Float = 0,
+        maxPerFile: Int = .max,
+        mergeAdjacent: Bool = false
+    ) async throws -> [SearchResult] {
         guard !chunks.isEmpty else { return [] }
         let queryVec = try await embed(query)
 
@@ -503,10 +519,30 @@ class SemanticIndexService: ObservableObject {
         for chunk in chunks {
             if let targetIDs, !targetIDs.contains(chunk.targetID) { continue }
             let score = cosineSimilarity(queryVec, chunk.vector)
+            if score < minScore { continue }
             scored.append((chunk, score))
         }
-        scored.sort { $0.1 > $1.1 }
-        let top = scored.prefix(k)
+        // Swift 標準 `sort` は unstable なので、score 同点時の prefix(k) 境界が
+        // 実行毎にブレる。auto-RAG の再現性を確保するため
+        // (score desc, absolutePath asc, startLine asc) の複合キーで安定化する。
+        scored.sort(by: Self.searchOrdering)
+
+        // 同一ファイル偏重抑制: 各ファイルで `maxPerFile` 件まで採用。`scored` は
+        // 既にスコア降順なので、上位から順に拾えば各ファイル上位 N 件になる。
+        var perFileCount: [String: Int] = [:]
+        var capped: [(IndexedChunk, Float)] = []
+        for entry in scored {
+            let cnt = perFileCount[entry.0.absolutePath] ?? 0
+            if cnt >= maxPerFile { continue }
+            perFileCount[entry.0.absolutePath] = cnt + 1
+            capped.append(entry)
+            if capped.count >= k * 4 { break } // merge 段階の余裕を確保
+        }
+
+        // 上位 k * 4 件を merge 候補として保持してから k で切るのは、merge が起きる
+        // と件数が減るため。たとえば k=5 を狙って merge 後 3 件に縮むのを避ける。
+        let merged = mergeAdjacent ? mergeAdjacentChunks(capped) : capped
+        let top = merged.prefix(k)
         return top.map { chunk, score in
             SearchResult(
                 score: score,
@@ -517,6 +553,116 @@ class SemanticIndexService: ObservableObject {
                 content: chunk.content
             )
         }
+    }
+
+    /// 同じ `absolutePath` 内で行範囲が gap ≤ 5 で隣接する chunk をマージする。
+    /// マージ後の score は構成 chunk の最大スコア (= 元の rank を保つ)、
+    /// content は行順に連結し、重複行は除去する。
+    private func mergeAdjacentChunks(
+        _ entries: [(IndexedChunk, Float)]
+    ) -> [(IndexedChunk, Float)] {
+        guard !entries.isEmpty else { return entries }
+        // ファイル毎にグループ化して開始行でソート → 隣接判定で連結。
+        var byPath: [String: [(IndexedChunk, Float)]] = [:]
+        for entry in entries {
+            byPath[entry.0.absolutePath, default: []].append(entry)
+        }
+        var output: [(IndexedChunk, Float)] = []
+        for (_, group) in byPath {
+            let sorted = group.sorted { $0.0.startLine < $1.0.startLine }
+            var current: (IndexedChunk, Float)?
+            for next in sorted {
+                if let cur = current {
+                    let gap = next.0.startLine - cur.0.endLine - 1
+                    if gap <= 5, next.0.startLine >= cur.0.startLine {
+                        // 連結する。score は max、行範囲を伸ばす、content は行ベース
+                        // で重複を除いて連結。`IndexedChunk` は immutable なので新規
+                        // 構築する。vector は片方を流用 (search 段階では未使用)。
+                        let mergedScore = max(cur.1, next.1)
+                        let mergedEndLine = max(cur.0.endLine, next.0.endLine)
+                        let mergedContent = mergeContents(
+                            firstContent: cur.0.content,
+                            firstStartLine: cur.0.startLine,
+                            secondContent: next.0.content,
+                            secondStartLine: next.0.startLine
+                        )
+                        let merged = IndexedChunk(
+                            id: cur.0.id,
+                            targetID: cur.0.targetID,
+                            relativePath: cur.0.relativePath,
+                            absolutePath: cur.0.absolutePath,
+                            startLine: cur.0.startLine,
+                            endLine: mergedEndLine,
+                            content: mergedContent,
+                            vector: cur.0.vector,
+                            contentHash: cur.0.contentHash,
+                            fileMtime: cur.0.fileMtime
+                        )
+                        current = (merged, mergedScore)
+                    } else {
+                        output.append(cur)
+                        current = next
+                    }
+                } else {
+                    current = next
+                }
+            }
+            if let cur = current {
+                output.append(cur)
+            }
+        }
+        // merge 後は **score 降順**で並べる。元 index で並べると「低スコアの先頭
+        // chunk に高スコアの後続が merge されて mergedScore が高くなったケース」で
+        // 下位に再配置されてしまい、prefix(k) で本来上位のはずの merged 結果が
+        // 落ちる不具合が起きる。score を直接の rank 基準にしつつ、unstable sort
+        // による境界ブレを抑えるため `searchOrdering` の複合キーで安定化する。
+        output.sort(by: Self.searchOrdering)
+        return output
+    }
+
+    /// (score desc, absolutePath asc, startLine asc) の複合順序。Swift 標準 `sort`
+    /// が unstable なので、tie のある検索結果が `prefix(k)` 境界で揺れないように
+    /// 順序を完全に決定づける。auto-RAG への注入や `semantic_search` ツール経由の
+    /// 出力で実行毎の再現性が要るので必須。
+    private static func searchOrdering(
+        _ lhs: (IndexedChunk, Float),
+        _ rhs: (IndexedChunk, Float)
+    ) -> Bool {
+        if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+        if lhs.0.absolutePath != rhs.0.absolutePath {
+            return lhs.0.absolutePath < rhs.0.absolutePath
+        }
+        return lhs.0.startLine < rhs.0.startLine
+    }
+
+    /// 行範囲が一部重なる可能性のある 2 つの content を、行ベースで重複除去して
+    /// 連結する。`firstStartLine` / `secondStartLine` は各 content の最初の行番号。
+    ///
+    /// 行番号の意味論は `indexFile()` と一致させる必要がある。`indexFile()` は
+    /// `text.components(separatedBy: "\n")` の要素数をそのまま `endLine - startLine`
+    /// に対応させて chunk を作っている (末尾改行で生まれる空文字要素も 1 行として
+    /// 数える)。ここで補正すると逆に行範囲がズレて重複行を落とし損ねる。
+    /// 例: ファイルが `"a\nb\n"`、indexFile はそれを `["a", "b", ""]` (3 要素) として
+    /// startLine=1, endLine=3 で chunk 化する。mergeContents もそれに合わせて
+    /// `firstLines.count` をそのまま使う。
+    private func mergeContents(
+        firstContent: String,
+        firstStartLine: Int,
+        secondContent: String,
+        secondStartLine: Int
+    ) -> String {
+        let firstLines = firstContent.components(separatedBy: "\n")
+        let secondLines = secondContent.components(separatedBy: "\n")
+        let firstEndLine = firstStartLine + firstLines.count - 1
+        if secondStartLine > firstEndLine {
+            // gap がある場合はそのまま結合 (gap 行は失われるが、UI 表示用なので可)。
+            return firstContent + "\n" + secondContent
+        }
+        // 重複範囲: secondStartLine ... firstEndLine
+        let dropFromSecond = firstEndLine - secondStartLine + 1
+        guard dropFromSecond < secondLines.count else { return firstContent }
+        let tail = secondLines.dropFirst(dropFromSecond).joined(separator: "\n")
+        return firstContent + "\n" + tail
     }
 
     // MARK: - Embedding HTTP API
