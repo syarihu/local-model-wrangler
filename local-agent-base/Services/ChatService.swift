@@ -150,12 +150,9 @@ class ChatService: ObservableObject {
     }
 
     private func failConversation(sessionID: UUID, content: String) {
-        let id = appendAssistantPlaceholder(sessionID: sessionID)
-        guard let session = session(id: sessionID),
-              let mIdx = session.messages.firstIndex(where: { $0.id == id })
-        else { return }
-        session.messages[mIdx].content = content
-        session.messages[mIdx].completedAt = Date()
+        guard let msg = appendAssistantPlaceholder(sessionID: sessionID) else { return }
+        msg.content = content
+        msg.completedAt = Date()
         lastError = content
     }
 
@@ -231,12 +228,17 @@ class ChatService: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    private func appendAssistantPlaceholder(sessionID: UUID) -> UUID {
-        let id = UUID()
-        guard let session = session(id: sessionID) else { return id }
-        let msg = ChatMessage(id: id, role: .assistant, content: "", createdAt: Date())
+    /// 新しい assistant プレースホルダ message を末尾に追加し、その class 参照を
+    /// 返す。ストリーミング中の token append (`message.content += text`) を呼び出し
+    /// 側が直接 ref に対して行えるようにすることで、flush ごとに
+    /// `messages.firstIndex(where:)` で履歴全体を線形探索するコストを排除する。
+    /// 履歴件数が増えるほど顕著になっていた flush per-call の O(N) を O(1) に。
+    @discardableResult
+    private func appendAssistantPlaceholder(sessionID: UUID) -> ChatMessage? {
+        guard let session = session(id: sessionID) else { return nil }
+        let msg = ChatMessage(id: UUID(), role: .assistant, content: "", createdAt: Date())
         session.messages.append(msg)
-        return id
+        return msg
     }
 
     private func appendToolPlaceholder(sessionID: UUID, callID: String) -> UUID {
@@ -261,13 +263,6 @@ class ChatService: ObservableObject {
         session.messages[msgIdx].completedAt = Date()
     }
 
-    private func attachToolCalls(sessionID: UUID, messageID: UUID, calls: [ToolInvocation]) {
-        guard let session = session(id: sessionID),
-              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        session.messages[msgIdx].toolCalls = calls
-    }
-
     private func attachToolResult(sessionID: UUID, assistantID: UUID, callID: String, result: String, isError: Bool) {
         guard let session = session(id: sessionID),
               let msgIdx = session.messages.firstIndex(where: { $0.id == assistantID })
@@ -278,29 +273,6 @@ class ChatService: ObservableObject {
         calls[callIdx].resultText = result
         calls[callIdx].isError = isError
         session.messages[msgIdx].toolCalls = calls
-    }
-
-    private func markCompleted(sessionID: UUID, messageID: UUID) {
-        guard let session = session(id: sessionID),
-              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        if session.messages[msgIdx].completedAt == nil {
-            session.messages[msgIdx].completedAt = Date()
-        }
-    }
-
-    private func appendToAssistantMessage(sessionID: UUID, messageID: UUID, text: String) {
-        guard let session = session(id: sessionID),
-              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        session.messages[msgIdx].content += text
-    }
-
-    private func assistantContent(sessionID: UUID, messageID: UUID) -> String {
-        guard let session = session(id: sessionID),
-              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
-        else { return "" }
-        return session.messages[msgIdx].content
     }
 
     // MARK: - Text-format tool call fallback
@@ -457,28 +429,29 @@ class ChatService: ObservableObject {
 
             if Task.isCancelled { return }
 
-            let assistantID = appendAssistantPlaceholder(sessionID: sessionID)
+            guard let assistantMessage = appendAssistantPlaceholder(sessionID: sessionID) else {
+                return
+            }
+            let assistantID = assistantMessage.id
             // 最初のラウンドの assistant にだけ preassembly チップ用の参照を付ける。
             // ツール継続ラウンドにも付けると会話ビューが冗長になるため。
             if rounds == 1, !preassemblyContexts.isEmpty {
-                attachPreassemblyContexts(
-                    sessionID: sessionID,
-                    messageID: assistantID,
-                    contexts: preassemblyContexts
-                )
+                assistantMessage.preassemblyContexts = preassemblyContexts
             }
 
             let result = await streamOnce(
                 sessionID: sessionID,
                 turnID: turnID,
-                assistantID: assistantID,
+                assistantMessage: assistantMessage,
                 baseURL: baseURL,
                 modelName: modelName,
                 toolDefinitions: toolDefinitions,
                 preassembly: preassembly
             )
 
-            markCompleted(sessionID: sessionID, messageID: assistantID)
+            if assistantMessage.completedAt == nil {
+                assistantMessage.completedAt = Date()
+            }
 
             if Task.isCancelled { return }
             if let err = result.error {
@@ -490,15 +463,14 @@ class ChatService: ObservableObject {
             if calls.isEmpty {
                 // Fallback: some local models emit tool calls as text instead of using
                 // the proper tool_calls field. Try to recover them from the assistant content.
-                let content = assistantContent(sessionID: sessionID, messageID: assistantID)
-                calls = Self.extractToolCallsFromText(content)
+                calls = Self.extractToolCallsFromText(assistantMessage.content)
             }
 
             if calls.isEmpty {
                 return
             }
 
-            attachToolCalls(sessionID: sessionID, messageID: assistantID, calls: calls)
+            assistantMessage.toolCalls = calls
             await executeToolCalls(sessionID: sessionID, assistantID: assistantID, calls: calls)
         }
 
@@ -571,21 +543,10 @@ class ChatService: ObservableObject {
         }
     }
 
-    private func attachPreassemblyContexts(
-        sessionID: UUID,
-        messageID: UUID,
-        contexts: [PreassemblyContextRef]
-    ) {
-        guard let session = session(id: sessionID),
-              let msgIdx = session.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        session.messages[msgIdx].preassemblyContexts = contexts
-    }
-
     private func streamOnce(
         sessionID: UUID,
         turnID: UUID,
-        assistantID: UUID,
+        assistantMessage: ChatMessage,
         baseURL: URL,
         modelName: String,
         toolDefinitions: [[String: Any]]?,
@@ -632,27 +593,6 @@ class ChatService: ObservableObject {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = bodyData
 
-        // SSE 受信・JSON decode・tool_call delta の組み立ては全て detached task
-        // (= 非 MainActor) で動く。MainActor 側はイベントを受け取って
-        // 30ms 単位でテキストとトークン数を flush するだけにする。
-        var accumulating: [Int: ToolInvocation] = [:]
-        var pendingText = ""
-        var pendingTokens = 0
-        var lastFlushAt = Date()
-        let flushInterval: TimeInterval = 0.030
-
-        func flush() {
-            if !pendingText.isEmpty {
-                appendToAssistantMessage(sessionID: sessionID, messageID: assistantID, text: pendingText)
-                pendingText = ""
-            }
-            if pendingTokens > 0 {
-                BackendStatsService.shared.recordOutputTokens(count: pendingTokens)
-                pendingTokens = 0
-            }
-            lastFlushAt = Date()
-        }
-
         // 最初のバイトが届くまでの待ち時間を UI 側で「再計算中」として可視化する
         // ためのフラグ。セッション切替で KV cache が捨てられたあとはここが
         // 数十秒かかることがあり、ユーザーが固まったと誤認するのを防ぐ。
@@ -661,12 +601,87 @@ class ChatService: ObservableObject {
         if activeTurnID == turnID {
             session.awaitingFirstByteSince = Date()
         }
-        let events = Self.streamSSE(request: request)
+
+        // SSE 消費ループは MainActor から逃がす。旧実装は streamOnce 自体が
+        // `@MainActor` の継承で MainActor 上で動いており、`for await` が yield
+        // するたびに main actor が再開して `pendingText += text` 等を実行する
+        // ため、トークン密度の高いモデルだと UI 入力 / スクロールと競合して
+        // 引っかかる。下記 detached task は accumulator を main actor 外で回し、
+        // UI 反映 (assistantMessage.content / Stats / awaitingFirstByteSince) は
+        // 30ms ごとに 1 回だけ MainActor.run で集約 flush する。
+        let captureTurnID = turnID
+        let captureSessionID = sessionID
+        let consumed = await Self.consumeStream(
+            request: request,
+            assistantMessage: assistantMessage,
+            sessionID: captureSessionID,
+            turnID: captureTurnID,
+            service: self
+        )
+        output.error = consumed.error
+        output.toolCalls = consumed.toolCalls
+
+        // ストリームが空のまま終了するケース (HTTP エラーで即 finish 等) でも
+        // 必ずクリアして UI を「待ち」状態のままにしないようにする。
+        // ただし新ターンに切り替わってる場合は触らない (race ガード)。
+        if activeTurnID == turnID {
+            session.awaitingFirstByteSince = nil
+        }
+
+        return output
+    }
+
+    /// SSE イベントを MainActor 外で消費し、テキスト追記・トークン統計・最初の
+    /// バイト到達フラグを 30ms 単位でまとめて MainActor に反映する。トークン
+    /// ごとに main actor へ復帰する旧実装の cost を抑えて、ストリーミング中の
+    /// UI 操作 (スクロール・入力) と競合しにくくする。
+    private nonisolated static func consumeStream(
+        request: URLRequest,
+        assistantMessage: ChatMessage,
+        sessionID: UUID,
+        turnID: UUID,
+        service: ChatService
+    ) async -> StreamResult {
+        var output = StreamResult()
+        var accumulating: [Int: ToolInvocation] = [:]
+        var pendingText = ""
+        var pendingTokens = 0
+        var lastFlushAt = Date()
+        var clearedFirstByte = false
+        let flushInterval: TimeInterval = 0.030
+
+        func flush(force: Bool = false) async {
+            let textToFlush = pendingText
+            let tokensToFlush = pendingTokens
+            let needsClearFirstByte = !clearedFirstByte
+            if textToFlush.isEmpty, tokensToFlush == 0, !needsClearFirstByte, !force {
+                return
+            }
+            pendingText = ""
+            pendingTokens = 0
+            await MainActor.run {
+                if !textToFlush.isEmpty {
+                    // ChatMessage は class なので ref 経由で直接 append。
+                    // 配列線形探索なし & 30ms に 1 回だけ MainActor を取る。
+                    assistantMessage.content += textToFlush
+                }
+                if tokensToFlush > 0 {
+                    BackendStatsService.shared.recordOutputTokens(count: tokensToFlush)
+                }
+                if needsClearFirstByte,
+                   service.activeTurnID == turnID,
+                   let session = service.session(id: sessionID),
+                   session.awaitingFirstByteSince != nil {
+                    session.awaitingFirstByteSince = nil
+                }
+            }
+            clearedFirstByte = true
+            lastFlushAt = Date()
+        }
+
+        let events = streamSSE(request: request)
         for await event in events {
             if Task.isCancelled { break }
-            if activeTurnID == turnID, session.awaitingFirstByteSince != nil {
-                session.awaitingFirstByteSince = nil
-            }
             switch event {
             case let .contentDelta(text):
                 pendingText += text
@@ -687,37 +702,35 @@ class ChatService: ObservableObject {
                 }
                 pendingTokens += 1
             case let .usage(prompt, completion, total):
-                // バッファされたトークン数も先に flush しておかないと、turnOutputTokens
-                // の最終確定値とユーザーが見るカウンタがズレる。
-                flush()
-                BackendStatsService.shared.setUsage(
-                    promptTokens: prompt,
-                    completionTokens: completion,
-                    totalTokens: total
-                )
+                // バッファされたトークン数も先に flush しておかないと、
+                // turnOutputTokens の最終確定値とユーザーが見るカウンタがズレる。
+                await flush(force: true)
+                await MainActor.run {
+                    BackendStatsService.shared.setUsage(
+                        promptTokens: prompt,
+                        completionTokens: completion,
+                        totalTokens: total
+                    )
+                }
             case let .error(message):
                 output.error = message
-                if activeTurnID == turnID {
-                    session.awaitingFirstByteSince = nil
-                }
+                await flush(force: true)
+                output.toolCalls = accumulating.keys.sorted()
+                    .compactMap { accumulating[$0] }
+                    .filter { !$0.id.isEmpty && !$0.name.isEmpty }
                 return output
             }
 
             if Date().timeIntervalSince(lastFlushAt) >= flushInterval {
-                flush()
+                await flush()
             }
         }
-        flush()
-        // ストリームが空のまま終了するケース (HTTP エラーで即 finish 等) でも
-        // 必ずクリアして UI を「待ち」状態のままにしないようにする。
-        // ただし新ターンに切り替わってる場合は触らない (race ガード)。
-        if activeTurnID == turnID {
-            session.awaitingFirstByteSince = nil
-        }
+        await flush(force: true)
 
         // Finalize tool calls in original index order
-        let finalized = accumulating.keys.sorted().compactMap { accumulating[$0] }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
-        output.toolCalls = finalized
+        output.toolCalls = accumulating.keys.sorted()
+            .compactMap { accumulating[$0] }
+            .filter { !$0.id.isEmpty && !$0.name.isEmpty }
         return output
     }
 
