@@ -667,20 +667,17 @@ class ChatService: ObservableObject {
                 assistantMessage.preassemblyContexts = preassemblyContexts
             }
 
-            // auto-retry が発火中なら、recovery バッジを「最も新しい assistant」へ
-            // 移送する。retry round 自身が tool call を選んで継続するケース
-            // (codex High 指摘) で、最終的に可視化したい assistant が後ろに
-            // ずれていく問題を解消するため、毎 round で前の assistant から
-            // metadata を剥がして新 placeholder に貼り直す。turn 終了時 (defer)
-            // にこの assistantID + outcome が JSONL `..._resolved` に落ちる。
+            // auto-retry の recovery バッジは「retry 直後の placeholder」に **1 度
+            // だけ** 付ける。続く tool-call ラウンドや final answer は通常の会話
+            // フローなので、バッジが移動 / 増殖しないように `resolvedAssistantID`
+            // が未設定の時だけ projection する。これで 1 turn の中に必ず 1 個の
+            // assistant にだけ recoveryMetadata が乗る形になる。
+            // (以前は毎 round で前から剥がして新に貼り直してたが、ユーザー報告で
+            //  「retry 以降の全 assistant にバッジが出続ける」現象が出たので簡素化)
             if let eventID = pendingRetryEventID,
-               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
+               autoRetryEvents[idx].resolvedAssistantID == nil {
                 let event = autoRetryEvents[idx]
-                if let prevID = event.resolvedAssistantID,
-                   prevID != assistantID,
-                   let prevAssistant = session(id: sessionID)?.messages.first(where: { $0.id == prevID }) {
-                    prevAssistant.recoveryMetadata = nil
-                }
                 assistantMessage.recoveryMetadata = RecoveryMetadata(
                     eventID: event.id,
                     triggerRound: event.triggerRound,
