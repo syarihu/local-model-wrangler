@@ -31,6 +31,13 @@ struct ChatView: View {
     /// scrollTo が積み上がって LazyVStack の中間セルを一気に realize してメイン
     /// スレッドが詰まる「雪だるま」フリーズを防ぐためのフラグ。
     @State private var suppressAutoScroll: Bool = false
+    /// ストリーミング中に毎 flush (~30Hz) で `scrollTo("bottom")` を叩くと、
+    /// 同時にユーザーがマウスホイールでスクロールしてる時にプログラム scroll と
+    /// 競合してメインスレッドが詰まりやすい。`isStreaming` 中だけはこの
+    /// timestamp で 100ms throttle して、scroll 競合を起こさないようにする。
+    /// 非ストリーミング時 (= 新メッセージ追加で contentGrew) は throttle なしで
+    /// 即追従する (頻度が低いのでコスト無視できる)。
+    @State private var lastAutoScrollAt: Date = .distantPast
 
     var body: some View {
         HSplitView {
@@ -339,38 +346,62 @@ struct ChatView: View {
             }
         }
         return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    ForEach(displayMessages) { message in
-                        // `MessageRowView` は `@ObservedObject var message` で行単位
-                        // の購読範囲を持つ。token append (`message.content += text`)
-                        // は session の @Published を発火させないので、変化があった
-                        // 行だけが再評価される。
-                        MessageRowView(
-                            message: message,
-                            isStreaming: chatService.isStreaming,
-                            isLastAssistant: message.id == lastAssistantID,
-                            turnState: session.turnState
-                        )
-                        .id(message.id)
-                    }
-                    // 「合計 X.Xs」フッタは `turnState.lastTurnElapsed` だけを購読する
-                    // 小さい view に閉じ込める。`session.messages` の append で
-                    // ObservingSession が再評価されても displayMessages の再構築だけで
-                    // 済み、フッタ自身の更新は turnState 経由で独立して行われる。
-                    FinalTurnFooterView(
-                        turnState: session.turnState,
-                        isStreaming: chatService.isStreaming
+            // 旧実装は `ScrollView + LazyVStack` だったが、この組み合わせは LazyVStack
+            // が中間 row を「同期で一気に realize」する性質があり、底から上へ
+            // マウスホイールで巻き戻した瞬間に重い `MarkdownText` /
+            // `MonospacedTextView` を連続で実体化してメインスレッドが秒単位ブロック
+            // していた。`List(.plain)` は macOS 上で `NSTableView` ベースに切り替わり、
+            // cell 再利用 + viewport 外の unmount + 増分レイアウトをやってくれる
+            // ので、同じ履歴を抱えてもスクロール時の同期 realize 量が大幅に減る。
+            //
+            // 見た目を旧 `LazyVStack(spacing: 16) + .padding()` に寄せるため、各 row
+            // に `listRowInsets` で 8pt 上下 / 16pt 左右、`listRowSeparator(.hidden)`
+            // でセパレータ消去、`listRowBackground(Color.clear)` で背景透過、リスト
+            // 自体には `scrollContentBackground(.hidden)` を当てている。
+            List {
+                ForEach(displayMessages) { message in
+                    // `MessageRowView` は `@ObservedObject var message` で行単位
+                    // の購読範囲を持つ。token append (`message.content += text`)
+                    // は session の @Published を発火させないので、変化があった
+                    // 行だけが再評価される。
+                    MessageRowView(
+                        message: message,
+                        isStreaming: chatService.isStreaming,
+                        isLastAssistant: message.id == lastAssistantID,
+                        turnState: session.turnState
                     )
-                    Color.clear.frame(height: 1).id("bottom")
+                    .id(message.id)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
-                .padding()
+                // 「合計 X.Xs」フッタは `turnState.lastTurnElapsed` だけを購読する
+                // 小さい view に閉じ込める。`session.messages` の append で
+                // ObservingSession が再評価されても displayMessages の再構築だけで
+                // 済み、フッタ自身の更新は turnState 経由で独立して行われる。
+                FinalTurnFooterView(
+                    turnState: session.turnState,
+                    isStreaming: chatService.isStreaming
+                )
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                // 末尾追従用の不可視 sentinel。`scrollTo("bottom", anchor: .bottom)` の
+                // ターゲット。`displayMessages.last?.id` で代替する手もあったが、
+                // streaming 中は最後の assistant 行が高さ可変で「.bottom anchor 付き
+                // でその行に scroll」するとフッタを通り過ぎる挙動が読みにくいので、
+                // 専用 sentinel を残してフッタの下に置いている。
+                Color.clear.frame(height: 1).id("bottom")
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             // ユーザーが末尾近くに居るかを追跡し、上にスクロールしてるときは auto-scroll しない
             // ようにする。Slack / Discord などのチャット UI と同じ振る舞い。
             // これを入れないと、上にスクロールした状態でストリーミングトークンが来るたびに末尾へ
-            // 強制スクロールが走り、LazyVStack が現在位置〜末尾の全メッセージを realize して
-            // TextKit ビューを一気に生成しようとしてメインスレッドが飽和し「応答なし」になる。
+            // 強制スクロールが走り、`List` が中間メッセージの再計測を一気に走らせてカクつく。
             //
             // `ChatMessage` を class 化したので、token append は session の
             // @Published を発火させない (= ConversationView の onChange は走らない)。
@@ -398,7 +429,17 @@ struct ChatView: View {
                 // tool placeholder...) で scrollTo が連発する問題を防ぐ。
                 if contentGrew, !offsetMoved {
                     if isAtBottom {
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                        // ストリーミング中だけ 100ms throttle。throttle されたチャンクは
+                        // 直後の flush で contentHeight がさらに伸びる時に再度 scrollTo
+                        // 経路へ来るので、最終的には末尾に追従する。streaming 終了で
+                        // FinalTurnFooterView が出る瞬間にも contentGrew が来るので、
+                        // ターン末の落ち着き先も漏れない。
+                        let shouldThrottle = chatService.isStreaming
+                        let now = Date()
+                        if !shouldThrottle || now.timeIntervalSince(lastAutoScrollAt) >= 0.1 {
+                            lastAutoScrollAt = now
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
                     } else if !hasNewBelow {
                         withAnimation(.easeIn(duration: 0.15)) { hasNewBelow = true }
                     }
@@ -1413,8 +1454,15 @@ private struct DiffBlockView: View {
     }
 
     var body: some View {
-        MonospacedTextView(attributedText: Self.cachedAttributed(text))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        // diff も grep / read 結果と同じく長文になりうるので、`BoundedMonospacedTextView`
+        // で高さ上限を切る。tool 結果側 (400pt) より少しだけ大きい 500pt にしたのは、
+        // diff は周囲の context 行も同時に見えてた方が読みやすいため。長大な diff は
+        // 内側スクロールで読む。
+        BoundedMonospacedTextView(
+            attributedText: Self.cachedAttributed(text),
+            maxHeight: 500
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private static let attributedCache: NSCache<NSString, NSAttributedString> = {
