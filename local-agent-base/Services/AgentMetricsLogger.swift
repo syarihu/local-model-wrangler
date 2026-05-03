@@ -118,9 +118,26 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
+    /// ターン終了経路の分類。`rounds` だけでは「上限到達」と「30 回目で空応答が
+    /// 来て早期 return」が判別できなかったので、明示的に出すようにした。
+    enum TurnExitReason: String {
+        /// `while rounds < maxToolRounds` の境界で抜けた (= 上限到達)。
+        case maxRounds = "max_rounds"
+        /// モデルが tool 呼び出しではなくテキストで最終回答を返した正常終了。
+        case finalAnswer = "final_answer"
+        /// モデルが何も返さなかった (content="" && tool_calls=[])。
+        case emptyResponse = "empty_response"
+        /// SSE / HTTP 由来の通信エラー。
+        case streamError = "stream_error"
+        /// `cancelStreaming()` 等でキャンセルされた。
+        case cancelled
+    }
+
     func logTurnSummary(
         turnID: UUID,
         toolRounds: Int,
+        configuredMaxToolRounds: Int,
+        exitReason: TurnExitReason,
         totalInputChars: Int,
         finalAnswerChars: Int,
         totalContextTokens: Int?,
@@ -128,7 +145,8 @@ final class AgentMetricsLogger: ObservableObject {
     ) {
         let now = Date()
         var parts: [String] = [
-            "\(timeFormatter.string(from: now)) [turn] rounds=\(toolRounds)",
+            "\(timeFormatter.string(from: now)) [turn] rounds=\(toolRounds)/\(configuredMaxToolRounds)",
+            "exit=\(exitReason.rawValue)",
             "inputChars=\(totalInputChars)",
             "answerChars=\(finalAnswerChars)"
         ]
@@ -145,6 +163,8 @@ final class AgentMetricsLogger: ObservableObject {
             "kind": "turn_summary",
             "turn_id": turnID.uuidString,
             "tool_rounds": toolRounds,
+            "configured_max_tool_rounds": configuredMaxToolRounds,
+            "exit_reason": exitReason.rawValue,
             "total_input_chars": totalInputChars,
             "final_answer_chars": finalAnswerChars
         ]

@@ -404,8 +404,12 @@ class ChatService: ObservableObject {
         lastError = nil
         setPendingContinuation(sessionID: sessionID, value: false)
         let turnStart = Date()
+        let configuredMaxToolRounds = maxToolRounds
         var rounds = 0
         var lastFinalAnswer = ""
+        // 既定値は cancelled。各 return 経路 / ループ末尾で適切な値に上書きしてから
+        // return / 抜ける。defer はこの最終値を turn_summary に流す。
+        var exitReason: AgentMetricsLogger.TurnExitReason = .cancelled
         defer {
             // 自分のターンが活きてる時だけ isStreaming を落とす。
             // キャンセル直後に新ターンが開始されてた場合、旧 defer が
@@ -421,6 +425,8 @@ class ChatService: ObservableObject {
             AgentMetricsLogger.shared.logTurnSummary(
                 turnID: turnID,
                 toolRounds: rounds,
+                configuredMaxToolRounds: configuredMaxToolRounds,
+                exitReason: exitReason,
                 totalInputChars: totalInputChars,
                 finalAnswerChars: lastFinalAnswer.count,
                 totalContextTokens: BackendStatsService.shared.displayedTotalContext,
@@ -470,12 +476,16 @@ class ChatService: ObservableObject {
         }
         let toolDefinitions: [[String: Any]]? = definitions.isEmpty ? nil : definitions
 
-        while rounds < maxToolRounds {
+        while rounds < configuredMaxToolRounds {
             rounds += 1
 
-            if Task.isCancelled { return }
+            if Task.isCancelled {
+                exitReason = .cancelled
+                return
+            }
 
             guard let assistantMessage = appendAssistantPlaceholder(sessionID: sessionID) else {
+                exitReason = .cancelled
                 return
             }
             let assistantID = assistantMessage.id
@@ -503,9 +513,13 @@ class ChatService: ObservableObject {
                 MarkdownText.prewarm(content: assistantMessage.content)
             }
 
-            if Task.isCancelled { return }
+            if Task.isCancelled {
+                exitReason = .cancelled
+                return
+            }
             if let err = result.error {
                 lastError = err
+                exitReason = .streamError
                 return
             }
 
@@ -518,6 +532,10 @@ class ChatService: ObservableObject {
 
             if calls.isEmpty {
                 lastFinalAnswer = assistantMessage.content
+                // content が空かどうかで「正常終了」と「モデルが何も返さなかった」を
+                // 区別する。後者は context 飽和や llama-server の挙動で起きうるが、
+                // 単に「最終回答」と区別できないと原因切り分けに困る。
+                exitReason = assistantMessage.content.isEmpty ? .emptyResponse : .finalAnswer
                 return
             }
 
@@ -531,6 +549,7 @@ class ChatService: ObservableObject {
         }
 
         // Loop exited due to maxToolRounds — tool calls remain pending.
+        exitReason = .maxRounds
         setPendingContinuation(sessionID: sessionID, value: true)
     }
 
