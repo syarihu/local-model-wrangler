@@ -82,6 +82,80 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
+    /// コード Auto-RAG の skip 理由分類。`code_auto_rag_injected` イベントが
+    /// 出ない理由を後段で `turn_summary` と突き合わせるためのキー。
+    enum CodeAutoRAGSkipReason: String {
+        case featureDisabled = "feature_disabled"
+        case noTargets = "no_targets"
+        case noIndex = "no_index"
+        case indexingInProgress = "indexing_in_progress"
+        case embeddingServerOff = "embedding_server_off"
+        case emptyUserMessage = "empty_user_message"
+        case noSession = "no_session"
+        case searchError = "search_error"
+        /// 検索結果は出たが char limit で 1 件も入らなかった場合。
+        case truncatedToZero = "truncated_to_zero"
+    }
+
+    /// `buildCodeAutoRAGPreassembly` が早期 return した理由を記録する。
+    /// turn_summary と突き合わせると「どの skip 理由でどれくらいラウンドが
+    /// 増えてるか」が見える。
+    func logCodeAutoRAGSkipped(turnID: UUID, reason: CodeAutoRAGSkipReason, detail: String? = nil) {
+        let now = Date()
+        var parts: [String] = [
+            "\(timeFormatter.string(from: now)) [auto_rag_skip] reason=\(reason.rawValue)"
+        ]
+        if let detail { parts.append("detail=\(detail)") }
+        logBuffer.append(parts.joined(separator: " "))
+
+        var payload: [String: Any] = [
+            "ts": isoFormatter.string(from: now),
+            "kind": "code_auto_rag_skipped",
+            "turn_id": turnID.uuidString,
+            "reason": reason.rawValue
+        ]
+        if let detail {
+            payload["detail"] = detail
+        }
+        appendJSONL(payload: payload)
+    }
+
+    /// 各ターン開始時のコード Auto-RAG 注入結果を記録する。何件のチャンクが
+    /// どれくらいの長さで注入されたか、ヒットゼロで skip されたかを後段で
+    /// 集計するためのフック。`exit_reason` / `last_finish_reason` と関連付け
+    /// 可能な turnID 紐付き。
+    func logCodeAutoRAGInjected(
+        turnID: UUID,
+        chunkCount: Int,
+        charCount: Int,
+        topScore: Float?,
+        truncated: Bool
+    ) {
+        let now = Date()
+        var parts: [String] = [
+            "\(timeFormatter.string(from: now)) [auto_rag] chunks=\(chunkCount)",
+            "chars=\(charCount)"
+        ]
+        if let topScore {
+            parts.append(String(format: "top=%.2f", topScore))
+        }
+        if truncated { parts.append("truncated") }
+        logBuffer.append(parts.joined(separator: " "))
+
+        var payload: [String: Any] = [
+            "ts": isoFormatter.string(from: now),
+            "kind": "code_auto_rag_injected",
+            "turn_id": turnID.uuidString,
+            "chunk_count": chunkCount,
+            "char_count": charCount,
+            "truncated": truncated
+        ]
+        if let topScore {
+            payload["top_score"] = Double(topScore)
+        }
+        appendJSONL(payload: payload)
+    }
+
     /// Mutating ツール (Write / Edit / git_commit) の成功時、または保守的に
     /// mutation 扱いした失敗時に per-turn dedup 履歴を全クリアした事実を記録
     /// する。後段で「clear 直後に抑止が来たか」「clear 頻度が異常に高くないか」

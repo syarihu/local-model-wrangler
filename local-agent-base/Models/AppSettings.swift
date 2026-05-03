@@ -54,11 +54,18 @@ struct AppSettings: Codable {
     /// ローカル LLM は frontier モデルに比べてループ計画が弱く、思ったより
     /// 多めに必要なケースもあるので設定で上書きできるようにする。
     var maxToolRounds: Int
+    /// チャットの各ターンで、ユーザー発話に対して semantic_search を自動的にかけ、
+    /// ヒットしたコードチャンクを system message として注入するかどうか。
+    /// LLM がツールを叩いて探索する手数を減らせる一方、関係薄いチャンクが混じると
+    /// コンテキストを圧迫するので minScore 等で厳しめに濾している。
+    /// 切り戻しできるようトグルにしておく。
+    var enableCodeAutoRAG: Bool
 
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
     static let defaultMaxToolRounds = 30
+    static let defaultEnableCodeAutoRAG = true
 
     static var `default`: AppSettings {
         AppSettings(
@@ -68,7 +75,8 @@ struct AppSettings: Codable {
             statusBarDisplayMode: .iconOnly,
             semanticSearchState: .undecided,
             embeddingModelVariant: .q4kM,
-            maxToolRounds: defaultMaxToolRounds
+            maxToolRounds: defaultMaxToolRounds,
+            enableCodeAutoRAG: defaultEnableCodeAutoRAG
         )
     }
 
@@ -79,7 +87,8 @@ struct AppSettings: Codable {
         statusBarDisplayMode: StatusBarDisplayMode,
         semanticSearchState: SemanticSearchState,
         embeddingModelVariant: EmbeddingModelVariant,
-        maxToolRounds: Int
+        maxToolRounds: Int,
+        enableCodeAutoRAG: Bool
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -88,6 +97,7 @@ struct AppSettings: Codable {
         self.semanticSearchState = semanticSearchState
         self.embeddingModelVariant = embeddingModelVariant
         self.maxToolRounds = maxToolRounds
+        self.enableCodeAutoRAG = enableCodeAutoRAG
     }
 
     init(from decoder: Decoder) throws {
@@ -113,6 +123,8 @@ struct AppSettings: Codable {
             .flatMap { $0 } ?? .q4kM
         maxToolRounds = (try? c.decodeIfPresent(Int.self, forKey: .maxToolRounds))
             .flatMap { $0 } ?? Self.defaultMaxToolRounds
+        enableCodeAutoRAG = (try? c.decodeIfPresent(Bool.self, forKey: .enableCodeAutoRAG))
+            .flatMap { $0 } ?? Self.defaultEnableCodeAutoRAG
     }
 
     enum CodingKeys: String, CodingKey {
@@ -123,5 +135,6 @@ struct AppSettings: Codable {
         case semanticSearchState = "semantic_search_state"
         case embeddingModelVariant = "embedding_model_variant"
         case maxToolRounds = "max_tool_rounds"
+        case enableCodeAutoRAG = "enable_code_auto_rag"
     }
 }

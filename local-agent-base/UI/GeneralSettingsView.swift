@@ -8,6 +8,7 @@ struct GeneralSettingsView: View {
     @State private var editMlxVenvPath: String = ""
     @State private var editStatusBarDisplayMode: StatusBarDisplayMode = .iconOnly
     @State private var editMaxToolRounds: Int = AppSettings.defaultMaxToolRounds
+    @State private var editEnableCodeAutoRAG: Bool = AppSettings.defaultEnableCodeAutoRAG
 
     var body: some View {
         Form {
@@ -62,6 +63,11 @@ struct GeneralSettingsView: View {
                 Text("1 ターン中に LLM がツールを呼び出せる最大回数。上限に達するとチャットが自動停止し、「続けて」ボタンで再開できる。長い作業を任せたいなら 50〜100 程度に上げる。")
                     .font(.caption)
                     .foregroundColor(.secondary)
+
+                Toggle("コード Auto-RAG 注入", isOn: $editEnableCodeAutoRAG)
+                Text("ユーザー発話に対して semantic_search を自動実行し、関連コードチャンクを system message として LLM に渡す。LLM がツールで探索する手数を減らせる。意味検索インデックスが必要 (サーバー管理タブからインデックス作成)。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             if let error = appSettingsService.lastError {
@@ -91,6 +97,7 @@ struct GeneralSettingsView: View {
         editMlxVenvPath = appSettingsService.settings.mlxVenvPath
         editStatusBarDisplayMode = appSettingsService.settings.statusBarDisplayMode
         editMaxToolRounds = appSettingsService.settings.maxToolRounds
+        editEnableCodeAutoRAG = appSettingsService.settings.enableCodeAutoRAG
     }
 
     private func saveSettings() {
@@ -100,6 +107,7 @@ struct GeneralSettingsView: View {
         appSettingsService.settings.statusBarDisplayMode = editStatusBarDisplayMode
         // 異常値で詰まないよう 1 以上にクランプ。上限は UI の Stepper 側で 200。
         appSettingsService.settings.maxToolRounds = max(1, editMaxToolRounds)
+        appSettingsService.settings.enableCodeAutoRAG = editEnableCodeAutoRAG
         appSettingsService.save()
     }
 

@@ -260,6 +260,33 @@ class ChatService: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    /// turn スコープの preassembly テキスト (Global Context + Code Auto-RAG) を
+    /// system role の message として session.messages に挿入する。返した ID は
+    /// turn 終了時 (`removeMessage`) に削除するために保持しておく。
+    /// preassembly が `nil` / 空 / session 不在の場合は何もせず `nil` を返す。
+    /// 配置: `ensureSystemPrompt` が作った最初の system message の直後 (= 旧
+    /// streamOnce 内で payloadMessages に挿入してた位置と同じ)。
+    private func appendPreassemblyMessage(sessionID: UUID, text: String?) -> UUID? {
+        guard let text, !text.isEmpty else { return nil }
+        guard let session = session(id: sessionID) else { return nil }
+        let id = UUID()
+        let msg = ChatMessage(id: id, role: .system, content: text, createdAt: Date())
+        if let firstSystemIdx = session.messages.firstIndex(where: { $0.role == .system }) {
+            session.messages.insert(msg, at: firstSystemIdx + 1)
+        } else {
+            session.messages.insert(msg, at: 0)
+        }
+        return id
+    }
+
+    /// turn 終了時に preassembly system message を session.messages から取り除く。
+    /// 履歴に残してしまうと次の turn でも同じテキストが再送されて重複するうえ、
+    /// クエリが変わってるのに古い検索結果が居残る。
+    private func removeMessage(sessionID: UUID, messageID: UUID) {
+        guard let session = session(id: sessionID) else { return }
+        session.messages.removeAll { $0.id == messageID }
+    }
+
     /// 新しい assistant プレースホルダ message を末尾に追加し、その class 参照を
     /// 返す。ストリーミング中の token append (`message.content += text`) を呼び出し
     /// 側が直接 ref に対して行えるようにすることで、flush ごとに
@@ -441,11 +468,53 @@ class ChatService: ObservableObject {
         // 発話に対して引いて、この turn だけ system prompt として追加する。
         // 関係ないクエリでは何も注入されないので ctx を消費しない。
         let preassembled = await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
-        let preassembly = preassembled.text
+        let globalPreassembly = preassembled.text
         let preassemblyContexts = preassembled.contexts
+
+        // コード Auto-RAG: SemanticIndexService から関連コードチャンクを
+        // 引いて来て system message として注入。LLM がツールで探索する手数を減らす
+        // のが狙い。`enableCodeAutoRAG` が off / index 不在 / target 未選択なら nil。
+        let codeAutoRAG = await buildCodeAutoRAGPreassembly(
+            sessionID: sessionID,
+            turnID: turnID,
+            targets: targets
+        )
+
+        // 2 系統の preassembly テキストを結合して 1 つの system message として
+        // 流す。順序は CLAUDE.md/AGENTS.md の指示書 → コード本体、で「ルール →
+        // 具体例」の流れになる。両方 nil なら preassembly 自体送らない。
+        let preassembly: String?
+        switch (globalPreassembly, codeAutoRAG) {
+        case let (lhs?, rhs?):
+            preassembly = lhs + "\n\n" + rhs
+        case let (lhs?, nil):
+            preassembly = lhs
+        case let (nil, rhs?):
+            preassembly = rhs
+        case (nil, nil):
+            preassembly = nil
+        }
 
         // 探索対象の有無に関わらず system prompt を常に作る (現在日時を載せるため)。
         ensureSystemPrompt(sessionID: sessionID, targets: targets)
+
+        // preassembly は **session.messages に turn スコープの system message として
+        // 1 回だけ追加** する。以前は streamOnce の引数で毎 round 渡してたが、
+        // 引数を `rounds == 1 ? preassembly : nil` にすると 2 round 目以降の payload
+        // からテキストが消えてモデルが context を失う (codex 10 周目 Medium 指摘)。
+        // OpenAI 互換 API は stateless で各リクエストに全 payload を送り直すので、
+        // session.messages に 1 件入れておけば全 round の payload に自然に含まれ、
+        // かつ重複送信は起きない。turn 終了時 (defer) に同じ ID の message を消して
+        // 履歴を汚さない。
+        let preassemblyMessageID: UUID? = appendPreassemblyMessage(
+            sessionID: sessionID,
+            text: preassembly
+        )
+        defer {
+            if let preassemblyMessageID {
+                removeMessage(sessionID: sessionID, messageID: preassemblyMessageID)
+            }
+        }
 
         // current_datetime のような「対象に依存しない」ツールは常時 expose する。
         var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
@@ -498,6 +567,9 @@ class ChatService: ObservableObject {
                 assistantMessage.preassemblyContexts = preassemblyContexts
             }
 
+            // preassembly は session.messages に turn スコープの system message
+            // として既に挿入済みなので、streamOnce には渡さない (=nil)。
+            // buildPayloadMessages が session.messages を変換する時に自然に拾う。
             let result = await streamOnce(
                 sessionID: sessionID,
                 turnID: turnID,
@@ -505,7 +577,7 @@ class ChatService: ObservableObject {
                 baseURL: baseURL,
                 modelName: modelName,
                 toolDefinitions: toolDefinitions,
-                preassembly: preassembly
+                preassembly: nil
             )
             if let reason = result.finishReason {
                 lastFinishReason = reason
@@ -575,6 +647,137 @@ class ChatService: ObservableObject {
     private struct PreassemblyResult {
         let text: String?
         let contexts: [PreassemblyContextRef]
+    }
+
+    /// コード Auto-RAG の最大注入文字数。これを超えると後続の chunk を捨てる。
+    /// LLM のコンテキストを過度に消費しないためのハード上限。
+    private static let codeAutoRAGCharLimit = 4000
+
+    /// `SemanticIndexService.search` を最新ユーザー発話で叩いて、関連コードチャンクを
+    /// `<relevant_code path=... lines=...>` 形式の system message として組み立てる。
+    /// `enableCodeAutoRAG` がオフ・semantic 検索が無効・対象 target が無い等のケースで
+    /// は何も注入せず `nil` を返す。
+    /// 推奨パラメータ:
+    /// `k=6, minScore=0.5, maxPerFile=1, mergeAdjacent=true`、対象 target を必ず絞る。
+    private func buildCodeAutoRAGPreassembly(
+        sessionID: UUID,
+        turnID: UUID,
+        targets: [ExplorationTarget]
+    ) async -> String? {
+        let logger = AgentMetricsLogger.shared
+        guard AppSettingsService.shared.settings.enableCodeAutoRAG else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .featureDisabled)
+            return nil
+        }
+        guard !targets.isEmpty else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .noTargets)
+            return nil
+        }
+        let semantic = SemanticIndexService.shared
+        guard semantic.totalChunks > 0 else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .noIndex)
+            return nil
+        }
+        guard !semantic.isIndexing else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .indexingInProgress)
+            return nil
+        }
+        guard EmbeddingServerService.shared.status == .running else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .embeddingServerOff)
+            return nil
+        }
+
+        guard let session = sessions.first(where: { $0.id == sessionID }) else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .noSession)
+            return nil
+        }
+        guard let lastUser = session.messages.reversed().first(where: { $0.role == .user })?.content,
+              !lastUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            logger.logCodeAutoRAGSkipped(turnID: turnID, reason: .emptyUserMessage)
+            return nil
+        }
+
+        // 必ず現セッションの選択 target に絞る。複数 worktree が index されてる時に
+        // 関係ない repo のコードが他セッションに漏れるのを防ぐ (codex 推奨)。
+        let allowedIDs = Set(targets.map(\.id))
+        let results: [SearchResult]
+        do {
+            results = try await semantic.search(
+                query: lastUser,
+                k: 6,
+                targetIDs: allowedIDs,
+                minScore: 0.5,
+                maxPerFile: 1,
+                mergeAdjacent: true
+            )
+        } catch {
+            // `error.localizedDescription` は埋め込みサーバーが 500 で返した
+            // body 文字列を含みうる (SemanticIndexService.embed 参照)。
+            // 機微情報や入力断片が JSONL に残るのを避けるため、ここでは
+            // domain + code までに正規化する。生メッセージが要るときは
+            // `lastError` 経由で UI に出てるのでそちらで確認する。
+            let nsError = error as NSError
+            logger.logCodeAutoRAGSkipped(
+                turnID: turnID,
+                reason: .searchError,
+                detail: "\(nsError.domain)#\(nsError.code)"
+            )
+            return nil
+        }
+        // ヒット 0 件は「attempted, chunkCount=0」として injected 経路で記録する。
+        // skip ではなく「検索したが該当無し」という情報。
+        guard !results.isEmpty else {
+            logger.logCodeAutoRAGInjected(
+                turnID: turnID,
+                chunkCount: 0,
+                charCount: 0,
+                topScore: nil,
+                truncated: false
+            )
+            return nil
+        }
+
+        // 上限文字数を超えたら超過分を捨てる。降順で取りに行ってるので捨てるのは
+        // スコア低い末尾側。
+        var lines: [String] = []
+        lines.append("Relevant code chunks for the user's question (auto-retrieved by semantic search; cite the path/lines when you use them):")
+        var totalChars = lines[0].count
+        var includedCount = 0
+        var truncated = false
+        for match in results {
+            let header = "--- \(match.relativePath) L\(match.startLine)-\(match.endLine) (score \(String(format: "%.2f", match.score))) ---"
+            // header + 改行 + content + 改行
+            let chunkChars = header.count + 1 + match.content.count + 1
+            if totalChars + chunkChars > Self.codeAutoRAGCharLimit {
+                truncated = true
+                break
+            }
+            lines.append(header)
+            lines.append(match.content)
+            totalChars += chunkChars
+            includedCount += 1
+        }
+        guard includedCount > 0 else {
+            // 1 件も入らなかった (1 chunk だけで cap 超過) のは skip 扱いに。
+            // 後段で「char limit を見直すべき」シグナルとして使える。
+            logger.logCodeAutoRAGSkipped(
+                turnID: turnID,
+                reason: .truncatedToZero,
+                detail: "topScore=\(results.first.map { String(format: "%.2f", $0.score) } ?? "nil")"
+            )
+            return nil
+        }
+
+        let text = lines.joined(separator: "\n")
+        logger.logCodeAutoRAGInjected(
+            turnID: turnID,
+            chunkCount: includedCount,
+            charCount: text.count,
+            topScore: results.first?.score,
+            truncated: truncated
+        )
+        return text
     }
 
     private func buildGlobalContextPreassembly(
