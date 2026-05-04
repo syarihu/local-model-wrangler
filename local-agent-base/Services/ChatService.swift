@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -1209,7 +1210,15 @@ class ChatService: ObservableObject {
             await stats.refreshMaxContext(serverURL: baseURL, model: ConfigService.shared.selectedModel())
         }
 
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+        // `.sortedKeys` で dict キーの並びを確定させる。Swift の `[String: Any]`
+        // は実装依存で順序が変わりうるので、同じ logical 内容でも毎回違う bytes
+        // が出ることがあり、llama.cpp の prompt cache prefix matching が壊れる
+        // 原因になる。静的化する代償は「初回はキャッシュが一度崩れる」だけで、
+        // 以後は安定する。
+        guard let bodyData = try? JSONSerialization.data(
+            withJSONObject: body,
+            options: [.sortedKeys]
+        ) else {
             output.error = "リクエスト構築に失敗しました"
             return output
         }
@@ -1290,6 +1299,10 @@ class ChatService: ObservableObject {
         let toolMessages = session.messages.filter { $0.role == .tool }
         let toolResultBytesTotal = toolMessages.reduce(0) { $0 + $1.content.utf8.count }
         let lastToolResultBytes = toolMessages.last?.content.utf8.count ?? 0
+        // per-message hash + payload 全体 hash を取って後で diff にかける。
+        // bodyData は messages + tools + 他フィールドを含む payload 全体。
+        let payloadHash = Self.shortHash(of: bodyData)
+        let payloadMessageDigests = Self.payloadMessageDigests(payloadMessages)
         AgentMetricsLogger.shared.logStreamRound(
             turnID: turnID,
             round: round,
@@ -1301,6 +1314,9 @@ class ChatService: ObservableObject {
             toolResultBytesTotal: toolResultBytesTotal,
             lastToolResultBytes: lastToolResultBytes,
             messageCount: session.messages.count,
+            payloadMessageCount: payloadMessages.count,
+            payloadHash: payloadHash,
+            payloadMessages: payloadMessageDigests,
             nudgePresent: nudgePresent,
             firstByteMs: firstByteMs
         )
@@ -1869,9 +1885,97 @@ class ChatService: ObservableObject {
 
     // MARK: - Payload conversion
 
+    /// 計測: payload に乗る各 message から「どの成分が変わったか」を
+    /// 後で diff で追えるようにする per-message metadata。隣接 stream_round で
+    /// この配列を JSON diff にかければ、KV cache の prefix divergence が起きた
+    /// メッセージ index と成分を即座に特定できる。
+    /// - 各 entry: index/role/serialized_bytes/content_bytes/tool_calls_count/
+    ///   tool_call_args_bytes/content_hash/tool_calls_hash/full_hash
+    /// - hash は SHA-256 を hex 16 桁に切り詰め (衝突確率は実用上ゼロで人間可読)
+    static func payloadMessageDigests(_ messages: [[String: Any]]) -> [[String: Any]] {
+        messages.enumerated().map { index, msg in
+            let role = (msg["role"] as? String) ?? "?"
+            let content = (msg["content"] as? String) ?? ""
+            let toolCallsArr = msg["tool_calls"] as? [[String: Any]]
+            let toolCallsCount = toolCallsArr?.count ?? 0
+            let toolCallArgsBytes: Int = {
+                guard let toolCallsArr else { return 0 }
+                return toolCallsArr.reduce(0) { acc, call in
+                    let fn = call["function"] as? [String: Any]
+                    let args = (fn?["arguments"] as? String) ?? ""
+                    return acc + args.utf8.count
+                }
+            }()
+            let serializedBytes: Int = {
+                guard let data = try? JSONSerialization.data(
+                    withJSONObject: msg,
+                    options: [.sortedKeys]
+                ) else { return 0 }
+                return data.count
+            }()
+            let contentHash = shortHash(of: content)
+            let toolCallsHash: String? = {
+                guard let toolCallsArr,
+                      let data = try? JSONSerialization.data(
+                          withJSONObject: toolCallsArr,
+                          options: [.sortedKeys]
+                      )
+                else { return nil }
+                return shortHash(of: data)
+            }()
+            let fullHash: String = {
+                guard let data = try? JSONSerialization.data(
+                    withJSONObject: msg,
+                    options: [.sortedKeys]
+                ) else { return "" }
+                return shortHash(of: data)
+            }()
+            var entry: [String: Any] = [
+                "i": index,
+                "role": role,
+                "ser_bytes": serializedBytes,
+                "content_bytes": content.utf8.count,
+                "tool_calls_count": toolCallsCount,
+                "tool_call_args_bytes": toolCallArgsBytes,
+                "content_hash": contentHash,
+                "full_hash": fullHash
+            ]
+            if let toolCallsHash {
+                entry["tool_calls_hash"] = toolCallsHash
+            }
+            return entry
+        }
+    }
+
+    private static func shortHash(of string: String) -> String {
+        shortHash(of: Data(string.utf8))
+    }
+
+    private static func shortHash(of data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        // 8 byte = 16 hex chars。衝突確率 2^-64 で実用十分、ログに優しい長さ。
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
     private func buildPayloadMessages(messages: ArraySlice<ChatMessage>) -> [[String: Any]] {
         var result: [[String: Any]] = []
         for msg in messages {
+            // 空 assistant (content trimmed が空 + tool_calls 無し) は payload に
+            // 載せない。empty_response auto-retry の retry exhausted 経路で残る
+            // 「空の assistant 1 件」が中盤に入ると、Qwen3 等のチャットテンプレート
+            // が `<|im_start|>assistant<|im_end|>` 相当の特殊 token 列を出して、
+            // ターン跨ぎの KV cache prefix が壊れる現象を観測している (実測:
+            // turn 4 round 1 で 16K トークン分の cache miss / 116s スパイク)。
+            // 意味論的にも no-op なので payload から落として問題なし。
+            if msg.role == .assistant {
+                let trimmedEmpty = msg.content
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty
+                let noToolCalls = msg.toolCalls?.isEmpty ?? true
+                if trimmedEmpty, noToolCalls {
+                    continue
+                }
+            }
             switch msg.role {
             case .system, .user:
                 // `transportRoleOverride` が指定されてれば payload 上の role を

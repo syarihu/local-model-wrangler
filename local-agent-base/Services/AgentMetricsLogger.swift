@@ -363,6 +363,9 @@ final class AgentMetricsLogger: ObservableObject {
         toolResultBytesTotal: Int,
         lastToolResultBytes: Int,
         messageCount: Int,
+        payloadMessageCount: Int,
+        payloadHash: String,
+        payloadMessages: [[String: Any]],
         nudgePresent: Bool,
         firstByteMs: Int?
     ) {
@@ -410,6 +413,17 @@ final class AgentMetricsLogger: ObservableObject {
             // 巨大 tool result が prefix を直接膨らませてるかの即値として使う。
             "last_tool_result_bytes": lastToolResultBytes,
             "message_count": messageCount,
+            // dropLast 後・空 assistant 除外後に実際 payload に載った件数。
+            // session.messages 全体 (`message_count`) との差分で「除外/落下が
+            // 何件あったか」が分かる。
+            "payload_message_count": payloadMessageCount,
+            // sortedKeys で正規化した payload (= bodyData) の SHA-256 short hash。
+            // 隣接 round 間で diff したいときの全体一致判定用。
+            "payload_hash": payloadHash,
+            // payload に乗った各メッセージの per-message digest (計測用)。
+            // 隣接 round で hash 列が食い違う最初の index を見れば cache prefix
+            // divergence の発生位置と成分が即座に分かる。
+            "payload_messages": payloadMessages,
             // empty_response auto-retry の nudge が末尾に乗ってるか。
             "nudge_present": nudgePresent
         ]
