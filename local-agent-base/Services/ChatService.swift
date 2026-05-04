@@ -656,6 +656,40 @@ class ChatService: ObservableObject {
                 definitions.append(contentsOf: mcpDefs)
             }
         }
+
+        // PoC #1: tool_benchmark_mode に応じて `tools[]` を絞る。動的ツールロード
+        // を入れる前に「ツール定義の総量が first-token latency に効いているか」
+        // を確かめるための一時スイッチ。`.full` は本番動作、それ以外はチャットの
+        // 動作が壊れる前提で TTFT サンプル取得にだけ使う。
+        let benchmarkMode = AppSettingsService.shared.settings.toolBenchmarkMode
+        if benchmarkMode != .full {
+            let allowed: Set<String> = {
+                switch benchmarkMode {
+                case .full:
+                    return [] // unreachable
+                case .coreOnly:
+                    return [
+                        "read_file",
+                        "search_files",
+                        "search_files_regex",
+                        "grep",
+                        "Write",
+                        "Edit",
+                        "semantic_search",
+                        "current_datetime"
+                    ]
+                case .minimal:
+                    return ["read_file"]
+                }
+            }()
+            definitions = definitions.filter { def in
+                guard let function = def["function"] as? [String: Any],
+                      let name = function["name"] as? String
+                else { return false }
+                return allowed.contains(name)
+            }
+        }
+
         let toolDefinitions: [[String: Any]]? = definitions.isEmpty ? nil : definitions
 
         while rounds < configuredMaxToolRounds {
@@ -709,6 +743,7 @@ class ChatService: ObservableObject {
             let result = await streamOnce(
                 sessionID: sessionID,
                 turnID: turnID,
+                round: rounds,
                 assistantMessage: assistantMessage,
                 baseURL: baseURL,
                 modelName: modelName,
@@ -852,6 +887,10 @@ class ChatService: ObservableObject {
         /// 「length 切り捨て」なのか「stop で打ち切り」なのかを後段で識別するために
         /// 保持する。SSE 完了まで届かなかった場合は nil。
         var finishReason: String?
+        /// 最初の SSE データチャンクが到着した時刻。`stream_round` メトリクスで
+        /// `request 送信 → first byte` の時間 (TTFT) を出すために使う。HTTP エラー
+        /// 等でデータが届かないまま終わった場合は nil。
+        var firstByteAt: Date?
     }
 
     /// auto-retry の 1 サイクル分のイベント。`runConversation` 内のローカル
@@ -1119,6 +1158,7 @@ class ChatService: ObservableObject {
     private func streamOnce(
         sessionID: UUID,
         turnID: UUID,
+        round: Int,
         assistantMessage: ChatMessage,
         baseURL: URL,
         modelName: String,
@@ -1166,6 +1206,16 @@ class ChatService: ObservableObject {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = bodyData
 
+        // PoC #1 計測: リクエスト送信直前の時刻を保持して、最初の SSE データ
+        // 到着時刻 (`firstByteAt`) との差分を TTFT としてログに残す。動的ツール
+        // ロード設計を入れる前に「ツール定義の長さが本当に first-token latency に
+        // 効いているか」を検証するためのサンプル取得が目的。
+        let requestSentAt = Date()
+        let toolsBytes: Int = {
+            guard let tools = toolDefinitions, !tools.isEmpty else { return 0 }
+            return (try? JSONSerialization.data(withJSONObject: tools).count) ?? 0
+        }()
+
         // 最初のバイトが届くまでの待ち時間を UI 側で「再計算中」として可視化する
         // ためのフラグ。セッション切替で KV cache が捨てられたあとはここが
         // 数十秒かかることがあり、ユーザーが固まったと誤認するのを防ぐ。
@@ -1201,6 +1251,23 @@ class ChatService: ObservableObject {
         if activeTurnID == turnID {
             session.turnState.awaitingFirstByteSince = nil
         }
+        output.firstByteAt = consumed.firstByteAt
+
+        // PoC #1: ラウンド単位で {tools_count, tools_bytes, prompt_bytes,
+        // first_byte_ms} を JSONL に流す。後段で `jq -c 'select(.kind ==
+        // "stream_round")'` でフィルタして round 別 / tools_bytes 別の TTFT
+        // 分布を見る想定。
+        let firstByteMs: Int? = consumed.firstByteAt.map {
+            Int($0.timeIntervalSince(requestSentAt) * 1000)
+        }
+        AgentMetricsLogger.shared.logStreamRound(
+            turnID: turnID,
+            round: round,
+            toolsCount: toolDefinitions?.count ?? 0,
+            toolsBytes: toolsBytes,
+            promptBytes: bodyData.count,
+            firstByteMs: firstByteMs
+        )
 
         return output
     }
@@ -1233,6 +1300,15 @@ class ChatService: ObservableObject {
             }
             pendingText = ""
             pendingTokens = 0
+            // PoC 計測用: 「実データを伴う初回 flush」だけ firstByteAt を確定する。
+            // 旧コードは usage 等で起きる空 force-flush で clearedFirstByte を倒して
+            // 早期に `awaitingFirstByteSince` をクリアしていたのでその挙動はそのまま
+            // 維持し、firstByteAt の確定は『実バイト到達』に限定する (TTFT として
+            // 意味のある値にするため)。
+            let hadData = !textToFlush.isEmpty || tokensToFlush > 0
+            if output.firstByteAt == nil, hadData {
+                output.firstByteAt = Date()
+            }
             await MainActor.run {
                 if !textToFlush.isEmpty {
                     // ChatMessage は class なので ref 経由で直接 append。

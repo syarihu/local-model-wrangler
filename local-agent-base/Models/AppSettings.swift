@@ -20,6 +20,27 @@ enum SemanticSearchState: String, Codable {
     case declined // ユーザーが「使わない」を選択
 }
 
+/// PoC #1 用のツール定義フィルタ。動的ツールロード設計を入れる前の検証として、
+/// 同じプロンプトで `tools[]` の量を変えて TTFT (first byte) を比較するためのスイッチ。
+/// 通常は `.full` で運用、計測時だけ削減モードに切り替える。
+enum ToolBenchmarkMode: String, Codable, CaseIterable {
+    /// 全ツールを送る (本番動作)
+    case full
+    /// 探索系コア + Write/Edit。git・gh・MCP は外す。書き込み系タスクを完遂
+    /// させながら計測したい場合に使う。
+    case coreOnly = "core_only"
+    /// 極小: read_file 1 個だけ。tools 自体ほぼゼロ近似でベースライン取る用。
+    case minimal
+
+    var label: String {
+        switch self {
+        case .full: "全ツール（通常）"
+        case .coreOnly: "コア + Write/Edit（git・MCP除外）"
+        case .minimal: "最小（read_file のみ）"
+        }
+    }
+}
+
 enum EmbeddingModelVariant: String, Codable, CaseIterable {
     case q4kM = "Q4_K_M"
     case q8 = "Q8_0"
@@ -60,12 +81,17 @@ struct AppSettings: Codable {
     /// コンテキストを圧迫するので minScore 等で厳しめに濾している。
     /// 切り戻しできるようトグルにしておく。
     var enableCodeAutoRAG: Bool
+    /// 計測 / デバッグ用に `tools[]` を絞り込むスイッチ。`.full` 以外は本番動作と
+    /// 違うのでチャットの正常動作は壊れる前提 (LLM が呼びたいツールが無い)。
+    /// PoC のサンプル取得が終わったら必ず `.full` に戻すこと。
+    var toolBenchmarkMode: ToolBenchmarkMode
 
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
     static let defaultMaxToolRounds = 30
     static let defaultEnableCodeAutoRAG = true
+    static let defaultToolBenchmarkMode: ToolBenchmarkMode = .full
 
     static var `default`: AppSettings {
         AppSettings(
@@ -76,7 +102,8 @@ struct AppSettings: Codable {
             semanticSearchState: .undecided,
             embeddingModelVariant: .q4kM,
             maxToolRounds: defaultMaxToolRounds,
-            enableCodeAutoRAG: defaultEnableCodeAutoRAG
+            enableCodeAutoRAG: defaultEnableCodeAutoRAG,
+            toolBenchmarkMode: defaultToolBenchmarkMode
         )
     }
 
@@ -88,7 +115,8 @@ struct AppSettings: Codable {
         semanticSearchState: SemanticSearchState,
         embeddingModelVariant: EmbeddingModelVariant,
         maxToolRounds: Int,
-        enableCodeAutoRAG: Bool
+        enableCodeAutoRAG: Bool,
+        toolBenchmarkMode: ToolBenchmarkMode
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -98,6 +126,7 @@ struct AppSettings: Codable {
         self.embeddingModelVariant = embeddingModelVariant
         self.maxToolRounds = maxToolRounds
         self.enableCodeAutoRAG = enableCodeAutoRAG
+        self.toolBenchmarkMode = toolBenchmarkMode
     }
 
     init(from decoder: Decoder) throws {
@@ -125,6 +154,8 @@ struct AppSettings: Codable {
             .flatMap { $0 } ?? Self.defaultMaxToolRounds
         enableCodeAutoRAG = (try? c.decodeIfPresent(Bool.self, forKey: .enableCodeAutoRAG))
             .flatMap { $0 } ?? Self.defaultEnableCodeAutoRAG
+        toolBenchmarkMode = (try? c.decodeIfPresent(ToolBenchmarkMode.self, forKey: .toolBenchmarkMode))
+            .flatMap { $0 } ?? Self.defaultToolBenchmarkMode
     }
 
     enum CodingKeys: String, CodingKey {
@@ -136,5 +167,6 @@ struct AppSettings: Codable {
         case embeddingModelVariant = "embedding_model_variant"
         case maxToolRounds = "max_tool_rounds"
         case enableCodeAutoRAG = "enable_code_auto_rag"
+        case toolBenchmarkMode = "tool_benchmark_mode"
     }
 }

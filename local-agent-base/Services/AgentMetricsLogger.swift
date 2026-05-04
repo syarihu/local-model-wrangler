@@ -345,6 +345,48 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
+    /// 1 ラウンド分のストリーム計測。`logTurnSummary` がターン全体の集計なのに対し、
+    /// こちらは 1 回の `streamOnce` 呼び出しに紐づくサンプル。
+    /// PoC #1 (動的ツールロード) で「ツール定義の長さが prompt processing 時間に
+    /// どれだけ効いているか」を `tools_bytes` × `first_byte_ms` で相関分析するため
+    /// に追加した。`prompt_bytes` はリクエスト body 全体 (messages + tools) の
+    /// バイト数で、prompt cache の hit/miss 判定にも使える (round 2+ で急に減れば
+    /// cache hit、変わらなければ cache miss)。
+    func logStreamRound(
+        turnID: UUID,
+        round: Int,
+        toolsCount: Int,
+        toolsBytes: Int,
+        promptBytes: Int,
+        firstByteMs: Int?
+    ) {
+        let now = Date()
+        var parts = [
+            "\(timeFormatter.string(from: now)) [stream] round=\(round)",
+            "tools=\(toolsCount)",
+            "toolsB=\(toolsBytes)",
+            "promptB=\(promptBytes)"
+        ]
+        if let firstByteMs {
+            parts.append("ttft=\(firstByteMs)ms")
+        }
+        logBuffer.append(parts.joined(separator: " "))
+
+        var payload: [String: Any] = [
+            "ts": isoFormatter.string(from: now),
+            "kind": "stream_round",
+            "turn_id": turnID.uuidString,
+            "round": round,
+            "tools_count": toolsCount,
+            "tools_bytes": toolsBytes,
+            "prompt_bytes": promptBytes
+        ]
+        if let firstByteMs {
+            payload["first_byte_ms"] = firstByteMs
+        }
+        appendJSONL(payload: payload)
+    }
+
     /// Open the JSONL file in Finder so the user can inspect or copy it.
     func revealLogFileInFinder() {
         let url = logFileURL
