@@ -28,6 +28,7 @@ enum ShellHelper {
         arguments: [String],
         workingDirectory: URL? = nil,
         environment: [String: String]? = nil,
+        standardInput: Data? = nil,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> ShellResult {
         let outputBuffer = OutputBuffer()
@@ -53,6 +54,18 @@ enum ShellHelper {
             process.standardOutput = pipe
             process.standardError = pipe
 
+            // Feed stdin via an in-memory pipe when the caller wants to pass
+            // body text without dropping it on disk. `gh pr create --body-file -`
+            // is the primary user — keeps PR descriptions out of /tmp.
+            let stdinPipe: Pipe?
+            if standardInput != nil {
+                let p = Pipe()
+                process.standardInput = p
+                stdinPipe = p
+            } else {
+                stdinPipe = nil
+            }
+
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
                 guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
@@ -76,6 +89,21 @@ enum ShellHelper {
 
             do {
                 try process.run()
+                if let data = standardInput, let stdinPipe {
+                    // macOS のパイプバッファ (16〜64KB) を超える入力で
+                    // 同期 write すると子プロセスが読み切るまでブロックする。
+                    // 親側が calling thread (Swift 協調プール) を占有する間に
+                    // 子側 stdout/stderr の readabilityHandler は別キューで動くので
+                    // 即時 deadlock にはならないが、Task pool を 1 本詰める価値は
+                    // ないので background queue に追い出す。close まで含めて全部
+                    // queue 内で完結させる (close を本来の親 Task 側でやると
+                    // write が遅れた場合に競合する)。
+                    let handle = stdinPipe.fileHandleForWriting
+                    DispatchQueue.global(qos: .utility).async {
+                        try? handle.write(contentsOf: data)
+                        try? handle.close()
+                    }
+                }
             } catch {
                 continuation.resume(throwing: error)
             }
