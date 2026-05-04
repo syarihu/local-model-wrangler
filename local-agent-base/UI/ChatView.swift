@@ -12,6 +12,9 @@ struct ChatView: View {
     /// progress を購読することで、ChatView 全体が file 毎に再評価されない。
     @ObservedObject var semanticIndex: SemanticIndexService = .shared
     @ObservedObject var gitBranches: GitBranchService = .shared
+    /// 承認待ちのインラインパネル表示を駆動するための購読。`pending` が変わると
+    /// `inputArea` ↔ `InlineApprovalPanel` が入れ替わる。
+    @ObservedObject var approvalService: WriteApprovalService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -134,7 +137,18 @@ struct ChatView: View {
                         Divider()
                         indexingBanner
                     }
-                    inputArea(slashActive: !suggestions.isEmpty)
+                    // mutating ツール (`git_commit` 等) が承認待ちでこのセッション
+                    // 由来のリクエストが立っているときだけ、入力欄を承認パネルに
+                    // 差し替える。他セッション由来の pending は何も表示しない。
+                    if let pending = approvalService.pending, pending.sessionID == sessionID {
+                        InlineApprovalPanel(
+                            pending: pending,
+                            onApprove: { approvalService.resolveCurrent(approved: true) },
+                            onDeny: { approvalService.resolveCurrent(approved: false) }
+                        )
+                    } else {
+                        inputArea(slashActive: !suggestions.isEmpty)
+                    }
                 }
             }
         } else {
@@ -1890,5 +1904,85 @@ private struct IndexingBannerView: View {
             return "\(done)/\(total) ファイル · \(chunks) チャンク (\(pct)%)"
         }
         return progress.currentFile
+    }
+}
+
+// MARK: - Inline approval panel
+
+/// 入力欄を置き換える形で表示する承認 UI。Claude Code のようにモーダルでなく
+/// チャット下部に常時可視化することで、フォーカスを奪わずに承認待ちが見える。
+/// `pending` が変わるたびに body 全体が作り直されるので、内部状態 (フォーカス
+/// 等) は持たない設計にしている。
+private struct InlineApprovalPanel: View {
+    let pending: WriteApprovalService.PendingApproval
+    let onApprove: () -> Void
+    let onDeny: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundColor(.orange)
+                Text(pending.title)
+                    .font(.headline)
+                Spacer()
+                Text(pending.toolName)
+                    .font(.caption.monospaced())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.12))
+                    .cornerRadius(4)
+            }
+
+            if !pending.summary.isEmpty {
+                Text(pending.summary)
+                    .font(.subheadline)
+                    .foregroundColor(.primary)
+            }
+
+            Text(pending.resolvedCommand)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.secondary.opacity(0.10))
+                .cornerRadius(6)
+                .textSelection(.enabled)
+
+            if !pending.detail.isEmpty {
+                ScrollView {
+                    Text(pending.detail)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(8)
+                }
+                .frame(maxHeight: 200)
+                .background(Color.secondary.opacity(0.06))
+                .cornerRadius(6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.2), lineWidth: 0.5)
+                )
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("却下", role: .cancel, action: onDeny)
+                    .keyboardShortcut(.cancelAction)
+                Button("承認", action: onApprove)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.08))
+        .overlay(
+            Rectangle()
+                .frame(height: 1)
+                .foregroundColor(Color.orange.opacity(0.4)),
+            alignment: .top
+        )
     }
 }

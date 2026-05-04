@@ -55,6 +55,10 @@ class ChatService: ObservableObject {
         if currentSessionID == id {
             currentSessionID = sessions.first?.id
         }
+        // Release any approval continuation suspended on behalf of this
+        // session so its Task can finish (otherwise the LLM stream is left
+        // waiting on a panel the user can no longer reach).
+        WriteApprovalService.shared.cancelPending(sessionID: id)
     }
 
     func toggleTarget(sessionID: UUID, targetID: UUID) {
@@ -79,6 +83,12 @@ class ChatService: ObservableObject {
         // 旧ターンの defer 内ガード (`activeTurnID == turnID`) を不成立にする。
         activeTurnID = nil
         isStreaming = false
+        // mutating ツール実行中だった場合、承認パネルで suspend 中の Task が
+        // 残っているので拒否扱いで解放する (Task.cancel 経由で onCancel が
+        // 起きるはずだが、念のため明示)。
+        if let sid = currentSessionID {
+            WriteApprovalService.shared.cancelPending(sessionID: sid)
+        }
     }
 
     /// アプリ終了時に SSE 用 URLSession の接続・内部キューを明示的に解放する。
@@ -1476,122 +1486,166 @@ class ChatService: ObservableObject {
             )
         }
 
-        // Run the calls in parallel. Builtin tools execute synchronously off the
-        // MainActor (closure body is non-isolated); MCP calls await URLSession,
-        // releasing the MainActor for parallel HTTP roundtrips.
-        await withTaskGroup(of: ToolOutcome.self) { group in
-            for call in toExecute {
-                group.addTask {
-                    let argsData = call.arguments.data(using: .utf8) ?? Data()
-                    var args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+        // Split into a parallel lane (read-only / non-mutating) and a serial
+        // lane (mutating). Two reasons:
+        //   1. Approval-required tools (`git_commit`, `git_push`, ...) await
+        //      a single shared `WriteApprovalService.pending` slot. Running
+        //      them in parallel would let the second request overwrite the
+        //      first's `pending` while the first's continuation is still
+        //      suspended.
+        //   2. Mutating ops have order-dependent side effects (e.g.
+        //      create_branch → push → pr_create) that the LLM emits in
+        //      source order; preserving that order is the whole point of
+        //      issuing them as separate tool calls.
+        let parallelCalls = toExecute.filter { !Self.mutatingToolNames.contains($0.name) }
+        let mutatingCalls = toExecute.filter { Self.mutatingToolNames.contains($0.name) }
 
-                    // Scope semantic_search and write tools to the chat session's
-                    // selected targets so the LLM can only operate on what the
-                    // user explicitly opted into for this conversation.
-                    let scopedNames: Set = ["semantic_search", "Write", "Edit", "git_commit"]
-                    if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
-                        args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
-                    }
+        let runOne: @Sendable (ToolInvocation) async -> ToolOutcome = { call in
+            let argsData = call.arguments.data(using: .utf8) ?? Data()
+            var args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
 
-                    // Builtin tools self-log via AgentMetricsLogger (consumes
-                    // `_turn_id`); MCP tools are logged here after the call.
-                    if BuiltinToolProvider.handles(call.name) {
-                        args["_turn_id"] = turnID.uuidString
-                        let result = await BuiltinToolProvider.callTool(name: call.name, arguments: args)
-                        let isError = result.hasPrefix("Error:")
-                        return ToolOutcome(callID: call.id, text: result, isError: isError)
-                    }
-
-                    let mcpInputBytes = call.arguments.utf8.count
-                    let mcpStart = Date()
-                    guard mcpReady else {
-                        let err = "ツール '\(call.name)' を提供する MCP サーバーが起動していません"
-                        await AgentMetricsLogger.shared.logToolCall(
-                            turnID: turnID,
-                            toolName: call.name,
-                            inputBytes: mcpInputBytes,
-                            outputBytes: err.count,
-                            durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
-                            truncated: false,
-                            isError: true
-                        )
-                        return ToolOutcome(callID: call.id, text: err, isError: true)
-                    }
-                    do {
-                        let result = try await client.callTool(name: call.name, arguments: args)
-                        await AgentMetricsLogger.shared.logToolCall(
-                            turnID: turnID,
-                            toolName: call.name,
-                            inputBytes: mcpInputBytes,
-                            outputBytes: result.count,
-                            durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
-                            truncated: false,
-                            isError: false
-                        )
-                        return ToolOutcome(callID: call.id, text: result, isError: false)
-                    } catch {
-                        let msg = error.localizedDescription
-                        await AgentMetricsLogger.shared.logToolCall(
-                            turnID: turnID,
-                            toolName: call.name,
-                            inputBytes: mcpInputBytes,
-                            outputBytes: msg.count,
-                            durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
-                            truncated: false,
-                            isError: true
-                        )
-                        return ToolOutcome(callID: call.id, text: msg, isError: true)
-                    }
-                }
+            // Scope semantic_search and write tools to the chat session's
+            // selected targets so the LLM can only operate on what the
+            // user explicitly opted into for this conversation.
+            let scopedNames: Set = [
+                "semantic_search",
+                "Write",
+                "Edit",
+                "git_commit",
+                "git_create_branch",
+                "git_push",
+                "gh_pr_create"
+            ]
+            if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
+                args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
             }
-            for await outcome in group {
-                let toolName = nameByCallID[outcome.callID]
-                let isMutating = toolName.map(Self.mutatingToolNames.contains) ?? false
-                let didMutateState = Self.didMutateState(
-                    toolName: toolName,
-                    isError: outcome.isError
-                )
+            // Approval-gated tools need the session id so the inline panel
+            // can attribute the request to the right chat session.
+            if Self.approvalToolNames.contains(call.name) {
+                args["_session_id"] = sessionID.uuidString
+            }
 
-                // 状態変化を伴うツール (Write / Edit / git_commit) が成功した場合、
-                // または `git_commit` のように失敗時にも副作用がありうるツールが
-                // error を返した場合は、同 args の `read_file` や `git status` の
-                // 結果が変わりうるので、それ以前の dedup 履歴は信用できない。
-                // outcome 自身の signature はこの直後に再記録されるので連続実行は
-                // 引き続きブロックされる。
-                if didMutateState {
-                    historyForTurn.removeAll(keepingCapacity: true)
-                    let reason = Self.clearReason(
-                        toolName: toolName,
-                        isError: outcome.isError,
-                        outputText: outcome.text
-                    )
-                    AgentMetricsLogger.shared.logToolHistoryCleared(
-                        turnID: turnID,
-                        byToolName: toolName ?? "?",
-                        wasError: outcome.isError,
-                        reason: reason
-                    )
-                }
+            // Builtin tools self-log via AgentMetricsLogger (consumes
+            // `_turn_id`); MCP tools are logged here after the call.
+            if BuiltinToolProvider.handles(call.name) {
+                args["_turn_id"] = turnID.uuidString
+                let result = await BuiltinToolProvider.callTool(name: call.name, arguments: args)
+                let isError = result.hasPrefix("Error:")
+                return ToolOutcome(callID: call.id, text: result, isError: isError)
+            }
 
-                // Mixed batch のときは non-mutating outcome を永続化しない (race で
-                // pre-mutation な値を読んでた可能性があるため)。mutating 自身の
-                // 結果は信頼できるので残す。
-                if let sig = sigByCallID[outcome.callID] {
-                    if !batchHasMutation || isMutating {
-                        historyForTurn[sig] = outcome.text
-                    }
-                }
-                guard let mid = placeholders[outcome.callID] else { continue }
-                updateToolMessage(sessionID: sessionID, messageID: mid, content: outcome.text)
-                attachToolResult(
-                    sessionID: sessionID,
-                    assistantID: assistantID,
-                    callID: outcome.callID,
-                    result: outcome.text,
-                    isError: outcome.isError
+            let mcpInputBytes = call.arguments.utf8.count
+            let mcpStart = Date()
+            guard mcpReady else {
+                let err = "ツール '\(call.name)' を提供する MCP サーバーが起動していません"
+                await AgentMetricsLogger.shared.logToolCall(
+                    turnID: turnID,
+                    toolName: call.name,
+                    inputBytes: mcpInputBytes,
+                    outputBytes: err.count,
+                    durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
+                    truncated: false,
+                    isError: true
                 )
+                return ToolOutcome(callID: call.id, text: err, isError: true)
+            }
+            do {
+                let result = try await client.callTool(name: call.name, arguments: args)
+                await AgentMetricsLogger.shared.logToolCall(
+                    turnID: turnID,
+                    toolName: call.name,
+                    inputBytes: mcpInputBytes,
+                    outputBytes: result.count,
+                    durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
+                    truncated: false,
+                    isError: false
+                )
+                return ToolOutcome(callID: call.id, text: result, isError: false)
+            } catch {
+                let msg = error.localizedDescription
+                await AgentMetricsLogger.shared.logToolCall(
+                    turnID: turnID,
+                    toolName: call.name,
+                    inputBytes: mcpInputBytes,
+                    outputBytes: msg.count,
+                    durationMs: Int(Date().timeIntervalSince(mcpStart) * 1000),
+                    truncated: false,
+                    isError: true
+                )
+                return ToolOutcome(callID: call.id, text: msg, isError: true)
             }
         }
+
+        let applyOutcome: (ToolOutcome) -> Void = { outcome in
+            let toolName = nameByCallID[outcome.callID]
+            let isMutating = toolName.map(Self.mutatingToolNames.contains) ?? false
+            let didMutateState = Self.didMutateState(
+                toolName: toolName,
+                isError: outcome.isError
+            )
+
+            // 状態変化を伴うツールが成功した場合、または `git_commit` のように
+            // 失敗時にも副作用がありうるツールが error を返した場合は、同 args の
+            // `read_file` や `git status` の結果が変わりうるので、それ以前の
+            // dedup 履歴は信用できない。outcome 自身の signature はこの直後に
+            // 再記録されるので連続実行は引き続きブロックされる。
+            if didMutateState {
+                historyForTurn.removeAll(keepingCapacity: true)
+                let reason = Self.clearReason(
+                    toolName: toolName,
+                    isError: outcome.isError,
+                    outputText: outcome.text
+                )
+                AgentMetricsLogger.shared.logToolHistoryCleared(
+                    turnID: turnID,
+                    byToolName: toolName ?? "?",
+                    wasError: outcome.isError,
+                    reason: reason
+                )
+            }
+
+            // Mixed batch のときは non-mutating outcome を永続化しない:
+            // 並列レーンは mutating より先に走るので結果は pre-mutation な値で
+            // あり、次ラウンドの dedup short-circuit に使うと post-mutation な
+            // 真値を返せない。mutating 自身の結果は post-mutation で信頼できる。
+            if let sig = sigByCallID[outcome.callID] {
+                if !batchHasMutation || isMutating {
+                    historyForTurn[sig] = outcome.text
+                }
+            }
+            guard let mid = placeholders[outcome.callID] else { return }
+            self.updateToolMessage(sessionID: sessionID, messageID: mid, content: outcome.text)
+            self.attachToolResult(
+                sessionID: sessionID,
+                assistantID: assistantID,
+                callID: outcome.callID,
+                result: outcome.text,
+                isError: outcome.isError
+            )
+        }
+
+        // Parallel lane: builtins run synchronously off the MainActor (closure
+        // body is non-isolated); MCP calls await URLSession, releasing the
+        // MainActor for parallel HTTP roundtrips.
+        if !parallelCalls.isEmpty {
+            await withTaskGroup(of: ToolOutcome.self) { group in
+                for call in parallelCalls {
+                    group.addTask { await runOne(call) }
+                }
+                for await outcome in group {
+                    applyOutcome(outcome)
+                }
+            }
+        }
+
+        // Serial lane: each mutating call awaits the previous to complete so
+        // approval prompts queue up in source order and side effects layer
+        // predictably. The LLM emitted them in this order on purpose.
+        for call in mutatingCalls {
+            let outcome = await runOne(call)
+            applyOutcome(outcome)
+        }
+
         toolCallHistory[turnID] = historyForTurn
     }
 
@@ -1606,7 +1660,21 @@ class ChatService: ObservableObject {
     private static let mutatingToolNames: Set<String> = [
         "Write",
         "Edit",
-        "git_commit"
+        "git_commit",
+        "git_create_branch",
+        "git_push",
+        "gh_pr_create"
+    ]
+
+    /// Mutating tools that surface an inline approval panel before any side
+    /// effect. Used to inject `_session_id` so the approval can be attributed
+    /// to the right chat session. `nonisolated` because `executeToolCalls`
+    /// reads it from an `@Sendable` task closure that runs off the MainActor.
+    private nonisolated static let approvalToolNames: Set<String> = [
+        "git_commit",
+        "git_create_branch",
+        "git_push",
+        "gh_pr_create"
     ]
 
     /// あるツール呼び出しが「実際にディスク / git 状態を変化させたか」判定する。

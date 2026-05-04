@@ -64,6 +64,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // SSE 用の専用 URLSession を解放。他の長寿命リソースと足並みを揃えて、
         // 接続・内部キューを明示的に閉じる。
         ChatService.shared.shutdown()
+        // 承認待ちで suspend してる継続を全て解放。残ったままアプリが終了すると
+        // SWIFT TASK CONTINUATION MISUSE 相当の警告が出るので必ず払う。
+        WriteApprovalService.shared.cancelAll()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {

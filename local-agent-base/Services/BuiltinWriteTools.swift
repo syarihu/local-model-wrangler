@@ -1,15 +1,17 @@
 import AppKit
 import Foundation
 
-/// Write-side builtin tools (`Write`, `Edit`, `git_commit`) that complement the
-/// read-only `BuiltinToolProvider` / `BuiltinShellTools`. All three are scoped
-/// to the chat session's selected exploration targets — the LLM can only touch
+/// Write-side builtin tools (`Write`, `Edit`, `git_commit`,
+/// `git_create_branch`, `git_push`, `gh_pr_create`) that complement the
+/// read-only `BuiltinToolProvider` / `BuiltinShellTools`. All are scoped to
+/// the chat session's selected exploration targets — the LLM can only touch
 /// files inside paths the user explicitly opted into for this conversation.
 ///
-/// Naming follows Claude Code (PascalCase `Write` / `Edit`) so skills authored
-/// for Claude Code can reuse the same tool names. `git_commit` is a destructive
-/// operation that must surface a confirmation sheet on the main thread before
-/// running.
+/// Naming follows Claude Code (PascalCase `Write` / `Edit`) for file
+/// primitives; git-side tools use `git_*` / `gh_*` for symmetry with the
+/// underlying CLIs. The destructive ones (`git_commit`, `git_create_branch`,
+/// `git_push`, `gh_pr_create`) request inline approval via
+/// `WriteApprovalService` before any side effect.
 enum BuiltinWriteTools {
     static let tools: [MCPTool] = [
         MCPTool(
@@ -73,8 +75,8 @@ enum BuiltinWriteTools {
         MCPTool(
             name: "git_commit",
             description: """
-            Stage paths and create a git commit. Surfaces a confirmation \
-            sheet showing the staged diff before running — the user must \
+            Stage paths and create a git commit. Surfaces an inline approval \
+            panel showing the staged diff before running — the user must \
             approve. `cwd` must be inside one of the session's selected \
             exploration targets. If `paths` is empty, all currently staged \
             changes are committed; otherwise the listed paths (relative to \
@@ -100,6 +102,117 @@ enum BuiltinWriteTools {
                 ],
                 "required": ["cwd", "message"]
             ]
+        ),
+        MCPTool(
+            name: "git_create_branch",
+            description: """
+            Create a new git branch and check it out. Requires inline \
+            approval. `cwd` must be inside one of the session's selected \
+            exploration targets. `base` defaults to the current HEAD; pass \
+            it explicitly to fork from a specific revision (e.g. `main`).
+            """,
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "cwd": [
+                        "type": "string",
+                        "description": "Absolute path to the git repo."
+                    ],
+                    "branch_name": [
+                        "type": "string",
+                        "description": "Name of the new branch."
+                    ],
+                    "base": [
+                        "type": "string",
+                        "description": "Optional base ref (branch / commit) to fork from. Defaults to HEAD."
+                    ]
+                ],
+                "required": ["cwd", "branch_name"]
+            ]
+        ),
+        MCPTool(
+            name: "git_push",
+            description: """
+            Push the current branch to a remote. Requires inline approval. \
+            `cwd` must be inside one of the session's selected exploration \
+            targets. `remote` defaults to `origin`; `branch` defaults to the \
+            currently checked-out branch. `set_upstream` (default true) adds \
+            `--set-upstream` for first-time pushes. `force` (default false) \
+            uses `--force-with-lease` rather than `--force` to avoid \
+            clobbering unseen remote commits.
+            """,
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "cwd": [
+                        "type": "string",
+                        "description": "Absolute path to the git repo."
+                    ],
+                    "remote": [
+                        "type": "string",
+                        "description": "Remote name. Defaults to 'origin'."
+                    ],
+                    "branch": [
+                        "type": "string",
+                        "description": "Branch to push. Defaults to the current branch."
+                    ],
+                    "set_upstream": [
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Add --set-upstream so future `git push` calls work without args."
+                    ],
+                    "force": [
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Use --force-with-lease (still rejects updates the local copy hasn't seen)."
+                    ]
+                ],
+                "required": ["cwd"]
+            ]
+        ),
+        MCPTool(
+            name: "gh_pr_create",
+            description: """
+            Create a GitHub pull request via the `gh` CLI. Requires inline \
+            approval. `cwd` must be inside one of the session's selected \
+            exploration targets. The body is piped to `gh` over stdin (no \
+            temp file on disk). `base` defaults to whatever `gh` infers \
+            from the repo (usually the default branch). `head` defaults to \
+            the currently checked-out branch. Set `draft` to open as a \
+            draft PR. Requires the `gh` CLI to be installed and \
+            authenticated (`gh auth login`).
+            """,
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "cwd": [
+                        "type": "string",
+                        "description": "Absolute path to the git repo."
+                    ],
+                    "title": [
+                        "type": "string",
+                        "description": "PR title."
+                    ],
+                    "body": [
+                        "type": "string",
+                        "description": "PR body / description (markdown)."
+                    ],
+                    "base": [
+                        "type": "string",
+                        "description": "Optional base branch. Defaults to the repo's default branch."
+                    ],
+                    "head": [
+                        "type": "string",
+                        "description": "Optional head branch. Defaults to the current branch."
+                    ],
+                    "draft": [
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Open as a draft PR."
+                    ]
+                ],
+                "required": ["cwd", "title", "body"]
+            ]
         )
     ]
 
@@ -117,9 +230,29 @@ enum BuiltinWriteTools {
             return await runEdit(arguments: arguments)
         case "git_commit":
             return await runGitCommit(arguments: arguments)
+        case "git_create_branch":
+            return await runGitCreateBranch(arguments: arguments)
+        case "git_push":
+            return await runGitPush(arguments: arguments)
+        case "gh_pr_create":
+            return await runGhPrCreate(arguments: arguments)
         default:
             return "Error: unknown write tool '\(name)'"
         }
+    }
+
+    /// Pull approval-required identifiers out of the args dict. ChatService
+    /// injects `_session_id` / `_turn_id` for every mutating tool call so we
+    /// can attribute the approval to the right chat session.
+    private static func approvalContext(arguments: [String: Any]) -> (sessionID: UUID, turnID: UUID)? {
+        guard let sidStr = arguments["_session_id"] as? String,
+              let sessionID = UUID(uuidString: sidStr),
+              let tidStr = arguments["_turn_id"] as? String,
+              let turnID = UUID(uuidString: tidStr)
+        else {
+            return nil
+        }
+        return (sessionID, turnID)
     }
 
     // MARK: - Write
@@ -248,10 +381,17 @@ enum BuiltinWriteTools {
             return "Error: no staged changes to commit. Pass `paths` or stage files first."
         }
 
+        guard let ctx = approvalContext(arguments: arguments) else {
+            return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
+        }
         let approved = await WriteApprovalService.shared.requestApproval(
+            sessionID: ctx.sessionID,
+            turnID: ctx.turnID,
+            toolName: "git_commit",
             title: "git commit",
             summary: "Commit in \(cwdURL.path)",
-            detail: "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)"
+            detail: "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)",
+            resolvedCommand: "git commit -m " + shellEscape(message)
         )
         if !approved {
             return "Error: user rejected the commit"
@@ -263,6 +403,226 @@ enum BuiltinWriteTools {
         }
         let trimmed = commitResult.output.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "(commit succeeded)" : trimmed
+    }
+
+    // MARK: - git_create_branch
+
+    private static func runGitCreateBranch(arguments: [String: Any]) async -> String {
+        guard let cwd = arguments["cwd"] as? String, !cwd.isEmpty else {
+            return "Error: missing required argument 'cwd'"
+        }
+        guard let branchName = (arguments["branch_name"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !branchName.isEmpty
+        else {
+            return "Error: missing required argument 'branch_name'"
+        }
+        let base = (arguments["base"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let scopedTargetIDs = parseTargetIDs(arguments["_target_ids"])
+        let cwdURL = resolveURL(cwd)
+        if let scopeError = await ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
+            return scopeError
+        }
+        guard let ctx = approvalContext(arguments: arguments) else {
+            return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
+        }
+
+        // Resolve current HEAD when no explicit base — used for the approval
+        // summary so the user sees the actual fork point, not "HEAD".
+        let resolvedBase: String
+        if base.isEmpty {
+            let head = await runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
+            resolvedBase = head.exitCode == 0
+                ? head.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                : "HEAD"
+        } else {
+            resolvedBase = base
+        }
+
+        let gitArgs: [String] = base.isEmpty
+            ? ["checkout", "-b", branchName]
+            : ["checkout", "-b", branchName, base]
+        let resolvedCommand = (["git"] + gitArgs).map(shellEscape).joined(separator: " ")
+
+        let approved = await WriteApprovalService.shared.requestApproval(
+            sessionID: ctx.sessionID,
+            turnID: ctx.turnID,
+            toolName: "git_create_branch",
+            title: "git create branch",
+            summary: "Create '\(branchName)' from \(resolvedBase) in \(cwdURL.path)",
+            detail: "New branch: \(branchName)\nBase: \(resolvedBase)",
+            resolvedCommand: resolvedCommand
+        )
+        if !approved {
+            return "Error: user rejected the branch creation"
+        }
+
+        let result = await runGit(args: gitArgs, cwd: cwdURL.path)
+        if result.exitCode != 0 {
+            return "Error: git checkout -b failed (exit \(result.exitCode))\n\(result.output)"
+        }
+        let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Created and checked out branch '\(branchName)'" : trimmed
+    }
+
+    // MARK: - git_push
+
+    private static func runGitPush(arguments: [String: Any]) async -> String {
+        guard let cwd = arguments["cwd"] as? String, !cwd.isEmpty else {
+            return "Error: missing required argument 'cwd'"
+        }
+        let remote = (arguments["remote"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "origin"
+        let setUpstream = (arguments["set_upstream"] as? Bool) ?? true
+        let force = (arguments["force"] as? Bool) ?? false
+        let scopedTargetIDs = parseTargetIDs(arguments["_target_ids"])
+        let cwdURL = resolveURL(cwd)
+        if let scopeError = await ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
+            return scopeError
+        }
+        guard let ctx = approvalContext(arguments: arguments) else {
+            return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
+        }
+
+        // Resolve the actual branch name to show in the approval — never push
+        // to "HEAD" silently when the user asks to confirm what's going up.
+        let resolvedBranch: String
+        if let explicit = (arguments["branch"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            resolvedBranch = explicit
+        } else {
+            let head = await runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
+            if head.exitCode != 0 {
+                return "Error: failed to resolve current branch (exit \(head.exitCode))\n\(head.output)"
+            }
+            let name = head.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty || name == "HEAD" {
+                return "Error: HEAD is detached. Pass `branch` explicitly."
+            }
+            resolvedBranch = name
+        }
+
+        var gitArgs = ["push"]
+        if setUpstream { gitArgs.append("--set-upstream") }
+        if force { gitArgs.append("--force-with-lease") }
+        gitArgs.append(remote)
+        gitArgs.append(resolvedBranch)
+        let resolvedCommand = (["git"] + gitArgs).map(shellEscape).joined(separator: " ")
+
+        let detailLines = [
+            "Remote: \(remote)",
+            "Branch: \(resolvedBranch)",
+            "Set upstream: \(setUpstream)",
+            "Force (--force-with-lease): \(force)"
+        ]
+        let approved = await WriteApprovalService.shared.requestApproval(
+            sessionID: ctx.sessionID,
+            turnID: ctx.turnID,
+            toolName: "git_push",
+            title: force ? "git push (force-with-lease)" : "git push",
+            summary: "Push \(resolvedBranch) → \(remote)",
+            detail: detailLines.joined(separator: "\n"),
+            resolvedCommand: resolvedCommand
+        )
+        if !approved {
+            return "Error: user rejected the push"
+        }
+
+        let result = await runGit(args: gitArgs, cwd: cwdURL.path)
+        if result.exitCode != 0 {
+            return "Error: git push failed (exit \(result.exitCode))\n\(result.output)"
+        }
+        let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Pushed \(resolvedBranch) to \(remote)" : trimmed
+    }
+
+    // MARK: - gh_pr_create
+
+    private static func runGhPrCreate(arguments: [String: Any]) async -> String {
+        guard let cwd = arguments["cwd"] as? String, !cwd.isEmpty else {
+            return "Error: missing required argument 'cwd'"
+        }
+        guard let title = (arguments["title"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !title.isEmpty
+        else {
+            return "Error: missing required argument 'title'"
+        }
+        guard let body = arguments["body"] as? String else {
+            return "Error: missing required argument 'body'"
+        }
+        let base = (arguments["base"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let head = (arguments["head"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let draft = (arguments["draft"] as? Bool) ?? false
+        let scopedTargetIDs = parseTargetIDs(arguments["_target_ids"])
+        let cwdURL = resolveURL(cwd)
+        if let scopeError = await ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
+            return scopeError
+        }
+        guard let ctx = approvalContext(arguments: arguments) else {
+            return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
+        }
+
+        // Resolve the head branch for the approval display when not explicit.
+        let resolvedHead: String
+        if let head { resolvedHead = head } else {
+            let h = await runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
+            resolvedHead = h.exitCode == 0
+                ? h.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                : "(current branch)"
+        }
+
+        var ghArgs: [String] = ["pr", "create", "--title", title, "--body-file", "-"]
+        if let base { ghArgs.append(contentsOf: ["--base", base]) }
+        if let head { ghArgs.append(contentsOf: ["--head", head]) }
+        if draft { ghArgs.append("--draft") }
+        let displayCommand = (["gh"] + ghArgs).map(shellEscape).joined(separator: " ")
+            + " < <(body via stdin)"
+
+        // Truncate body in the approval preview — full text still goes to gh.
+        let bodyPreview: String = {
+            let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count <= 800 { return trimmed }
+            return String(trimmed.prefix(800)) + "\n... (preview truncated)"
+        }()
+        let detailLines = [
+            "Title: \(title)",
+            "Head: \(resolvedHead)",
+            base.map { "Base: \($0)" } ?? "Base: (gh default)",
+            "Draft: \(draft)",
+            "",
+            "Body:",
+            bodyPreview
+        ].compactMap { $0 }
+
+        let approved = await WriteApprovalService.shared.requestApproval(
+            sessionID: ctx.sessionID,
+            turnID: ctx.turnID,
+            toolName: "gh_pr_create",
+            title: draft ? "gh pr create (draft)" : "gh pr create",
+            summary: "Open PR: \(title)",
+            detail: detailLines.joined(separator: "\n"),
+            resolvedCommand: displayCommand
+        )
+        if !approved {
+            return "Error: user rejected the PR creation"
+        }
+
+        let result = await runGh(args: ghArgs, cwd: cwdURL.path, stdin: Data(body.utf8))
+        if result.exitCode != 0 {
+            // Surface the install hint on the most common first-run failure
+            // (`gh` not on PATH); keep auth errors verbatim so the user sees
+            // `gh auth login` instructions from gh itself.
+            if result.output.contains("failed to launch gh") {
+                return "Error: `gh` CLI not found. Install with `brew install gh` then run `gh auth login`."
+            }
+            return "Error: gh pr create failed (exit \(result.exitCode))\n\(result.output)"
+        }
+        let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "(PR created)" : trimmed
     }
 
     // MARK: - Helpers
@@ -336,6 +696,24 @@ enum BuiltinWriteTools {
         }
     }
 
+    /// Run `gh` directly via `/usr/bin/env` (resolves on PATH) and feed
+    /// stdin from `stdin` when provided. We bypass the shell so `gh pr
+    /// create --body-file -` can read the body without us having to quote
+    /// it or write a temp file.
+    private static func runGh(args: [String], cwd: String, stdin: Data?) async -> GitResult {
+        do {
+            let result = try await ShellHelper.run(
+                executable: "/usr/bin/env",
+                arguments: ["gh"] + args,
+                workingDirectory: URL(fileURLWithPath: cwd),
+                standardInput: stdin
+            )
+            return GitResult(output: result.output, exitCode: result.exitCode)
+        } catch {
+            return GitResult(output: "failed to launch gh: \(error.localizedDescription)", exitCode: -1)
+        }
+    }
+
     /// Run `/usr/bin/diff -u` against two temp files holding `oldContent` and
     /// `newContent`. Returns nil when files are identical or diff fails. The
     /// `label` is shown as the path on the `---`/`+++` header lines.
@@ -399,5 +777,11 @@ enum BuiltinWriteTools {
             return value
         }
         return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }
