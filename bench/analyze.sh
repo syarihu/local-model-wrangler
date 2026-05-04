@@ -40,7 +40,9 @@ echo
 
 # Per-run summary: group all stream_round events with matching slug by turn_id.
 # For each run we report:
-#   round count, max TTFT, p95 TTFT (approximated as second-largest),
+#   round count, max TTFT, p95 TTFT (ceil(0.95 * n) - 1; for n<10 this
+#   lands at or near the maximum since there isn't enough data to
+#   interpolate a real tail percentile),
 #   final prompt_bytes, final tool_result_bytes_total,
 #   payload_hash count (= unique cache-prefix shapes within run),
 #   nudge_present rounds, first_byte_missing rounds.

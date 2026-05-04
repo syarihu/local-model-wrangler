@@ -2,10 +2,19 @@
 
 各 Bench のコピペ用プロンプト。実行手順は `README.md` 参照。
 
-事前に `~/.local-agent-base/config/settings.yaml` で `bench_slug:` を該当 Bench のキーに合わせること:
+ウォームアップが終わったら `~/.local-agent-base/config/settings.yaml` の `bench_slug` を該当 Bench のキーに合わせること（**アプリ再起動不要、ホットリロード対応**）:
 - `bench-shallow`
 - `bench-medium`
 - `bench-path-trace`
+
+```bash
+yq -i '.bench_slug = "bench-shallow"' ~/.local-agent-base/config/settings.yaml
+```
+
+計測終了後は空に戻す:
+```bash
+yq -i '.bench_slug = ""' ~/.local-agent-base/config/settings.yaml
+```
 
 ---
 
@@ -48,7 +57,7 @@ section 分けして 800 文字以内。コード変更は不要。
 ## Bench 3: Path-trace (`bench_slug: bench-path-trace`)
 
 期待 rounds: 10-15 / 期待 tool_result_total: ~40-60KB
-狙い: 「特定経路を端から端まで追跡」型の調査。`ChatService.swift` 全読みより再現性が高い (codex 助言)。preassembly が組み立たれてから llama-server に乗るまでを追わせる。
+狙い: 「特定経路を端から端まで追跡」型の調査。`ChatService.swift` 全読みより再現性が高い。preassembly が組み立たれてから llama-server に乗るまでを追わせる。
 
 ```
 local-agent-base で preassembly テキストが「組み立てられて」「LLM に送られる」までの経路を、関数呼び出しチェーンで順を追って説明して。
@@ -66,15 +75,11 @@ local-agent-base で preassembly テキストが「組み立てられて」「LL
 
 ---
 
-## ヒント: bench_slug 切り替えを楽にする
+## ヒント
 
-`yq` 系ツールを入れてれば 1 行で切り替えできる:
-
-```bash
-# fish / bash:
-yq -i '.bench_slug = "bench-shallow"' ~/.local-agent-base/config/settings.yaml
-# 計測終了後:
-yq -i '.bench_slug = ""' ~/.local-agent-base/config/settings.yaml
-```
-
-設定ファイルを変えたらアプリ再起動。
+- `yq` を使うと 1 行で切り替えできる:
+  ```bash
+  yq -i '.bench_slug = "bench-medium"' ~/.local-agent-base/config/settings.yaml
+  ```
+- **アプリ再起動は不要**。`AgentMetricsLogger` が毎ラウンド `settings.yaml` を再読込して反映する。次のラウンドから JSONL の `bench_slug` フィールドが切り替わる。
+- llama-server の KV cache はアプリと同居なので、再起動すると warmup の cache が消える。**bench_slug ホットリロードはこのために設計された**。
