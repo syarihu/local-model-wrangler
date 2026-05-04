@@ -58,7 +58,10 @@ per_run_json="$(jq -c -s --arg slug "$slug" '
           turn_id: $g[0].turn_id,
           rounds: ($g | length),
           max_ttft_ms: ($sorted | last // 0),
-          p95_ttft_ms: (if $n >= 1 then $sorted[((($n - 1) * 95) / 100 | floor)] else 0 end),
+          # p95 = ceil(0.95 * n) - 1 で「上から 5% に入る最初の値」を取る。
+          # n=1: index 0 (= 唯一の値)。n=2: index 1 (= 大きい方)。n=20: index 18。
+          # 旧実装は floor((n-1)*95/100) で、n<10 だと最小値付近を返す不具合あり。
+          p95_ttft_ms: (if $n >= 1 then $sorted[((($n * 95) + 99) / 100 | floor) - 1] else 0 end),
           median_ttft_ms: (if $n >= 1 then $sorted[($n / 2 | floor)] else 0 end),
           spike_rounds_over_30s: ($ttfts_present | map(select(. > 30000)) | length),
           first_byte_missing_count: $missing,
