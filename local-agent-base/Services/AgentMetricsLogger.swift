@@ -433,6 +433,10 @@ final class AgentMetricsLogger: ObservableObject {
         // ベンチマーク run のタグ。`AppSettings.benchSlug` が設定されてる時だけ
         // 乗せる。jq で `select(.bench_slug == "bench-shallow")` でフィルタする
         // 想定。user payload に混ぜると `user_bytes` を汚すので別フィールド経路。
+        // 毎ラウンド disk から再読込するのは「アプリ再起動なしで slug を切り替え
+        // たい」要件のため (再起動すると llama-server も再起動して warmup の
+        // KV cache が消える)。settings.yaml は数百バイトで read コストは無視可能。
+        AppSettingsService.shared.reloadBenchSlugFromDisk()
         if let slug = AppSettingsService.shared.settings.benchSlug, !slug.isEmpty {
             payload["bench_slug"] = slug
         }

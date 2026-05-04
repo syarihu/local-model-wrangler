@@ -79,6 +79,25 @@ class AppSettingsService: ObservableObject {
         PathResolver.settingsURL(for: .default)
     }
 
+    /// `settings.yaml` を再読込して `benchSlug` だけ更新する。ベンチマーク用 slug は
+    /// 「アプリを再起動せずに切り替えたい」要件 (再起動すると llama-server も巻き
+    /// 添えで再起動して KV cache が消え、warmup が無意味になる) があるので、
+    /// `AgentMetricsLogger.logStreamRound` から毎ラウンド呼ばれる前提で「`benchSlug`
+    /// 以外のフィールドには触らない」設計にしている。他フィールド (例:
+    /// `toolBenchmarkMode`) を runtime 反映したくなったら同じパターンで個別追加する。
+    /// 失敗時 (ファイル無い / parse エラー) は黙って no-op にする — 通常運用では
+    /// `benchSlug` を弄らないので毎回読みに行ってもログが汚れないように。
+    func reloadBenchSlugFromDisk() {
+        let url = settingsFileURL
+        guard fm.fileExists(atPath: url.path),
+              let content = try? String(contentsOf: url, encoding: .utf8),
+              let parsed = try? YAMLDecoder().decode(AppSettings.self, from: content)
+        else { return }
+        if settings.benchSlug != parsed.benchSlug {
+            settings.benchSlug = parsed.benchSlug
+        }
+    }
+
     private func load(from url: URL) {
         do {
             let content = try String(contentsOf: url, encoding: .utf8)
