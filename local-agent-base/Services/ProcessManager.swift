@@ -138,6 +138,22 @@ class ProcessManager: ObservableObject {
     /// いる購読者が log flush で巻き込まれない。
     let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 200)
 
+    /// llama-server / mlx-lm の stdout+stderr をファイルに永続化する書き込みキュー。
+    /// UI 側の `LogBuffer` は 200 行で打ち切りになるので、KV cache eviction や
+    /// slot 動作の調査に必要な長期ログはここに流す。append-only で 1 ファイルに
+    /// 全セッションぶん書き続け、サーバ起動毎にセパレータ行を入れる。
+    private let serverLogWriteQueue = DispatchQueue(
+        label: "ProcessManager.serverLog.write",
+        qos: .utility
+    )
+
+    /// `~/.local-agent-base/logs/llama-server.log`
+    var serverLogFileURL: URL {
+        AppSettingsService.shared.baseDirectoryURL
+            .appendingPathComponent("logs", isDirectory: true)
+            .appendingPathComponent("llama-server.log")
+    }
+
     private var process: Process?
     private var backendProcess: Process?
     private var startedAt: Date?
@@ -200,6 +216,7 @@ class ProcessManager: ObservableObject {
 
         status = .starting
         startedAt = Date()
+        appendServerLogSessionMarker("MLX backend + proxy start: \(model.id)")
 
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
 
@@ -263,6 +280,7 @@ class ProcessManager: ObservableObject {
 
         status = .starting
         startedAt = Date()
+        appendServerLogSessionMarker("llama-server start: \(model.id)")
 
         let proc = Process()
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
@@ -460,6 +478,36 @@ class ProcessManager: ObservableObject {
 
     private func appendLog(_ text: String) {
         logBuffer.append(text, dropContaining: ["GET /health", "GET /v1/models"])
+        appendToServerLogFile(text)
+    }
+
+    /// `serverLogFileURL` に追記。書き込み中の I/O で MainActor を止めないよう
+    /// utility queue に逃がす。テキストは server がそのまま吐いた raw bytes を
+    /// 流すだけで、行分割や timestamp 付与は llama-server 側のフォーマットに任せる
+    /// (server 自身が `[INFO] [time] ...` を出すので二重タイムスタンプは無駄)。
+    private func appendToServerLogFile(_ text: String) {
+        guard let data = text.data(using: .utf8), !data.isEmpty else { return }
+        let url = serverLogFileURL
+        serverLogWriteQueue.async {
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    defer { _ = try? handle.close() }
+                    _ = try? handle.seekToEnd()
+                    _ = try? handle.write(contentsOf: data)
+                }
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+
+    /// サーバ起動時にセパレータを入れて、後で grep するときに「どのセッションの
+    /// ログか」を識別しやすくする。`appendLog` 経由なので UI ログにも残る。
+    private func appendServerLogSessionMarker(_ note: String) {
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        appendLog("\n===== [server-session \(timestamp)] \(note) =====\n")
     }
 
     private func handleServerDown() {
