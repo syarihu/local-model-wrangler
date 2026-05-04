@@ -10,7 +10,12 @@ import Foundation
 enum BuiltinToolProvider {
     private static let maxFileSize = 1024 * 1024
     private static let maxFilesResult = 100
-    private static let maxResultChars = 32 * 1024
+    /// 1 ツール呼び出しあたりの結果上限。32KB → 16KB に引き下げ。
+    /// 観測 (turn 1 で 16+ ラウンド): 個々の tool result は 1〜11KB だが累積で
+    /// 80KB 近くまで膨張し、後半 round の TTFT が 50〜70s に達する。1 件あたりを
+    /// 削っても累積問題は完全には消えないが、`read_file` を含む大物呼び出しの
+    /// 上限を半減させて、`offset`/`limit` 経由の絞り込み読みへ誘導する。
+    private static let maxResultChars = 16 * 1024
     private static let maxLineChars = 500
 
     /// Heavy build/dependency directories that we skip by default during
@@ -137,15 +142,27 @@ enum BuiltinToolProvider {
             description: """
             Read the contents of a file. `path` MUST be an absolute path \
             inside one of the listed exploration targets. \
-            COST WARNING: this returns the full file (up to 32KB) and burns \
-            context fast. Before reading a large file, narrow your target with \
+            COST WARNING: results are capped at 16KB and burn context fast. \
+            Before reading a large file, narrow your target with \
             `semantic_search` (for conceptual lookups) or `grep` (for exact \
-            identifiers) so you read only what you actually need.
+            identifiers) so you read only what you actually need. \
+            For files you only need part of, pass `offset` (1-indexed line \
+            to start at) and `limit` (number of lines) — re-reading the same \
+            file in full from different rounds is the single biggest source \
+            of prompt bloat in long sessions.
             """,
             inputSchema: [
                 "type": "object",
                 "properties": [
-                    "path": ["type": "string", "description": "Absolute path of the file to read."]
+                    "path": ["type": "string", "description": "Absolute path of the file to read."],
+                    "offset": [
+                        "type": "integer",
+                        "description": "Optional 1-indexed line to start reading from (inclusive). Defaults to 1 (start of file)."
+                    ],
+                    "limit": [
+                        "type": "integer",
+                        "description": "Optional max number of lines to return from `offset`. Defaults to reading to end of file."
+                    ]
                 ],
                 "required": ["path"]
             ]
@@ -375,7 +392,9 @@ enum BuiltinToolProvider {
                 return "Error: missing required argument 'path' — pass an absolute path under one of the listed exploration targets"
             }
             if let scopeError = ensureAbsolute(path) { return scopeError }
-            return readFile(path: path)
+            let offset = (arguments["offset"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            let limit = (arguments["limit"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            return readFile(path: path, offset: offset, limit: limit)
         case "search_files":
             guard let pattern = arguments["pattern"] as? String else {
                 return "Error: missing required argument 'pattern'"
@@ -448,7 +467,10 @@ enum BuiltinToolProvider {
     private static func truncateResult(_ text: String) -> String {
         guard text.count > maxResultChars else { return text }
         let head = String(text.prefix(maxResultChars))
-        return head + "\n... (output truncated at \(maxResultChars) chars; narrow your query)"
+        return head + "\n... (output truncated at \(maxResultChars) chars; "
+            + "for read_file, retry with `offset` and `limit` to slice; "
+            + "for grep/search_files, narrow `pattern` or lower `max_matches`; "
+            + "for semantic_search, lower `k` or use a more specific `query`)"
     }
 
     // MARK: - Tool implementations
@@ -476,7 +498,7 @@ enum BuiltinToolProvider {
         }
     }
 
-    private static func readFile(path: String) -> String {
+    private static func readFile(path: String, offset: Int?, limit: Int?) -> String {
         let resolved = resolveURL(path)
         let fm = FileManager.default
         guard fm.fileExists(atPath: resolved.path) else {
@@ -488,7 +510,40 @@ enum BuiltinToolProvider {
                 return "Error: File too large (>1MB)"
             }
             let data = try Data(contentsOf: resolved)
-            return String(decoding: data, as: UTF8.self)
+            let content = String(decoding: data, as: UTF8.self)
+            // offset/limit のどちらも指定がなければ従来動作 (= 全文返す、上限超は
+            // BuiltinToolProvider.callTool 側で truncate される)。指定がある場合だけ
+            // 行スライスして、ヘッダ行で「ファイル中の何行目〜何行目を返したか」を
+            // 明示する (LLM が次に読む範囲を判断しやすいように)。
+            guard offset != nil || limit != nil else {
+                return content
+            }
+            // 行スライス時の末尾改行ルール: ファイル末尾に単一の `\n` がある場合
+            // (= POSIX 慣例) はその空要素を行数に数えない。`...\n\n` のように
+            // 連続改行で終わるファイルだと、最後の空行 1 つだけが潰れて行番号が
+            // 1 ずれるが、ファイル全体の意味は保たれるので許容している。
+            var lines = content.components(separatedBy: "\n")
+            if lines.last == "" {
+                lines.removeLast()
+            }
+            let totalLines = lines.count
+            let startIndex = max(0, (offset ?? 1) - 1)
+            guard startIndex < totalLines else {
+                // EOF 越えは Error: にする。retry 経路に乗せて、続けて offset を
+                // 巻き戻すなり別ファイルを読むなり LLM 側で軌道修正させる。
+                // メトリクス上も「無意味な成功」を避ける。
+                return "Error: read_file offset \(offset ?? 1) is past EOF "
+                    + "(file has \(totalLines) lines). Use a smaller offset or omit it to read from the start."
+            }
+            let endIndex: Int = {
+                guard let limit else { return totalLines }
+                return min(totalLines, startIndex + limit)
+            }()
+            let slice = lines[startIndex ..< endIndex].joined(separator: "\n")
+            // ヘッダはコード以外のファイル (md/html/yaml 等) で本文と混ざらない
+            // ように `// ...` 形式 (コメントマーカー) を避け、bracket 形式にする。
+            let header = "[read_file slice: lines \(startIndex + 1)–\(endIndex) of \(totalLines)]\n"
+            return header + slice
         } catch {
             return "Error: \(error.localizedDescription)"
         }

@@ -250,6 +250,12 @@ class ChatService: ObservableObject {
                     + "or `grep`. Reading large files blindly burns context."
             )
             lines.append(
+                "3a. When you do call `read_file`, prefer `offset` (1-indexed start line) and "
+                    + "`limit` (line count) to fetch ONLY the lines you need. Re-reading the same "
+                    + "file in full from multiple rounds is the single biggest source of prompt "
+                    + "bloat in long sessions."
+            )
+            lines.append(
                 "4. If `semantic_search` is not in your available tools (embedding server off "
                     + "or index empty), fall back to `grep` for both case 1 and case 2."
             )
