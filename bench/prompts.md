@@ -3,12 +3,16 @@
 各 Bench のコピペ用プロンプト。実行手順は `README.md` 参照。
 
 ウォームアップが終わったら `~/.local-agent-base/config/settings.yaml` の `bench_slug` を該当 Bench のキーに合わせること（**アプリ再起動不要、ホットリロード対応**）:
-- `bench-shallow`
-- `bench-medium`
-- `bench-path-trace`
+
+| slug | 役割 |
+|---|---|
+| `bench-shallow-fixed` | 再現性 bench (smoke / pathology 検知用)。path 明示で 2-round に固定 |
+| `bench-shallow-explore` | 探索行動 bench (LLM の暴走しやすさを観測)。path 不明示の曖昧型 |
+| `bench-medium` | 主 KPI 用、機能横断調査 |
+| `bench-path-trace` | 主 KPI 用、特定経路追跡 |
 
 ```bash
-yq -i '.bench_slug = "bench-shallow"' ~/.local-agent-base/config/settings.yaml
+yq -i '.bench_slug = "bench-medium"' ~/.local-agent-base/config/settings.yaml
 ```
 
 計測終了後は空に戻す:
@@ -18,10 +22,19 @@ yq -i '.bench_slug = ""' ~/.local-agent-base/config/settings.yaml
 
 ---
 
-## Bench 1: Shallow (`bench_slug: bench-shallow`)
+## Bench 1a: Shallow-fixed (`bench_slug: bench-shallow-fixed`)
 
-期待 rounds: 4-6 / 期待 tool_result_total: ~5KB
-狙い: 基本ツール選択 (`semantic_search` → `read_file`) のベースライン
+期待 rounds: 2 / 期待 tool_result_total: ~3KB
+狙い: 再現性最優先。path 明示で `read_file` 1 回 → 答え、で **2-round に確定**する。run 間ばらつき最小限の「smoke test」用。最適化の Before/After 比較で「pinned-path TTFT」を測るのに使う。
+
+```
+local-agent-base/Services/AgentMetricsLogger.swift の logTurnSummary 関数を読んで、JSONL に出してるフィールドを箇条書きで列挙して。コード変更不要。簡潔に、追加の探索は不要。
+```
+
+## Bench 1b: Shallow-explore (`bench_slug: bench-shallow-explore`)
+
+期待 rounds: 2-6 (バラつく) / 期待 tool_result_total: 5-60KB (バラつく)
+狙い: **探索行動の幅を測る pathology bench**。ファイル名を伏せて semantic_search → read_file の探索パスを通させる。run 間バラつきが大きいのは仕様で、暴走 (138s 級スパイク) の発生率を観測する用途。**主 KPI には使わない。**
 
 ```
 local-agent-base の AgentMetricsLogger.logTurnSummary 関数が JSONL に出すフィールドを、コードを参照して教えて。
@@ -38,7 +51,7 @@ local-agent-base の AgentMetricsLogger.logTurnSummary 関数が JSONL に出す
 ## Bench 2: Medium (`bench_slug: bench-medium`)
 
 期待 rounds: 8-12 / 期待 tool_result_total: ~30KB
-狙い: 機能横断の調査タスクで、累積 tool result が中規模に育つ流れの典型例。
+狙い: **主 KPI**。機能横断の調査タスクで、累積 tool result が中規模に育つ流れの典型例。
 
 ```
 local-agent-base で empty_response auto-retry がどう動くか、関連コードを引用しながら時系列で説明して:
@@ -57,7 +70,7 @@ section 分けして 800 文字以内。コード変更は不要。
 ## Bench 3: Path-trace (`bench_slug: bench-path-trace`)
 
 期待 rounds: 10-15 / 期待 tool_result_total: ~40-60KB
-狙い: 「特定経路を端から端まで追跡」型の調査。`ChatService.swift` 全読みより再現性が高い。preassembly が組み立たれてから llama-server に乗るまでを追わせる。
+狙い: **主 KPI**。「特定経路を端から端まで追跡」型の調査。`ChatService.swift` 全読みより再現性が高い。preassembly が組み立たれてから llama-server に乗るまでを追わせる。
 
 ```
 local-agent-base で preassembly テキストが「組み立てられて」「LLM に送られる」までの経路を、関数呼び出しチェーンで順を追って説明して。
@@ -81,5 +94,5 @@ local-agent-base で preassembly テキストが「組み立てられて」「LL
   ```bash
   yq -i '.bench_slug = "bench-medium"' ~/.local-agent-base/config/settings.yaml
   ```
-- **アプリ再起動は不要**。`AgentMetricsLogger` が毎ラウンド `settings.yaml` を再読込して反映する。次のラウンドから JSONL の `bench_slug` フィールドが切り替わる。
+- **アプリ再起動は不要**。`AgentMetricsLogger.logStreamRound` が JSONL 書き出し直前に `settings.yaml` を再読込して反映する。次のストリーム完了時から JSONL の `bench_slug` フィールドが切り替わる。
 - llama-server の KV cache はアプリと同居なので、再起動すると warmup の cache が消える。**bench_slug ホットリロードはこのために設計された**。

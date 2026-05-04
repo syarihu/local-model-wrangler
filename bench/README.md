@@ -74,36 +74,55 @@ yq -i '.bench_slug = ""' ~/.local-agent-base/config/settings.yaml
 
 ### 7. 比較基準
 
-Before/After の採用基準:
+Before/After の採用基準は **core metrics と pathology metrics を分けて両方とも改善 / 悪化なし** が条件:
+
+#### Core metrics (中央寄りの典型値)
 
 | 指標 | 採用条件 |
 |---|---|
 | **median TTFT (p50)** | 改善 |
 | **p95 TTFT** | 悪化なし |
-| **完走率** | 全 run が `max_tool_rounds` 未満で終わってる |
-| **first_byte_missing_count** | 増えてない |
+| **avg rounds/run** | 大きな増加なし (= 探索が肥大化してない) |
 
-「平均だけ改善で p95 が悪化」は LLM のブレで見せかけの改善になりうるので採用しない。
+#### Pathology metrics (発生率・分布)
+
+| 指標 | 採用条件 |
+|---|---|
+| **spike>30s rate** (round 単位の発生率) | 増えてない |
+| **empty-response rate** (run 単位の発生率) | 増えてない |
+| **rounds 分布 (min..max)** | 大幅な広がりなし |
+
+「median 改善で p95 悪化」「median 改善だが暴走 run 出現率増」は LLM のブレで見せかけの改善になりうるので採用しない。**外れ値 (138s スパイク等) は集計から除外せず、発生率で追う**のが原則。これは「pathology こそ最適化対象」だから。
 
 ## 採用ベンチ一覧
 
-| Bench | 種別 | 期待 rounds | 期待 tool_result_total | 狙い |
+| Bench | slug | 役割 | 期待 rounds | 主 KPI? |
 |---|---|---|---|---|
-| 1: Shallow | Read-only | 4-6 | ~5KB | 基本ツール選択 (`semantic_search` → `read_file`) |
-| 2: Medium | Read-only | 8-12 | ~30KB | 機能横断調査 (auto-retry の流れ) |
-| 3: Path-trace | Read-only | 10-15 | ~40-60KB | 特定経路追跡 (preassembly 経路の関数連鎖) |
+| 1a: Shallow-fixed | `bench-shallow-fixed` | 再現性 / smoke / pinned-path TTFT | 2 (固定) | ❌ smoke |
+| 1b: Shallow-explore | `bench-shallow-explore` | **探索行動の pathology 検知** (暴走発生率) | 2-6 (バラつく前提) | ❌ pathology |
+| 2: Medium | `bench-medium` | 機能横断調査・累積中規模 | 8-12 | **✅ 主 KPI** |
+| 3: Path-trace | `bench-path-trace` | 特定経路追跡・累積大規模 | 10-15 | **✅ 主 KPI** |
 
-`Bench 3` は「ChatService.swift 全体読み込み」型ではなく、特定経路追跡型に絞ってある (全読みは round 数が run 毎にブレやすく、Before/After 比較に向かないため)。
+### Shallow を 2 種類に分けた理由
+
+実機計測で `bench-shallow` の run 間バラつきが極端 (run 毎の median が 23s〜138s に散らばる) で、性能改善の Before/After 比較には不向きと判明した。原因は LLM の探索方針の揺れ (= ファイル名を伏せると semantic_search を回しすぎたり全文 read_file したりが run 毎に変わる) で、これは「最適化の効果」より「探索の運」を測ってる状態だった。
+
+そこで:
+- **`bench-shallow-fixed`**: ファイルパス明示 → 必ず `read_file` 1 回 → 答え、で **2-round に確定**。再現性は最高だが探索行動は測れない。「最適化前後で pinned-path TTFT が改善したか」の smoke test 用
+- **`bench-shallow-explore`**: 旧 `bench-shallow` (ファイルパス不明示)。探索の暴走発生率や empty-response 発生率を観測する **pathology 検知用**。median を Before/After で比較するのではなく、`spike rate` と `empty rate` を比較する
+
+主 KPI の数値比較は **medium / path-trace** で取る。
 
 ## どの Bench をやるか
 
 | 状況 | 推奨セット | 所要時間 |
 |---|---|---|
-| 手早く効果確認 | Bench 2 のみ × 3 回 | 10〜30 分 |
-| PR レビュー前 | Bench 1 + 2 × 3 回ずつ | 30〜60 分 |
-| 本格 Before/After | Bench 1 + 2 + 3 × 5 回ずつ | 2〜3 時間 |
+| 手早く効果確認 | `medium` のみ × 3 回 | 10〜30 分 |
+| smoke + 主 KPI | `shallow-fixed` × 3 + `medium` × 5 | 30〜60 分 |
+| 本格 Before/After | `shallow-fixed` × 3 + `medium` × 5 + `path-trace` × 5 | 2〜3 時間 |
+| pathology 観察 | `shallow-explore` × 5-10 | 30〜60 分 |
 
-cold round 1 のスパイクが median を支配するので、warmup を確実にやってから 5 回回すのが基本。サンプルが少ないと p95 がほぼ max と一致する点に注意（n が小さいときの性質）。
+cold round 1 のスパイクが median を支配するので、warmup を確実にやってから回すのが基本。サンプルが少ないと p95 がほぼ max と一致する点に注意（n が小さいときの性質）。
 
 ## 注意事項
 

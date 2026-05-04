@@ -97,17 +97,28 @@ echo "$per_run_json" | jq -r '
 
 echo
 echo "== aggregate across runs =="
+# core metric (中央寄りの典型値) と pathology metric (発生率・分布) を分けて出す。
+# Before/After 比較は core で見つつ、pathology は隠さずに追う方針 (= 暴走 run を
+# 集計から除外しない)。`spike rate` と `empty rate` が改善前後で増えてないかを
+# median 改善と同等に重視する。
 echo "$per_run_json" | jq -r '
   (length) as $n
+  | (map(.rounds) | add) as $total_rounds
   | (map(.median_ttft_ms) | sort) as $medians
   | (map(.max_ttft_ms) | sort) as $maxes
+  | (map(.rounds) | sort) as $round_dist
   | (map(.spike_rounds_over_30s) | add) as $total_spikes
   | (map(.first_byte_missing_count) | add) as $total_missing
+  | (map(select(.first_byte_missing_count > 0)) | length) as $empty_runs
   | (map(.rounds) | add / $n) as $avg_rounds
   | "runs:                " + ($n | tostring),
+    "-- core metrics --",
     "median(median TTFT): " + ($medians[$n / 2 | floor] | tostring) + "ms",
     "median(max TTFT):    " + ($maxes[$n / 2 | floor] | tostring) + "ms",
-    "total spikes >30s:   " + ($total_spikes | tostring),
-    "total missing first: " + ($total_missing | tostring),
-    "avg rounds/run:      " + ($avg_rounds | tostring)
+    "avg rounds/run:      " + ($avg_rounds | tostring),
+    "rounds (min..max):   " + ($round_dist[0] | tostring) + ".." + ($round_dist | last | tostring),
+    "-- pathology metrics --",
+    "spike>30s rate:      " + ($total_spikes | tostring) + "/" + ($total_rounds | tostring) + " rounds (" + ((($total_spikes * 100) / $total_rounds | floor) | tostring) + "%)",
+    "empty-response rate: " + ($empty_runs | tostring) + "/" + ($n | tostring) + " runs (" + ((($empty_runs * 100) / $n | floor) | tostring) + "%)",
+    "missing first byte:  " + ($total_missing | tostring) + " rounds total"
 '
