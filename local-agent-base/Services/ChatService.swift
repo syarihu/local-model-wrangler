@@ -596,7 +596,8 @@ class ChatService: ObservableObject {
         // 新しい preassembly が欲しい場合はユーザーが新規 user msg を送る経路。
         let alreadyHasOverride: Bool = {
             guard let session = session(id: sessionID),
-                  let userMsg = session.messages.last(where: { $0.role == .user }) else {
+                  let userMsg = session.messages.last(where: { $0.role == .user })
+            else {
                 return false
             }
             return userMsg.payloadContentOverride != nil
