@@ -86,12 +86,20 @@ struct AppSettings: Codable {
     /// PoC のサンプル取得が終わったら必ず `.full` に戻すこと。
     var toolBenchmarkMode: ToolBenchmarkMode
 
+    /// ベンチマーク run のタグ。`stream_round` JSONL に `bench_slug` として乗る。
+    /// 値を user message に混ぜると `user_bytes` 等の計測値を汚すので、別経路で
+    /// 渡してログにだけ出す設計。`bench/` 配下のプロンプトを実行する前に
+    /// `settings.yaml` で `bench_slug: bench-shallow` のように設定し、計測完了後に
+    /// 空文字に戻す運用を想定。空文字 / nil の通常運用では JSONL に出さない。
+    var benchSlug: String?
+
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
     static let defaultMaxToolRounds = 30
     static let defaultEnableCodeAutoRAG = true
     static let defaultToolBenchmarkMode: ToolBenchmarkMode = .full
+    static let defaultBenchSlug: String? = nil
 
     static var `default`: AppSettings {
         AppSettings(
@@ -103,7 +111,8 @@ struct AppSettings: Codable {
             embeddingModelVariant: .q4kM,
             maxToolRounds: defaultMaxToolRounds,
             enableCodeAutoRAG: defaultEnableCodeAutoRAG,
-            toolBenchmarkMode: defaultToolBenchmarkMode
+            toolBenchmarkMode: defaultToolBenchmarkMode,
+            benchSlug: defaultBenchSlug
         )
     }
 
@@ -116,7 +125,8 @@ struct AppSettings: Codable {
         embeddingModelVariant: EmbeddingModelVariant,
         maxToolRounds: Int,
         enableCodeAutoRAG: Bool,
-        toolBenchmarkMode: ToolBenchmarkMode
+        toolBenchmarkMode: ToolBenchmarkMode,
+        benchSlug: String?
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -127,6 +137,7 @@ struct AppSettings: Codable {
         self.maxToolRounds = maxToolRounds
         self.enableCodeAutoRAG = enableCodeAutoRAG
         self.toolBenchmarkMode = toolBenchmarkMode
+        self.benchSlug = benchSlug
     }
 
     init(from decoder: Decoder) throws {
@@ -156,6 +167,10 @@ struct AppSettings: Codable {
             .flatMap { $0 } ?? Self.defaultEnableCodeAutoRAG
         toolBenchmarkMode = (try? c.decodeIfPresent(ToolBenchmarkMode.self, forKey: .toolBenchmarkMode))
             .flatMap { $0 } ?? Self.defaultToolBenchmarkMode
+        // 空文字も nil 扱いに正規化 (settings.yaml で空文字を書いた場合の救済)。
+        let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
+            .flatMap { $0 }
+        benchSlug = (rawSlug?.isEmpty ?? true) ? nil : rawSlug
     }
 
     enum CodingKeys: String, CodingKey {
@@ -168,5 +183,6 @@ struct AppSettings: Codable {
         case maxToolRounds = "max_tool_rounds"
         case enableCodeAutoRAG = "enable_code_auto_rag"
         case toolBenchmarkMode = "tool_benchmark_mode"
+        case benchSlug = "bench_slug"
     }
 }

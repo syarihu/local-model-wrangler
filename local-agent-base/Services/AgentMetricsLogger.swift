@@ -430,6 +430,12 @@ final class AgentMetricsLogger: ObservableObject {
         if let firstByteMs {
             payload["first_byte_ms"] = firstByteMs
         }
+        // ベンチマーク run のタグ。`AppSettings.benchSlug` が設定されてる時だけ
+        // 乗せる。jq で `select(.bench_slug == "bench-shallow")` でフィルタする
+        // 想定。user payload に混ぜると `user_bytes` を汚すので別フィールド経路。
+        if let slug = AppSettingsService.shared.settings.benchSlug, !slug.isEmpty {
+            payload["bench_slug"] = slug
+        }
         appendJSONL(payload: payload)
     }
 
