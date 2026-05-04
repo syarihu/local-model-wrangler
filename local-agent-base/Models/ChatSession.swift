@@ -103,6 +103,20 @@ final class ChatMessage: ObservableObject, Identifiable {
     /// ChatService が per-turn event log から projection として書き込む。
     @Published var recoveryMetadata: RecoveryMetadata?
 
+    /// `buildPayloadMessages` で LLM へ送る `content` を `content` の代わりに
+    /// この値で上書きするためのフィールド。preassembly (Code Auto-RAG / Global
+    /// Context) を **対応する user message に prepend した形で永続化** するために
+    /// 使う。`displayContent` は UI 用、`content` はユーザーが書いた原文、
+    /// `payloadContentOverride` は LLM 送信用、と役割を分離する。
+    /// nil の通常メッセージは従来どおり `content` がそのまま payload に乗る。
+    /// 永続化する設計理由: 旧実装は preassembly を毎ターン system message として
+    /// index 1 に挿入→削除していたが、ターン跨ぎでトークン位置 970 以降が全部
+    /// シフトして KV cache が pos=970 (system プロンプト末尾) のチェックポイント
+    /// より先を捨てる挙動に。新ターンで履歴 30K トークンを再評価するハメに
+    /// なって TTFT が 3 分超のスパイクを観測したので、preassembly を発生 turn の
+    /// user msg に紐付けて以後不変にすることでキャッシュ prefix を維持する。
+    var payloadContentOverride: String?
+
     init(
         id: UUID,
         role: ChatRole,

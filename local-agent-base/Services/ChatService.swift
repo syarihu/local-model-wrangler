@@ -271,27 +271,36 @@ class ChatService: ObservableObject {
     }
 
     /// turn スコープの preassembly テキスト (Global Context + Code Auto-RAG) を
-    /// system role の message として session.messages に挿入する。返した ID は
-    /// turn 終了時 (`removeMessage`) に削除するために保持しておく。
-    /// preassembly が `nil` / 空 / session 不在の場合は何もせず `nil` を返す。
-    /// 配置: `ensureSystemPrompt` が作った最初の system message の直後 (= 旧
-    /// streamOnce 内で payloadMessages に挿入してた位置と同じ)。
-    private func appendPreassemblyMessage(sessionID: UUID, text: String?) -> UUID? {
-        guard let text, !text.isEmpty else { return nil }
-        guard let session = session(id: sessionID) else { return nil }
-        let id = UUID()
-        let msg = ChatMessage(id: id, role: .system, content: text, createdAt: Date())
-        if let firstSystemIdx = session.messages.firstIndex(where: { $0.role == .system }) {
-            session.messages.insert(msg, at: firstSystemIdx + 1)
-        } else {
-            session.messages.insert(msg, at: 0)
-        }
-        return id
+    /// 「**直近の user message の `payloadContentOverride` に prepend した形**」で
+    /// session.messages に保存する。旧実装 (`appendPreassemblyMessage`) は新規
+    /// system message を index 1 に挿入→ターン終了で削除する方式だったが、
+    /// この方式だとターンが新しくなる度にトークン位置 970 (= system プロンプト
+    /// 末尾) 以降が全部シフトして llama.cpp の KV cache が pos=970 のチェック
+    /// ポイントより先を捨て、結果ターン 2 開始時に履歴 30K トークンを再評価して
+    /// TTFT が 3 分超のスパイクを起こしていた (実測)。
+    /// 新方式は preassembly を発生 turn の user msg にバインドして以後不変に
+    /// する: 過去ターンの user msg は `payloadContentOverride` を持ったまま履歴
+    /// に居座り続けるので、cache prefix が安定し、新ターンの再評価範囲は
+    /// 「新 user msg + 新 preassembly」の数百トークンだけで済む。
+    /// 履歴に古い検索結果が残るが、過去 user msg に紐付くので「過去の質問専用の
+    /// 文脈」として LLM が解釈でき、system 指示として居座る (旧実装) より安全。
+    /// preassembly が `nil` / 空 / session 不在 / user msg が存在しないケースでは
+    /// 何もしない。
+    private func applyPreassemblyToLastUser(sessionID: UUID, text: String?) {
+        guard let text, !text.isEmpty else { return }
+        guard let session = session(id: sessionID) else { return }
+        guard let userMsg = session.messages.last(where: { $0.role == .user }) else { return }
+        // 既に override が付いてる場合は冪等にしたいので上書き前にスキップ。
+        // 同じ turn 内で 2 回以上 build されると先頭に重複挿入される事故を防ぐ。
+        if userMsg.payloadContentOverride != nil { return }
+        let wrapped = "[TURN-LOCAL CONTEXT]\n\(text)\n[END CONTEXT]\n\n\(userMsg.content)"
+        userMsg.payloadContentOverride = wrapped
     }
 
-    /// turn 終了時に preassembly system message を session.messages から取り除く。
-    /// 履歴に残してしまうと次の turn でも同じテキストが再送されて重複するうえ、
-    /// クエリが変わってるのに古い検索結果が居残る。
+    /// 指定 ID の message を `session.messages` から取り除く汎用ヘルパー。
+    /// 旧 preassembly 削除パスは `applyPreassemblyToLastUser` の永続化方式に
+    /// 移行したので不要になったが、`emptyResponseNudge` の turn 終了 cleanup
+    /// など他の turn-scoped message 削除でまだ使う。
     private func removeMessage(sessionID: UUID, messageID: UUID) {
         guard let session = session(id: sessionID) else { return }
         session.messages.removeAll { $0.id == messageID }
@@ -574,21 +583,43 @@ class ChatService: ObservableObject {
             )
         }
 
+        // 「直近 user msg に既に payloadContentOverride が付いてる」=「前 turn
+        // で preassembly が実際に注入された後の継続 turn」のケースでは再構築を
+        // skip する。再構築しても override 冪等ガードで上書きされず embedding/
+        // search コストだけ払って結果を捨てるので、build 自体やめる。
+        // 注: 「継続 turn かどうか」と「override 済みかどうか」は完全一致しない:
+        // 前 turn で preassembly が空だった (= targets 未選択 / Auto-RAG 無効
+        // 等) 場合、override は nil のまま継続し、ここで再構築が走る。これは
+        // 正しい挙動 (前回空だった原因が解消してれば今回は load する) なので
+        // skip ではなく build する。
+        // 新しい preassembly が欲しい場合はユーザーが新規 user msg を送る経路。
+        let alreadyHasOverride: Bool = {
+            guard let session = session(id: sessionID),
+                  let userMsg = session.messages.last(where: { $0.role == .user }) else {
+                return false
+            }
+            return userMsg.payloadContentOverride != nil
+        }()
+
         // CLAUDE.md / AGENTS.md など Global Context の関連チャンクを最新ユーザー
         // 発話に対して引いて、この turn だけ system prompt として追加する。
         // 関係ないクエリでは何も注入されないので ctx を消費しない。
-        let preassembled = await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
+        let preassembled: PreassemblyResult = alreadyHasOverride
+            ? PreassemblyResult(text: nil, contexts: [])
+            : await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
         let globalPreassembly = preassembled.text
         let preassemblyContexts = preassembled.contexts
 
         // コード Auto-RAG: SemanticIndexService から関連コードチャンクを
         // 引いて来て system message として注入。LLM がツールで探索する手数を減らす
         // のが狙い。`enableCodeAutoRAG` が off / index 不在 / target 未選択なら nil。
-        let codeAutoRAG = await buildCodeAutoRAGPreassembly(
-            sessionID: sessionID,
-            turnID: turnID,
-            targets: targets
-        )
+        let codeAutoRAG = alreadyHasOverride
+            ? nil
+            : await buildCodeAutoRAGPreassembly(
+                sessionID: sessionID,
+                turnID: turnID,
+                targets: targets
+            )
 
         // 2 系統の preassembly テキストを結合して 1 つの system message として
         // 流す。順序は CLAUDE.md/AGENTS.md の指示書 → コード本体、で「ルール →
@@ -608,23 +639,14 @@ class ChatService: ObservableObject {
         // 探索対象の有無に関わらず system prompt を常に作る (現在日時を載せるため)。
         ensureSystemPrompt(sessionID: sessionID, targets: targets)
 
-        // preassembly は **session.messages に turn スコープの system message として
-        // 1 回だけ追加** する。以前は streamOnce の引数で毎 round 渡してたが、
-        // 引数を `rounds == 1 ? preassembly : nil` にすると 2 round 目以降の payload
-        // からテキストが消えてモデルが context を失う (codex 10 周目 Medium 指摘)。
-        // OpenAI 互換 API は stateless で各リクエストに全 payload を送り直すので、
-        // session.messages に 1 件入れておけば全 round の payload に自然に含まれ、
-        // かつ重複送信は起きない。turn 終了時 (defer) に同じ ID の message を消して
-        // 履歴を汚さない。
-        let preassemblyMessageID: UUID? = appendPreassemblyMessage(
-            sessionID: sessionID,
-            text: preassembly
-        )
-        defer {
-            if let preassemblyMessageID {
-                removeMessage(sessionID: sessionID, messageID: preassemblyMessageID)
-            }
-        }
+        // preassembly は「**直近の user message の `payloadContentOverride` に
+        // prepend した形**」で永続化する。`buildPayloadMessages` が override を
+        // 優先して payload に乗せるので、全 round の送信に自然に含まれる。
+        // 旧実装 (system message を index 1 に挿入→ターン終了で削除) は新ターン
+        // 毎にトークン位置がシフトして KV cache prefix を破壊し、3 分超の
+        // TTFT スパイクを引き起こしていた。新方式は user msg にバインドして
+        // 以後不変なので、ターン跨ぎでも prefix が保たれ cache が生きる。
+        applyPreassemblyToLastUser(sessionID: sessionID, text: preassembly)
 
         // current_datetime のような「対象に依存しない」ツールは常時 expose する。
         var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
@@ -744,11 +766,11 @@ class ChatService: ObservableObject {
                 sessionID: sessionID,
                 turnID: turnID,
                 round: rounds,
+                nudgePresent: nudgeWasPresent,
                 assistantMessage: assistantMessage,
                 baseURL: baseURL,
                 modelName: modelName,
-                toolDefinitions: toolDefinitions,
-                preassembly: nil
+                toolDefinitions: toolDefinitions
             )
             // round-local の finish_reason。retry 判定はこの round の値だけを見る
             // (前 round の "stop" が居残って誤発火するのを防ぐ)。turn_summary 用の
@@ -1159,24 +1181,16 @@ class ChatService: ObservableObject {
         sessionID: UUID,
         turnID: UUID,
         round: Int,
+        nudgePresent: Bool,
         assistantMessage: ChatMessage,
         baseURL: URL,
         modelName: String,
-        toolDefinitions: [[String: Any]]?,
-        preassembly: String?
+        toolDefinitions: [[String: Any]]?
     ) async -> StreamResult {
         var output = StreamResult()
 
         guard let session = session(id: sessionID) else { return output }
-        var payloadMessages = buildPayloadMessages(messages: session.messages.dropLast())
-        if let preassembly, !preassembly.isEmpty {
-            let entry: [String: Any] = ["role": "system", "content": preassembly]
-            if let firstSystemIdx = payloadMessages.firstIndex(where: { ($0["role"] as? String) == "system" }) {
-                payloadMessages.insert(entry, at: firstSystemIdx + 1)
-            } else {
-                payloadMessages.insert(entry, at: 0)
-            }
-        }
+        let payloadMessages = buildPayloadMessages(messages: session.messages.dropLast())
 
         var body: [String: Any] = [
             "model": modelName,
@@ -1260,12 +1274,34 @@ class ChatService: ObservableObject {
         let firstByteMs: Int? = consumed.firstByteAt.map {
             Int($0.timeIntervalSince(requestSentAt) * 1000)
         }
+        // preassembly 効果を可視化するために、現在 turn の最終 user msg に
+        // 紐付いてる payloadContentOverride のうち、`content` を超える分の
+        // バイト数を「override overhead」として記録する。ラッパー文字列
+        // (`[TURN-LOCAL CONTEXT]\n...\n[END CONTEXT]\n\n`) のバイトも含む。
+        let lastUserMsg = session.messages.last(where: { $0.role == .user })
+        let preassemblyOverheadBytes: Int = {
+            guard let userMsg = lastUserMsg,
+                  let override = userMsg.payloadContentOverride else { return 0 }
+            return max(0, override.utf8.count - userMsg.content.utf8.count)
+        }()
+        let userBytes = lastUserMsg?.content.utf8.count ?? 0
+        // この round の payload に並んだ tool message の content バイト合計。
+        // 累積した tool 出力の重さを round 推移で追える。
+        let toolMessages = session.messages.filter { $0.role == .tool }
+        let toolResultBytesTotal = toolMessages.reduce(0) { $0 + $1.content.utf8.count }
+        let lastToolResultBytes = toolMessages.last?.content.utf8.count ?? 0
         AgentMetricsLogger.shared.logStreamRound(
             turnID: turnID,
             round: round,
             toolsCount: toolDefinitions?.count ?? 0,
             toolsBytes: toolsBytes,
             promptBytes: bodyData.count,
+            preassemblyPayloadOverheadBytes: preassemblyOverheadBytes,
+            userBytes: userBytes,
+            toolResultBytesTotal: toolResultBytesTotal,
+            lastToolResultBytes: lastToolResultBytes,
+            messageCount: session.messages.count,
+            nudgePresent: nudgePresent,
             firstByteMs: firstByteMs
         )
 
@@ -1851,9 +1887,12 @@ class ChatService: ObservableObject {
                         return ChatRole.user.rawValue
                     }
                 }()
+                // preassembly を user msg に prepend した版 (`payloadContentOverride`)
+                // があればそれを優先。元の `content` は UI 表示用に残す。
+                let payloadContent = msg.payloadContentOverride ?? msg.content
                 result.append([
                     "role": effectiveRole,
-                    "content": msg.content
+                    "content": payloadContent
                 ])
             case .assistant:
                 var entry: [String: Any] = [

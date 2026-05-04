@@ -358,6 +358,12 @@ final class AgentMetricsLogger: ObservableObject {
         toolsCount: Int,
         toolsBytes: Int,
         promptBytes: Int,
+        preassemblyPayloadOverheadBytes: Int,
+        userBytes: Int,
+        toolResultBytesTotal: Int,
+        lastToolResultBytes: Int,
+        messageCount: Int,
+        nudgePresent: Bool,
         firstByteMs: Int?
     ) {
         let now = Date()
@@ -365,8 +371,16 @@ final class AgentMetricsLogger: ObservableObject {
             "\(timeFormatter.string(from: now)) [stream] round=\(round)",
             "tools=\(toolsCount)",
             "toolsB=\(toolsBytes)",
-            "promptB=\(promptBytes)"
+            "promptB=\(promptBytes)",
+            "preB=\(preassemblyPayloadOverheadBytes)",
+            "userB=\(userBytes)",
+            "trTotalB=\(toolResultBytesTotal)",
+            "trLastB=\(lastToolResultBytes)",
+            "msgs=\(messageCount)"
         ]
+        if nudgePresent {
+            parts.append("nudge=1")
+        }
         if let firstByteMs {
             parts.append("ttft=\(firstByteMs)ms")
         }
@@ -379,7 +393,25 @@ final class AgentMetricsLogger: ObservableObject {
             "round": round,
             "tools_count": toolsCount,
             "tools_bytes": toolsBytes,
-            "prompt_bytes": promptBytes
+            "prompt_bytes": promptBytes,
+            // 「override 込みの user msg バイト数」 - 「原文 user msg バイト数」 で
+            // 算出した overhead。ラッパー (`[TURN-LOCAL CONTEXT]\n...\n[END
+            // CONTEXT]\n\n`) のバイトも含むので「純粋な preassembly text 長」
+            // とは少しズレる。命名でそのことを明示する。
+            "preassembly_payload_overhead_bytes": preassemblyPayloadOverheadBytes,
+            // 直近 user msg の原文 (override 適用前) サイズ。
+            "user_bytes": userBytes,
+            // この round の payload に含まれる tool result の合計バイト。
+            // turn 内累積したツール出力の重さを見るのに使う。
+            "tool_result_bytes_total": toolResultBytesTotal,
+            // 履歴末尾にある tool message 1 件の content バイト。**直前 round で
+            // 生成された tool result とは限らない** (履歴中の最後の `.tool` を見るだけ
+            // で、最新 round が tool 呼び出しを含まない場合は前 round のものを指す)。
+            // 巨大 tool result が prefix を直接膨らませてるかの即値として使う。
+            "last_tool_result_bytes": lastToolResultBytes,
+            "message_count": messageCount,
+            // empty_response auto-retry の nudge が末尾に乗ってるか。
+            "nudge_present": nudgePresent
         ]
         if let firstByteMs {
             payload["first_byte_ms"] = firstByteMs
