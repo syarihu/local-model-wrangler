@@ -106,8 +106,8 @@ enum BuiltinToolProvider {
                 ],
                 "k": [
                     "type": "integer",
-                    "default": 8,
-                    "description": "Number of results (1-20)"
+                    "default": 5,
+                    "description": "Number of results (1-20). Default 5 keeps the per-call output around 5-6KB; raise it only when you need broader coverage and accept the larger prompt cost."
                 ],
                 "target_hint": [
                     "type": "string",
@@ -228,7 +228,11 @@ enum BuiltinToolProvider {
                     "pattern": ["type": "string"],
                     "root_path": ["type": "string", "description": "Absolute path of the directory to search under."],
                     "file_pattern": ["type": "string", "default": "**/*"],
-                    "max_matches": ["type": "integer", "default": 50]
+                    "max_matches": [
+                        "type": "integer",
+                        "default": 25,
+                        "description": "Max number of matches to return (default 25, max 200). Lower values keep prompt cost down; raise it when you genuinely need broader coverage."
+                    ]
                 ],
                 "required": ["pattern", "root_path"]
             ]
@@ -273,7 +277,11 @@ enum BuiltinToolProvider {
             raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
         } else if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
-            let k = (arguments["k"] as? Int) ?? 8
+            // Default 8 → 5: 観測 (`tool_call` JSONL 集計) で semantic_search が
+            // 累積 tool 出力の 29% を占めていて、1 call あたり 9-11KB に達して
+            // いた。k=5 にすると 1 call あたり ~5-6KB に縮み、prompt 累積を抑制
+            // できる。LLM 側は ranked top-k を見て十分判断できるケースが多い。
+            let k = (arguments["k"] as? Int) ?? 5
             let targetIDStrings = (arguments["_target_ids"] as? [String]) ?? []
             let targetHint = arguments["target_hint"] as? String
             raw = await callSemanticSearch(
@@ -424,7 +432,10 @@ enum BuiltinToolProvider {
             }
             if let scopeError = ensureAbsolute(root) { return scopeError }
             let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
-            let maxMatches = (arguments["max_matches"] as? Int) ?? 50
+            // Default 50 → 25: 観測上 grep は 1 call あたり 1-2KB と小さいが、
+            // 大量ヒット時にスパイクするので予防的に半減。LLM が「足りない」と
+            // 判断したら明示的に上げて呼べる。
+            let maxMatches = (arguments["max_matches"] as? Int) ?? 25
             return grep(pattern: pattern, rootPath: root, filePattern: filePattern, maxMatches: maxMatches)
         default:
             return "Error: unknown tool '\(name)'"
