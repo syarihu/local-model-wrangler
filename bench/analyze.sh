@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Summarize per-run metrics for a given bench_slug from agent.jsonl.
+#
+# Usage:
+#   ./bench/analyze.sh <bench_slug> [path/to/agent.jsonl]
+#
+# Reads stream_round events tagged with `bench_slug`, groups them by
+# `turn_id` (= one run = one user submission of the bench prompt), and
+# prints one summary line per run plus aggregate stats across runs.
+#
+# Default log path: ~/.local-agent-base/logs/agent.jsonl
+#
+# Exit codes:
+#   0 — at least one run found
+#   1 — no matching runs (or jq missing)
+
+set -euo pipefail
+
+slug="${1:-}"
+log_path="${2:-$HOME/.local-agent-base/logs/agent.jsonl}"
+
+if [[ -z "$slug" ]]; then
+  echo "Usage: $0 <bench_slug> [path/to/agent.jsonl]" >&2
+  exit 1
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "jq not found in PATH" >&2
+  exit 1
+fi
+
+if [[ ! -f "$log_path" ]]; then
+  echo "log not found: $log_path" >&2
+  exit 1
+fi
+
+echo "== bench_slug: $slug =="
+echo "log: $log_path"
+echo
+
+# Per-run summary: group all stream_round events with matching slug by turn_id.
+# For each run we report:
+#   round count, max TTFT, p95 TTFT (approximated as second-largest),
+#   final prompt_bytes, final tool_result_bytes_total,
+#   payload_hash count (= unique cache-prefix shapes within run),
+#   nudge_present rounds, first_byte_missing rounds.
+per_run_json="$(jq -c -s --arg slug "$slug" '
+  map(select(.kind == "stream_round" and .bench_slug == $slug))
+  | group_by(.turn_id)
+  | map(
+      . as $g
+      | ($g | map(.first_byte_ms // null)) as $ttfts
+      | ($ttfts | map(select(. != null))) as $ttfts_present
+      | ($ttfts | map(select(. == null)) | length) as $missing
+      | ($ttfts_present | sort) as $sorted
+      | ($sorted | length) as $n
+      | {
+          turn_id: $g[0].turn_id,
+          rounds: ($g | length),
+          max_ttft_ms: ($sorted | last // 0),
+          p95_ttft_ms: (if $n >= 1 then $sorted[((($n - 1) * 95) / 100 | floor)] else 0 end),
+          median_ttft_ms: (if $n >= 1 then $sorted[($n / 2 | floor)] else 0 end),
+          spike_rounds_over_30s: ($ttfts_present | map(select(. > 30000)) | length),
+          first_byte_missing_count: $missing,
+          final_prompt_bytes: ($g | last | .prompt_bytes),
+          final_tool_result_bytes_total: ($g | last | .tool_result_bytes_total),
+          payload_hash_count: ($g | map(.payload_hash // empty) | unique | length),
+          nudge_rounds: ($g | map(select(.nudge_present == true)) | length)
+        }
+    )
+' "$log_path")"
+
+if [[ "$(echo "$per_run_json" | jq 'length')" == "0" ]]; then
+  echo "(no runs found for slug=$slug)" >&2
+  exit 1
+fi
+
+echo "$per_run_json" | jq -r '
+  .[] | [
+    .turn_id[0:8] + "…",
+    "rounds=" + (.rounds | tostring),
+    "median=" + (.median_ttft_ms | tostring) + "ms",
+    "p95=" + (.p95_ttft_ms | tostring) + "ms",
+    "max=" + (.max_ttft_ms | tostring) + "ms",
+    "spikes>30s=" + (.spike_rounds_over_30s | tostring),
+    "missing_first_byte=" + (.first_byte_missing_count | tostring),
+    "final_prompt=" + (.final_prompt_bytes | tostring) + "B",
+    "final_tool=" + (.final_tool_result_bytes_total | tostring) + "B",
+    "nudge=" + (.nudge_rounds | tostring)
+  ] | join("  ")
+'
+
+echo
+echo "== aggregate across runs =="
+echo "$per_run_json" | jq -r '
+  (length) as $n
+  | (map(.median_ttft_ms) | sort) as $medians
+  | (map(.max_ttft_ms) | sort) as $maxes
+  | (map(.spike_rounds_over_30s) | add) as $total_spikes
+  | (map(.first_byte_missing_count) | add) as $total_missing
+  | (map(.rounds) | add / $n) as $avg_rounds
+  | "runs:                " + ($n | tostring),
+    "median(median TTFT): " + ($medians[$n / 2 | floor] | tostring) + "ms",
+    "median(max TTFT):    " + ($maxes[$n / 2 | floor] | tostring) + "ms",
+    "total spikes >30s:   " + ($total_spikes | tostring),
+    "total missing first: " + ($total_missing | tostring),
+    "avg rounds/run:      " + ($avg_rounds | tostring)
+'
