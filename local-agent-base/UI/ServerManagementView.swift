@@ -88,12 +88,24 @@ struct ServerManagementView: View {
             .frame(width: 600, height: 450)
         }
         .sheet(isPresented: $showBenchDialog) {
-            BenchDialogView(isPresented: $showBenchDialog) { config in
+            // 現在セッションの選択 target をデフォルトのチェック状態として渡す。
+            // セッションがない / target 未選択ならダイアログ側で全 target を初期
+            // チェックして「ベンチが空打ちで終わる」事故を防ぐ。
+            let initialIDs: Set<UUID> = {
+                guard let id = chatService.currentSessionID,
+                      let session = chatService.session(id: id) else { return [] }
+                return Set(session.targetIDs)
+            }()
+            BenchDialogView(
+                isPresented: $showBenchDialog,
+                initialTargetIDs: initialIDs
+            ) { config in
                 startBench(config: config)
             }
         }
         .alert(benchRunner.lastWarning != nil ? "ベンチ完了 (警告あり)" : "ベンチ完了",
-               isPresented: $showBenchResultAlert) {
+               isPresented: $showBenchResultAlert)
+        {
             if let url = benchRunner.lastResultPath {
                 Button("Finder で表示") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -203,11 +215,10 @@ struct ServerManagementView: View {
             if let path = model.modelPath, !path.isEmpty { return PathResolver.expandTilde(path) }
             return model.id
         }()
-        let session = chatService.session(id: chatService.currentSessionID ?? UUID())
-        let selectedTargets: [ExplorationTarget] = {
-            guard let session else { return [] }
-            return targetService.targets.filter { session.targetIDs.contains($0.id) }
-        }()
+        // ベンチ用の target はダイアログ側で明示的に選んだものを使う。現在の
+        // セッションが何も選んでなくても、ベンチは config.targetIDs で確定。
+        let selectedIDs = Set(config.targetIDs)
+        let selectedTargets = targetService.targets.filter { selectedIDs.contains($0.id) }
         benchRunner.start(
             config: config,
             baseURL: baseURL,
@@ -1455,7 +1466,7 @@ private struct ServerEditSheet: View {
         ("make: command not found", "xcode-select --install"),
         ("command not found: make", "xcode-select --install"),
         ("xcrun: error: invalid active developer path", "xcode-select --install"),
-        ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
+        ("not agreed to the Xcode license", "sudo xcodebuild -license accept"),
     ]
 
     /// build log を 1 度だけ `joined` してから判定する。判定結果は enum 1 つに

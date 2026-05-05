@@ -202,7 +202,15 @@ final class BenchRunnerService: ObservableObject {
         modelName: String,
         targets: [ExplorationTarget]
     ) async throws -> UUID? {
-        _ = chat.newSession()
+        let newSessionID = chat.newSession()
+        // 新規セッションは `targetIDs` が空で作られるので、ベンチで使う target を
+        // 明示的に紐付ける。`ChatService.executeToolCalls` は session.targetIDs を
+        // 直接見て `semantic_search` の scope を決めているので、ここで設定しない
+        // と「対象なし」状態で走って tool が空振りする (= ベンチプロンプトが
+        // local-agent-base 配下のコードを探せない)。
+        if let session = chat.session(id: newSessionID) {
+            session.targetIDs = targets.map(\.id)
+        }
         // ChatService.send は同期的に isStreaming = true を立ててから Task を spawn
         // するので、戻り値が non-nil なら直後の polling が「未開始」と誤判定する
         // 心配はない。nil の場合は send が guard (currentSessionID 不在 / 既に
@@ -258,6 +266,10 @@ struct BenchConfig: Equatable {
     var iterations: Int
     var prompt: String
     var warmupPrompt: String
+    /// ベンチ実行時に新規セッションへ紐付ける target ID 群。空だと
+    /// `semantic_search` などが scope なしで走るので、デフォルトプロンプトの
+    /// 動作を担保するためダイアログ側で 1 件以上選ばせる前提。
+    var targetIDs: [UUID]
 
     static let defaultSlug = "bench-medium"
 
@@ -265,7 +277,7 @@ struct BenchConfig: Equatable {
         "bench-shallow-fixed",
         "bench-shallow-explore",
         "bench-medium",
-        "bench-path-trace"
+        "bench-path-trace",
     ]
 
     static func defaultPrompt(for slug: String) -> String {

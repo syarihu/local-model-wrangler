@@ -6,7 +6,14 @@ import SwiftUI
 /// フラグで保護)。
 struct BenchDialogView: View {
     @Binding var isPresented: Bool
+    /// ダイアログを開いた時点で「現在のチャットセッション」が選択している
+    /// target ID。デフォルトのチェックを入れる元データとして使う。空なら
+    /// 全 target を初期選択する (= ベンチプロンプトが想定する exploration を
+    /// すぐ走らせられる状態にする)。
+    let initialTargetIDs: Set<UUID>
     let onStart: (BenchConfig) -> Void
+
+    @ObservedObject var targetService: ExplorationTargetService = .shared
 
     @State private var slug: String = BenchConfig.defaultSlug
     @State private var iterations: Int = 5
@@ -20,6 +27,8 @@ struct BenchDialogView: View {
     /// 由来かどうか」を区別するために使う。これがないと「プリセットに戻す」直後の
     /// onChange で promptDirty が再度 true に戻ってしまう。
     @State private var suppressPromptDirty: Bool = false
+    @State private var selectedTargetIDs: Set<UUID> = []
+    @State private var didInitTargets: Bool = false
 
     private var resolvedSlug: String {
         useCustomSlug ? customSlug.trimmingCharacters(in: .whitespacesAndNewlines) : slug
@@ -28,7 +37,8 @@ struct BenchDialogView: View {
     private var canStart: Bool {
         !resolvedSlug.isEmpty &&
             !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            iterations >= 1
+            iterations >= 1 &&
+            !selectedTargetIDs.isEmpty
     }
 
     var body: some View {
@@ -49,6 +59,7 @@ struct BenchDialogView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     slugSection
                     iterationsSection
+                    targetsSection
                     promptSection
                     warmupSection
                     notesSection
@@ -65,7 +76,8 @@ struct BenchDialogView: View {
                         slug: resolvedSlug,
                         iterations: iterations,
                         prompt: prompt,
-                        warmupPrompt: warmupPrompt
+                        warmupPrompt: warmupPrompt,
+                        targetIDs: Array(selectedTargetIDs)
                     ))
                     isPresented = false
                 }
@@ -76,7 +88,18 @@ struct BenchDialogView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .frame(width: 640, height: 620)
+        .frame(width: 640, height: 700)
+        .onAppear {
+            // 初回だけ「現在セッションの選択 → 空ならフルチェック」で埋める。
+            // 2 回目以降は dialog を閉じずにユーザーが触った状態を保持する。
+            guard !didInitTargets else { return }
+            didInitTargets = true
+            if !initialTargetIDs.isEmpty {
+                selectedTargetIDs = initialTargetIDs
+            } else {
+                selectedTargetIDs = Set(targetService.targets.map(\.id))
+            }
+        }
     }
 
     private var slugSection: some View {
@@ -119,6 +142,64 @@ struct BenchDialogView: View {
                 Text("(README 推奨: medium = 5、shallow-explore = 5-10)")
                     .font(.caption)
                     .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private var targetsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("対象 (target)")
+                    .font(.headline)
+                Spacer()
+                Button("全選択") {
+                    selectedTargetIDs = Set(targetService.targets.map(\.id))
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .disabled(targetService.targets.isEmpty)
+                Button("全解除") {
+                    selectedTargetIDs = []
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .disabled(selectedTargetIDs.isEmpty)
+            }
+            if targetService.targets.isEmpty {
+                Text("登録済みの target がありません (チャット画面から追加してください)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                // チェックボックス一覧。`semantic_search` のスコープに使うので
+                // 1 件以上選ばせないと開始ボタンを disable にしてある。
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(targetService.targets) { target in
+                        Toggle(isOn: Binding(
+                            get: { selectedTargetIDs.contains(target.id) },
+                            set: { isOn in
+                                if isOn {
+                                    selectedTargetIDs.insert(target.id)
+                                } else {
+                                    selectedTargetIDs.remove(target.id)
+                                }
+                            }
+                        )) {
+                            HStack(spacing: 6) {
+                                Text(target.name)
+                                Text(target.path)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.secondary.opacity(0.05))
+                .cornerRadius(4)
             }
         }
     }
