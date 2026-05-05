@@ -676,7 +676,9 @@ struct OptionalIntField: View {
     var placeholder: String = "未設定"
 
     var body: some View {
-        TextField(placeholder, text: Binding(
+        // macOS の Form では `TextField(title:text:)` の title が値入力後もラベルとして
+        // 残ってしまうため、title は空にして placeholder は `prompt:` で渡す。
+        TextField("", text: Binding(
             get: { value.map(String.init) ?? "" },
             set: { newValue in
                 let trimmed = newValue.trimmingCharacters(in: .whitespaces)
@@ -686,9 +688,9 @@ struct OptionalIntField: View {
                     value = v
                 }
             }
-        ))
-        .textFieldStyle(.roundedBorder)
-        .multilineTextAlignment(.trailing)
+        ), prompt: Text(placeholder))
+            .textFieldStyle(.roundedBorder)
+            .multilineTextAlignment(.trailing)
     }
 }
 
@@ -697,7 +699,7 @@ struct OptionalDoubleField: View {
     var placeholder: String = "未設定"
 
     var body: some View {
-        TextField(placeholder, text: Binding(
+        TextField("", text: Binding(
             get: { value.map { Self.format($0) } ?? "" },
             set: { newValue in
                 let trimmed = newValue.trimmingCharacters(in: .whitespaces)
@@ -707,9 +709,9 @@ struct OptionalDoubleField: View {
                     value = v
                 }
             }
-        ))
-        .textFieldStyle(.roundedBorder)
-        .multilineTextAlignment(.trailing)
+        ), prompt: Text(placeholder))
+            .textFieldStyle(.roundedBorder)
+            .multilineTextAlignment(.trailing)
     }
 
     private static func format(_ v: Double) -> String {
