@@ -1,0 +1,27 @@
+# Baseline (commit 9512a74, 2026-05-06)
+# Model:    Qwen3.6-27B
+# Hardware: Mac Studio M1 Ultra (128GB)
+# Notes:    in-app bench button (warmup → 5 runs → analyze) で取得
+#           絶対値はハード / quantize 依存なので、Before/After 比較は %
+#           で見るのが原則 (bench/README.md 参照)
+
+== bench_slug: bench-medium ==
+log: /Users/me/.local-agent-base/logs/agent.jsonl
+
+3AC59398…  rounds=3  median=23952ms  p95=30613ms  max=30613ms  spikes>30s=1  missing_first_byte=0  final_prompt=60126B  final_tool=35487B  nudge=0
+43A01A84…  rounds=5  median=3451ms  p95=54228ms  max=54228ms  spikes>30s=1  missing_first_byte=0  final_prompt=48058B  final_tool=23276B  nudge=0
+6A0005D4…  rounds=2  median=29640ms  p95=29640ms  max=29640ms  spikes>30s=0  missing_first_byte=0  final_prompt=44850B  final_tool=21215B  nudge=0
+752092E1…  rounds=2  median=28158ms  p95=28158ms  max=28158ms  spikes>30s=0  missing_first_byte=0  final_prompt=44078B  final_tool=20471B  nudge=0
+D74CFF9B…  rounds=3  median=28494ms  p95=42459ms  max=42459ms  spikes>30s=1  missing_first_byte=0  final_prompt=57646B  final_tool=32490B  nudge=0
+
+== aggregate across runs ==
+runs:                5
+-- core metrics --
+median(median TTFT): 28158ms
+median(max TTFT):    30613ms
+avg rounds/run:      3
+rounds (min..max):   2..5
+-- pathology metrics --
+spike>30s rate:      3/15 rounds (20%)
+empty-response rate: 0/5 runs (0%)
+missing first byte:  0 rounds total
