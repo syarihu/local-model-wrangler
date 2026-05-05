@@ -60,7 +60,7 @@ class SemanticIndexService: ObservableObject {
     nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
-        "md", "yaml", "yml", "toml", "json", "txt", "sh"
+        "md", "yaml", "yml", "toml", "json", "txt", "sh",
     ]
     /// 中間ビルド成果物・依存物が入るディレクトリ名。`.gitignore` 由来でフィルタ
     /// されてくれれば良いんだけど、誤って tracked になってる / モジュール毎の
@@ -69,7 +69,7 @@ class SemanticIndexService: ObservableObject {
     nonisolated static let ignoredDirectoryNames: Set<String> = [
         "node_modules", "Pods", "build", "dist", "target",
         "DerivedData", "__pycache__", "vendor",
-        ".gradle", ".idea", "out" // Android / IntelliJ / Kotlin 系の頻出 build 出力
+        ".gradle", ".idea", "out", // Android / IntelliJ / Kotlin 系の頻出 build 出力
     ]
 
     /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` の
@@ -180,6 +180,13 @@ class SemanticIndexService: ObservableObject {
 
     func indexTarget(_ target: ExplorationTarget) async {
         guard !isIndexing else { return }
+        // ベンチ実行中は llama-server の prompt cache を温めた状態を保ちつつ
+        // チャットを回すため、埋め込み API による GPU 競合を避ける。サービス側
+        // でも reject することで、UI の disable 漏れがあっても二重防御になる。
+        if BenchRunnerService.shared.isRunning {
+            lastError = "ベンチマーク実行中はインデックス処理を開始できません"
+            return
+        }
         guard EmbeddingServerService.shared.status == .running else {
             lastError = "意味検索サーバーが起動していません"
             return
@@ -268,14 +275,25 @@ class SemanticIndexService: ObservableObject {
     ///   - shouldContinue: ファイル毎の処理直前に呼ばれる継続チェック。`false` を
     ///     返すと残りをキャンセルして打ち切る (chat ストリーミング開始検知用)
     ///   - onProgress: ファイル毎の処理開始時に呼ばれる通知。UI 表示更新用
+    /// 戻り値は「中断されて未処理のまま残った URL リスト」。`shouldContinue` が
+    /// 途中で false を返したり Task.isCancelled になったりすると、その時点以降の
+    /// URL を返す。呼び出し側 (janitor) はこれを dirty queue に戻して次 tick で
+    /// 再処理する責務を持つ。完走時は `[]`、開始拒否時は元の `urls` をそのまま返す
+    /// (= 1 件も処理してないので全件を再キュー対象にできる)。
+    @discardableResult
     func reindexFiles(
         _ urls: [URL],
         in target: ExplorationTarget,
         shouldContinue: @MainActor () -> Bool = { true },
         onProgress: (@MainActor (URL) -> Void)? = nil
-    ) async {
-        guard !isIndexing, !isReindexingIncremental else { return }
-        guard !urls.isEmpty else { return }
+    ) async -> [URL] {
+        guard !isIndexing, !isReindexingIncremental else { return urls }
+        // ベンチ実行中は埋め込み呼び出しでの GPU 競合を避ける (= 開始しない)。
+        // janitor 経由の incremental reindex は user に見えない経路だが、ベンチ
+        // のサンプルを汚すので同じく拒否する。元の URL リストをそのまま返して
+        // 再キューさせる。
+        if BenchRunnerService.shared.isRunning { return urls }
+        guard !urls.isEmpty else { return [] }
         isReindexingIncremental = true
         defer { isReindexingIncremental = false }
 
@@ -286,9 +304,15 @@ class SemanticIndexService: ObservableObject {
 
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
         var produced: [IndexedChunk] = []
-        for fileURL in urls {
-            if Task.isCancelled { break }
-            if !shouldContinue() { break }
+        var unprocessed: [URL] = []
+        for (idx, fileURL) in urls.enumerated() {
+            if Task.isCancelled || !shouldContinue() {
+                // 残り全部を呼び出し側に返して再キューしてもらう。これがないと
+                // janitor が dirty を空にした後の途中中断で、ファイル変更履歴が
+                // silent に消える。
+                unprocessed = Array(urls[idx...])
+                break
+            }
             onProgress?(fileURL)
 
             let relPath = relativePath(from: rootURL, to: fileURL)
@@ -325,6 +349,7 @@ class SemanticIndexService: ObservableObject {
         totalChunks = chunks.count
         save()
         EmbeddingCacheService.shared.save()
+        return unprocessed
     }
 
     /// アプリ起動時 / target が再 indexed になった直後等に、ディスクの現状と保持
@@ -693,7 +718,7 @@ class SemanticIndexService: ObservableObject {
                 domain: "SemanticIndexService",
                 code: http.statusCode,
                 userInfo: [
-                    NSLocalizedDescriptionKey: "HTTP \(http.statusCode) (chars=\(text.count))\(detail)"
+                    NSLocalizedDescriptionKey: "HTTP \(http.statusCode) (chars=\(text.count))\(detail)",
                 ]
             )
         }

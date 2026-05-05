@@ -5,11 +5,17 @@ struct ServerManagementView: View {
     @ObservedObject var mcpServerManager: MCPServerManager
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var configService: ConfigService
+    @ObservedObject var benchRunner: BenchRunnerService = .shared
+    @ObservedObject var chatService: ChatService = .shared
+    @ObservedObject var targetService: ExplorationTargetService = .shared
+    @ObservedObject var semanticIndex: SemanticIndexService = .shared
 
     @State private var editTarget: ServerEditTarget?
     @State private var showAddSheet: Bool = false
     @State private var showSettingsSheet: Bool = false
     @State private var isCloningAll: Bool = false
+    @State private var showBenchDialog: Bool = false
+    @State private var showBenchResultAlert: Bool = false
 
     private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12, alignment: .topLeading)]
 
@@ -81,12 +87,142 @@ struct ServerManagementView: View {
             }
             .frame(width: 600, height: 450)
         }
+        .sheet(isPresented: $showBenchDialog) {
+            BenchDialogView(isPresented: $showBenchDialog) { config in
+                startBench(config: config)
+            }
+        }
+        .alert(benchRunner.lastWarning != nil ? "ベンチ完了 (警告あり)" : "ベンチ完了",
+               isPresented: $showBenchResultAlert)
+        {
+            if let url = benchRunner.lastResultPath {
+                Button("Finder で表示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+            Button("OK", role: .cancel) {
+                // 完了 alert を閉じたら警告も一緒に消費する。alert 内に内包したので
+                // 別経路で再表示する必要はない。
+                benchRunner.clearWarning()
+            }
+        } message: {
+            // 結果ファイル + 警告 (あれば) を 1 メッセージに集約。lastError チャネルと
+            // 競合させない。
+            let pathLine: String = benchRunner.lastResultPath
+                .map { "結果ファイル: \($0.lastPathComponent)" } ?? "ベンチが完了しました"
+            if let warn = benchRunner.lastWarning {
+                Text("\(pathLine)\n\n⚠ \(warn)")
+            } else {
+                Text(pathLine)
+            }
+        }
+        .alert("ベンチ失敗", isPresented: Binding(
+            get: { benchRunner.lastError != nil },
+            set: { if !$0 { benchRunner.clearError() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(benchRunner.lastError ?? "")
+        }
+        .onChange(of: benchRunner.phase) { oldPhase, newPhase in
+            // 終了直後 (idle に戻った瞬間) に成功なら結果アラートを出す。
+            // lastError 経路は専用 alert が拾うので、ここは結果あり時のみ。
+            if oldPhase != .idle, newPhase == .idle, benchRunner.lastResultPath != nil {
+                showBenchResultAlert = true
+            }
+        }
+    }
+
+    private var benchButton: some View {
+        Group {
+            if benchRunner.isRunning {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(benchStatusLabel)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Button {
+                        benchRunner.cancel()
+                    } label: {
+                        Label("中止", systemImage: "stop.circle")
+                    }
+                }
+            } else {
+                Button {
+                    showBenchDialog = true
+                } label: {
+                    Label("ベンチ", systemImage: "speedometer")
+                }
+                .disabled(!canStartBench)
+                .help(benchButtonHelp)
+            }
+        }
+    }
+
+    private var benchStatusLabel: String {
+        switch benchRunner.phase {
+        case .idle: return ""
+        case .warmup: return "ウォームアップ中"
+        case let .running(current, total): return "ベンチ \(current)/\(total)"
+        case .analyzing: return "集計中"
+        }
+    }
+
+    private var canStartBench: Bool {
+        guard processManager.status == .running else { return false }
+        if chatService.isStreaming { return false }
+        if semanticIndex.isIndexing { return false }
+        // 差分 reindex (FSEvents janitor 経由) 中も BenchRunnerService.start() で
+        // 拒否される。UI 契約をサービス層と一致させて、押せるのに即失敗するのを防ぐ。
+        if semanticIndex.isReindexingIncremental { return false }
+        return true
+    }
+
+    private var benchButtonHelp: String {
+        if processManager.status != .running {
+            return "llama-server を起動してから実行してください"
+        }
+        if chatService.isStreaming {
+            return "チャット実行中はベンチを開始できません"
+        }
+        if semanticIndex.isIndexing {
+            return "インデックス処理中はベンチを開始できません"
+        }
+        if semanticIndex.isReindexingIncremental {
+            return "差分インデックス処理中です (数秒待って再実行してください)"
+        }
+        return "warmup → bench → 集計までを自動実行"
+    }
+
+    private func startBench(config: BenchConfig) {
+        guard processManager.status == .running else { return }
+        guard let baseURL = URL(string: "http://127.0.0.1:8080/v1/chat/completions") else { return }
+        let model = configService.selectedModel()
+        let modelName: String = {
+            guard let model else { return "default" }
+            if let hf = model.hfRepo, !hf.isEmpty { return hf }
+            if let path = model.modelPath, !path.isEmpty { return PathResolver.expandTilde(path) }
+            return model.id
+        }()
+        let session = chatService.session(id: chatService.currentSessionID ?? UUID())
+        let selectedTargets: [ExplorationTarget] = {
+            guard let session else { return [] }
+            return targetService.targets.filter { session.targetIDs.contains($0.id) }
+        }()
+        benchRunner.start(
+            config: config,
+            baseURL: baseURL,
+            modelName: modelName,
+            targets: selectedTargets
+        )
     }
 
     // MARK: - Header
 
     private var headerBar: some View {
         HStack {
+            benchButton
+
             Spacer()
 
             Menu {
@@ -1320,7 +1456,7 @@ private struct ServerEditSheet: View {
         ("make: command not found", "xcode-select --install"),
         ("command not found: make", "xcode-select --install"),
         ("xcrun: error: invalid active developer path", "xcode-select --install"),
-        ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
+        ("not agreed to the Xcode license", "sudo xcodebuild -license accept"),
     ]
 
     /// build log を 1 度だけ `joined` してから判定する。判定結果は enum 1 つに

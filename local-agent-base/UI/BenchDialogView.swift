@@ -1,0 +1,203 @@
+import SwiftUI
+
+/// ベンチマーク開始前の設定ダイアログ。slug / iterations / プロンプト / warmup を
+/// 一括で確認・編集してから「開始」する。slug を切り替えると `defaultPrompt(for:)`
+/// を自動で読み込むが、ユーザーが手で書き換えた場合は上書きしない (`promptDirty`
+/// フラグで保護)。
+struct BenchDialogView: View {
+    @Binding var isPresented: Bool
+    let onStart: (BenchConfig) -> Void
+
+    @State private var slug: String = BenchConfig.defaultSlug
+    @State private var iterations: Int = 5
+    @State private var prompt: String = BenchConfig.defaultPrompt(for: BenchConfig.defaultSlug)
+    @State private var warmupPrompt: String = BenchConfig.defaultWarmupPrompt
+    @State private var customSlug: String = ""
+    @State private var useCustomSlug: Bool = false
+    @State private var promptDirty: Bool = false
+    /// プログラム更新 (slug 切替時の自動上書き / 「プリセットに戻す」) で `prompt`
+    /// を書き換える時に立てるフラグ。`onChange(of: prompt)` から見て「ユーザー編集
+    /// 由来かどうか」を区別するために使う。これがないと「プリセットに戻す」直後の
+    /// onChange で promptDirty が再度 true に戻ってしまう。
+    @State private var suppressPromptDirty: Bool = false
+
+    private var resolvedSlug: String {
+        useCustomSlug ? customSlug.trimmingCharacters(in: .whitespacesAndNewlines) : slug
+    }
+
+    private var canStart: Bool {
+        !resolvedSlug.isEmpty &&
+            !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            iterations >= 1
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("ベンチマーク開始")
+                    .font(.title3.bold())
+                Spacer()
+                Button("キャンセル") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    slugSection
+                    iterationsSection
+                    promptSection
+                    warmupSection
+                    notesSection
+                }
+                .padding(16)
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("開始") {
+                    onStart(BenchConfig(
+                        slug: resolvedSlug,
+                        iterations: iterations,
+                        prompt: prompt,
+                        warmupPrompt: warmupPrompt
+                    ))
+                    isPresented = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!canStart)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 640, height: 620)
+    }
+
+    private var slugSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("bench_slug")
+                .font(.headline)
+            Picker("プリセット", selection: $slug) {
+                ForEach(BenchConfig.presetSlugs, id: \.self) { preset in
+                    Text(preset).tag(preset)
+                }
+            }
+            .pickerStyle(.menu)
+            .disabled(useCustomSlug)
+            .onChange(of: slug) { _, newSlug in
+                if !promptDirty {
+                    setPromptProgrammatically(BenchConfig.defaultPrompt(for: newSlug))
+                }
+            }
+
+            Toggle("カスタム slug を使う", isOn: $useCustomSlug)
+                .toggleStyle(.checkbox)
+            if useCustomSlug {
+                TextField("custom-slug", text: $customSlug)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+            }
+        }
+    }
+
+    private var iterationsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("反復回数")
+                .font(.headline)
+            HStack {
+                Stepper(value: $iterations, in: 1 ... 30) {
+                    Text("\(iterations) 回")
+                        .frame(minWidth: 60, alignment: .leading)
+                }
+                .fixedSize()
+                Text("(README 推奨: medium = 5、shallow-explore = 5-10)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private var promptSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("ベンチプロンプト")
+                    .font(.headline)
+                Spacer()
+                Button("プリセットに戻す") {
+                    setPromptProgrammatically(BenchConfig.defaultPrompt(for: slug))
+                    promptDirty = false
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+            }
+            TextEditor(text: $prompt)
+                .font(.system(.body, design: .monospaced))
+                .frame(minHeight: 140, maxHeight: 200)
+                .border(Color.secondary.opacity(0.3))
+                .onChange(of: prompt) { _, _ in
+                    // suppressPromptDirty が立っている時はプログラム更新由来なので
+                    // dirty 化しない。フラグはこの 1 イベントで使い切って解除する。
+                    if suppressPromptDirty {
+                        suppressPromptDirty = false
+                    } else {
+                        promptDirty = true
+                    }
+                }
+        }
+    }
+
+    private var warmupSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("ウォームアップ")
+                    .font(.headline)
+                Spacer()
+                Text("空にすると warmup スキップ")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            TextEditor(text: $warmupPrompt)
+                .font(.system(.body, design: .monospaced))
+                .frame(minHeight: 80, maxHeight: 120)
+                .border(Color.secondary.opacity(0.3))
+        }
+    }
+
+    /// `prompt` をプログラム経由で更新するときの helper。値が変わらないなら
+    /// `onChange` が発火しないので `suppressPromptDirty` を立てっぱなしにせず即降ろす。
+    /// これを通さずに直接代入すると、同値リセット時に flag が握り潰された状態で残り、
+    /// 次のユーザー編集 1 回ぶんを silently ignore する事故になる。
+    private func setPromptProgrammatically(_ newValue: String) {
+        if prompt == newValue {
+            // 値が同じなら onChange は発火しない。flag を立てる必要も無い。
+            suppressPromptDirty = false
+            return
+        }
+        suppressPromptDirty = true
+        prompt = newValue
+    }
+
+    private var notesSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("挙動メモ")
+                .font(.caption.bold())
+                .foregroundColor(.secondary)
+            Text(
+                """
+                • 各 run で新規セッションを作成 (履歴汚染防止)
+                • warmup の bench_slug は自動で空に → 集計対象外
+                • 実行中はチャット入力がロックされ、終了後に自動解除
+                • 集計結果は ~/.local-agent-base/logs/ に保存
+                """
+            )
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
+    }
+}

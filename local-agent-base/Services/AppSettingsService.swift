@@ -55,7 +55,7 @@ class AppSettingsService: ObservableObject {
             configDirectoryURL,
             reposDirectoryURL,
             modelsDirectoryURL,
-            PathResolver.configDirectoryURL(for: .default)
+            PathResolver.configDirectoryURL(for: .default),
         ]
         for dir in dirs {
             if !fm.fileExists(atPath: dir.path) {
@@ -95,6 +95,72 @@ class AppSettingsService: ObservableObject {
         else { return }
         if settings.benchSlug != parsed.benchSlug {
             settings.benchSlug = parsed.benchSlug
+        }
+    }
+
+    /// `bench_slug` だけを `settings.yaml` に書き込む。`save()` で全フィールドを
+    /// 再エンコードすると、ユーザーが裏で `yq` 等で編集した別フィールド (例:
+    /// `tool_benchmark_mode` / `max_tool_rounds`) を in-memory snapshot で
+    /// 静かに巻き戻す事故が起きる。BenchRunnerService から呼ばれる頻度の高い
+    /// 経路なので、ここだけは「disk から最新を読み直して `bench_slug` のみ
+    /// 差し替えて書き戻す」専用フローにする。in-memory の `settings.benchSlug`
+    /// も同期更新する。
+    @discardableResult
+    func writeBenchSlugToDisk(_ slug: String?) -> Bool {
+        ensureDirectoryStructure()
+        let url = PathResolver.settingsURL(for: .default)
+        let normalized: String? = (slug?.isEmpty ?? true) ? nil : slug
+
+        // disk が存在しないケース (= 起動直後で settings.yaml がまだ書かれてない)
+        // だけは、in-memory snapshot を初期値として書き込む。これは「全体保存と
+        // 同じ事故」ではあるが、そもそも disk が空なら巻き戻す対象が無い。
+        if !fm.fileExists(atPath: url.path) {
+            var fresh = settings
+            fresh.benchSlug = normalized
+            return writeFresh(fresh, to: url)
+        }
+
+        // 既に disk にファイルがある場合は、disk を「正」として読み直して
+        // `bench_slug` だけ差し替える。読み込み or parse に失敗したらそこで
+        // 諦めて false を返す。in-memory snapshot で全体を上書きすると、外部
+        // (yq 等) で編集された別フィールドを巻き戻す事故が起きるので、敢えて
+        // フォールバックしない。
+        //
+        // 失敗パス共通: in-memory `benchSlug` を強制的に `nil` に落とす。
+        // disk と乖離した古い値が残ると `AgentMetricsLogger.logStreamRound` が
+        // 誤ったタグで `stream_round` を書き出してしまうので、安全側 (= 集計対象外)
+        // に倒すのが優先。`reloadBenchSlugFromDisk` も parse 失敗時 no-op なので
+        // ここで救う必要がある。
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            lastError = "settings.yaml の読み込み失敗 (bench_slug 書き込み中止)"
+            settings.benchSlug = nil
+            return false
+        }
+        guard var fresh = try? YAMLDecoder().decode(AppSettings.self, from: content) else {
+            lastError = "settings.yaml の parse 失敗 (bench_slug 書き込み中止)"
+            settings.benchSlug = nil
+            return false
+        }
+        fresh.benchSlug = normalized
+        return writeFresh(fresh, to: url)
+    }
+
+    private func writeFresh(_ fresh: AppSettings, to url: URL) -> Bool {
+        do {
+            let yaml = try YAMLEncoder().encode(fresh)
+            try yaml.write(to: url, atomically: true, encoding: .utf8)
+            // disk と in-memory の bench_slug を一致させる。他フィールドは disk
+            // 起源 (fresh) を信頼して in-memory に反映 — そうしないと次の通常
+            // save() で in-memory の stale 値が再書き込みされてしまう。
+            settings = fresh
+            lastError = nil
+            return true
+        } catch {
+            lastError = "settings.yaml への bench_slug 書き込み失敗: \(error.localizedDescription)"
+            // write 失敗時も in-memory を安全側に倒す。stale な benchSlug で
+            // 後続 stream_round が誤タグ付けされるのを防ぐ。
+            settings.benchSlug = nil
+            return false
         }
     }
 

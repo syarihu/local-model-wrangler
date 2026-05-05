@@ -18,6 +18,13 @@ final class AgentMetricsLogger: ObservableObject {
     /// cover several turns of conversation without bloating the SwiftUI tree.
     let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 500)
 
+    /// `BenchRunnerService` がベンチ実行中だけ立てる、その実行単位を識別する ID。
+    /// `bench_slug` は同じ slug の過去 run と区別がつかないので、`stream_round` の
+    /// JSONL に `bench_run_id` を併記して、`BenchAnalyzer` が「今回のボタン経路で
+    /// 出した run だけ」を切り出せるようにする。process-local な値で disk
+    /// hot-reload は不要 (ベンチ駆動と同じプロセス内で完結)。
+    var currentBenchRunID: UUID?
+
     private let fileWriteQueue = DispatchQueue(
         label: "AgentMetricsLogger.write",
         qos: .utility
@@ -74,7 +81,7 @@ final class AgentMetricsLogger: ObservableObject {
             "output_bytes": outputBytes,
             "duration_ms": durationMs,
             "truncated": truncated,
-            "is_error": isError
+            "is_error": isError,
         ]
         if let suppressedReason {
             payload["suppressed_reason"] = suppressedReason
@@ -103,7 +110,7 @@ final class AgentMetricsLogger: ObservableObject {
     func logCodeAutoRAGSkipped(turnID: UUID, reason: CodeAutoRAGSkipReason, detail: String? = nil) {
         let now = Date()
         var parts = [
-            "\(timeFormatter.string(from: now)) [auto_rag_skip] reason=\(reason.rawValue)"
+            "\(timeFormatter.string(from: now)) [auto_rag_skip] reason=\(reason.rawValue)",
         ]
         if let detail { parts.append("detail=\(detail)") }
         logBuffer.append(parts.joined(separator: " "))
@@ -112,7 +119,7 @@ final class AgentMetricsLogger: ObservableObject {
             "ts": isoFormatter.string(from: now),
             "kind": "code_auto_rag_skipped",
             "turn_id": turnID.uuidString,
-            "reason": reason.rawValue
+            "reason": reason.rawValue,
         ]
         if let detail {
             payload["detail"] = detail
@@ -139,7 +146,7 @@ final class AgentMetricsLogger: ObservableObject {
         let now = Date()
         var parts: [String] = [
             "\(timeFormatter.string(from: now)) [auto_rag] chunks=\(chunkCount)",
-            "chars=\(charCount)"
+            "chars=\(charCount)",
         ]
         if let topScore {
             parts.append(String(format: "top=%.2f", topScore))
@@ -155,7 +162,7 @@ final class AgentMetricsLogger: ObservableObject {
             "chunk_count": chunkCount,
             "char_count": charCount,
             "truncated": truncated,
-            "is_fallback": isFallback
+            "is_fallback": isFallback,
         ]
         if let topScore {
             payload["top_score"] = Double(topScore)
@@ -183,7 +190,7 @@ final class AgentMetricsLogger: ObservableObject {
             "kind": "empty_response_auto_retry",
             "turn_id": turnID.uuidString,
             "retry_event_id": retryEventID.uuidString,
-            "trigger_round": triggerRound
+            "trigger_round": triggerRound,
         ]
         appendJSONL(payload: payload)
     }
@@ -215,7 +222,7 @@ final class AgentMetricsLogger: ObservableObject {
             "trigger=\(triggerRound)",
             "resolved=\(resolvedRound.map(String.init) ?? "-")",
             "outcome=\(outcome)",
-            "recovered=\(retryRecovered)"
+            "recovered=\(retryRecovered)",
         ]
         if let resolvedAssistantID {
             displayParts.append("assistant=\(resolvedAssistantID.uuidString.prefix(8))")
@@ -229,7 +236,7 @@ final class AgentMetricsLogger: ObservableObject {
             "retry_event_id": retryEventID.uuidString,
             "trigger_round": triggerRound,
             "outcome": outcome,
-            "retry_recovered": retryRecovered
+            "retry_recovered": retryRecovered,
         ]
         if let resolvedRound {
             payload["resolved_round"] = resolvedRound
@@ -257,7 +264,7 @@ final class AgentMetricsLogger: ObservableObject {
         let now = Date()
         var displayParts = [
             "\(timeFormatter.string(from: now)) [history_cleared]",
-            "by=\(byToolName)"
+            "by=\(byToolName)",
         ]
         if wasError { displayParts.append("error=true") }
         if let reason { displayParts.append("reason=\(reason)") }
@@ -268,7 +275,7 @@ final class AgentMetricsLogger: ObservableObject {
             "kind": "tool_history_cleared",
             "turn_id": turnID.uuidString,
             "by_tool": byToolName,
-            "was_error": wasError
+            "was_error": wasError,
         ]
         if let reason {
             payload["reason"] = reason
@@ -305,7 +312,7 @@ final class AgentMetricsLogger: ObservableObject {
         let now = Date()
         var parts: [String] = [
             "\(timeFormatter.string(from: now)) [turn] rounds=\(toolRounds)/\(configuredMaxToolRounds)",
-            "exit=\(exitReason.rawValue)"
+            "exit=\(exitReason.rawValue)",
         ]
         if let lastFinishReason {
             parts.append("finish=\(lastFinishReason)")
@@ -328,7 +335,7 @@ final class AgentMetricsLogger: ObservableObject {
             "configured_max_tool_rounds": configuredMaxToolRounds,
             "exit_reason": exitReason.rawValue,
             "total_input_chars": totalInputChars,
-            "final_answer_chars": finalAnswerChars
+            "final_answer_chars": finalAnswerChars,
         ]
         if let lastFinishReason {
             // 最後のラウンドで llama-server が返した `finish_reason`
@@ -379,7 +386,7 @@ final class AgentMetricsLogger: ObservableObject {
             "userB=\(userBytes)",
             "trTotalB=\(toolResultBytesTotal)",
             "trLastB=\(lastToolResultBytes)",
-            "msgs=\(messageCount)"
+            "msgs=\(messageCount)",
         ]
         if nudgePresent {
             parts.append("nudge=1")
@@ -425,7 +432,7 @@ final class AgentMetricsLogger: ObservableObject {
             // divergence の発生位置と成分が即座に分かる。
             "payload_messages": payloadMessages,
             // empty_response auto-retry の nudge が末尾に乗ってるか。
-            "nudge_present": nudgePresent
+            "nudge_present": nudgePresent,
         ]
         if let firstByteMs {
             payload["first_byte_ms"] = firstByteMs
@@ -436,9 +443,25 @@ final class AgentMetricsLogger: ObservableObject {
         // 毎ラウンド disk から再読込するのは「アプリ再起動なしで slug を切り替え
         // たい」要件のため (再起動すると llama-server も再起動して warmup の
         // KV cache が消える)。settings.yaml は数百バイトで read コストは無視可能。
+        // bench_slug の解決順は runtime channel 優先 → disk フォールバック。
+        //   1) `BenchRunnerService.activeBenchSlug` が立っていればそれを採用。
+        //      = アプリ内ボタン経由のベンチが正規の slug を持っている状態。
+        //   2) nil なら従来どおり `settings.yaml` の `bench_slug` を見る。
+        //      = `yq -i '.bench_slug = "..."'` などの CLI 経路フォールバック。
+        // この優先順により、BenchRunner 終了時 (cleanup) に disk write が失敗して
+        // 古い slug が disk に残ったままでも、runtime 値が `defer` で nil に
+        // クリアされていれば誤タグ付けが起きない。
         AppSettingsService.shared.reloadBenchSlugFromDisk()
-        if let slug = AppSettingsService.shared.settings.benchSlug, !slug.isEmpty {
+        let runtimeSlug = BenchRunnerService.shared.activeBenchSlug
+        let diskSlug = AppSettingsService.shared.settings.benchSlug
+        if let slug = runtimeSlug ?? diskSlug, !slug.isEmpty {
             payload["bench_slug"] = slug
+        }
+        // `bench_run_id` は BenchRunnerService.start で発行・終了 / cancel / error
+        // 全経路でクリアされる。slug と組で見れば、ベンチ実行 1 回ぶんを過去 run
+        // から切り出せる (= BenchAnalyzer の集計境界)。
+        if let runID = currentBenchRunID {
+            payload["bench_run_id"] = runID.uuidString
         }
         appendJSONL(payload: payload)
     }

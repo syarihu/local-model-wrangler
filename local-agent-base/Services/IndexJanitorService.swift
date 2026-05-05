@@ -94,6 +94,12 @@ class IndexJanitorService: ObservableObject {
         // フル indexing 走行中はそもそも触らない。完了後の次ティックで処理される。
         if indexService.isIndexing { return }
 
+        // ベンチ実行中も全 target の処理を持ち越す。`SemanticIndexService.reindexFiles`
+        // 側にも safety net としての拒否を入れているが、janitor で drain 自体を
+        // 止めないと「dirty を空にしたあと拒否される」→ 編集差分が黙って捨てられて
+        // 「処理したように見える (lastReindexAt が更新される)」事故になる。
+        if BenchRunnerService.shared.isRunning { return }
+
         let now = Date()
         for target in targetService.targets {
             if Task.isCancelled { return }
@@ -115,13 +121,18 @@ class IndexJanitorService: ObservableObject {
             currentReindexingTotal = urls.count
             currentReindexingDone = 0
             let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
-            await indexService.reindexFiles(
+            let unprocessed = await indexService.reindexFiles(
                 urls,
                 in: target,
                 shouldContinue: { [weak self] in
-                    // ファイル毎に「chat 開始してたら中断」できるよう SemanticIndexService
-                    // 側から問い合わせさせる。
-                    self?.chatService.isStreaming == false
+                    // ファイル毎に「chat / ベンチ開始してたら中断」できるよう
+                    // SemanticIndexService 側から問い合わせさせる。tick 冒頭の
+                    // ガードで通常は到達しないが、`reindexFiles` 進行中に
+                    // ベンチが開始する race の保険。
+                    guard let self else { return false }
+                    if self.chatService.isStreaming { return false }
+                    if BenchRunnerService.shared.isRunning { return false }
+                    return true
                 },
                 onProgress: { [weak self] fileURL in
                     guard let self else { return }
@@ -129,11 +140,20 @@ class IndexJanitorService: ObservableObject {
                     self.currentReindexingDone += 1
                 }
             )
-            // メタ情報を更新。最新ファイルから順に 5 件まで残す
-            let processed = urls.map { Self.relativePath(from: rootURL, to: $0) }
-            lastReindexAt = Date()
-            lastReindexFileCount = processed.count
-            lastReindexedFiles = Array(processed.prefix(5))
+            // 中断で残った URL は dirty queue に戻して次 tick で再処理。これが
+            // 無いと chat/bench で中断された差分が silent drop される。
+            if !unprocessed.isEmpty {
+                dirtyFiles[target.id, default: []].formUnion(unprocessed)
+            }
+            // メタ情報を更新。完走しなかった場合 (= unprocessed が残った場合) は
+            // 「処理した」とみなさず lastReindexAt も触らない。再キューした dirty
+            // は次 tick の同経路で改めて drain される。
+            if unprocessed.isEmpty {
+                let processed = urls.map { Self.relativePath(from: rootURL, to: $0) }
+                lastReindexAt = Date()
+                lastReindexFileCount = processed.count
+                lastReindexedFiles = Array(processed.prefix(5))
+            }
             currentReindexingTarget = nil
             currentReindexingFile = nil
             currentReindexingTotal = 0

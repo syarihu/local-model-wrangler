@@ -15,6 +15,9 @@ struct ChatView: View {
     /// 承認待ちのインラインパネル表示を駆動するための購読。`pending` が変わると
     /// `inputArea` ↔ `InlineApprovalPanel` が入れ替わる。
     @ObservedObject var approvalService: WriteApprovalService = .shared
+    /// ベンチマーク実行中はユーザーの手動入力をロックして、ベンチが回している
+    /// `chat.send(...)` ループに手動メッセージが割り込まないようにする。
+    @ObservedObject var benchRunner: BenchRunnerService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -100,7 +103,8 @@ struct ChatView: View {
     @ViewBuilder
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
-           let session = chatService.session(id: sessionID) {
+           let session = chatService.session(id: sessionID)
+        {
             // `ChatSession` を class 化したので、`session.messages` 等の更新は
             // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
             // この `ObservingSession` 経由で session 自身を購読することで、
@@ -553,7 +557,13 @@ struct ChatView: View {
     private func inputArea(slashActive: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             ZStack(alignment: .topLeading) {
-                if inputText.isEmpty {
+                if benchRunner.isRunning {
+                    Text("ベンチマーク実行中はメッセージを送信できません")
+                        .foregroundColor(Color.secondary.opacity(0.6))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .allowsHitTesting(false)
+                } else if inputText.isEmpty {
                     Text("メッセージを入力（Enter で送信、Shift+Enter で改行）")
                         .foregroundColor(Color.secondary.opacity(0.6))
                         .padding(.horizontal, 8)
@@ -570,6 +580,7 @@ struct ChatView: View {
                 )
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
+                .disabled(benchRunner.isRunning)
             }
             // 改行数に応じて高さを 1〜maxInputLines 行ぶんの間で動的調整。
             // 上限を超えたら内部スクロール (ChatTextEditor の NSScrollView)。
@@ -611,7 +622,10 @@ struct ChatView: View {
     }
 
     private var sendButtonDisabled: Bool {
-        // ストリーミング中は cancel ボタンとして使うので enable
+        // ストリーミング中は cancel ボタンとして使うので enable。ただしベンチ
+        // 実行中はベンチ自身が driver なのでユーザー側の cancel は無効化する
+        // (ユーザーは「ベンチ」ボタン横の「中止」ボタンから止める)。
+        if benchRunner.isRunning { return true }
         if chatService.isStreaming { return false }
         // フルインデックス中は埋め込みサーバーが GPU、chat 側 llama-server は
         // 停止してるので送信ブロック
@@ -625,6 +639,7 @@ struct ChatView: View {
         guard !inputText.isEmpty,
               !chatService.isStreaming,
               !semanticIndex.isIndexing,
+              !benchRunner.isRunning,
               let url = activeServerURL() else { return }
         guard let session = chatService.session(id: chatService.currentSessionID ?? UUID()) else { return }
         let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
@@ -1441,7 +1456,7 @@ private struct ToolCallView: View {
             string: text,
             attributes: [
                 .font: font,
-                .foregroundColor: NSColor.labelColor
+                .foregroundColor: NSColor.labelColor,
             ]
         )
         plainResultCache.setObject(attr, forKey: key)
