@@ -8,6 +8,7 @@ struct SettingsFormView: View {
     @State private var selectedModelID: String?
     @State private var showAddModelSheet: Bool = false
     @State private var showDeleteModelConfirm: Bool = false
+    @State private var crudErrorMessage: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,6 +77,8 @@ struct SettingsFormView: View {
                         Button("複製") {
                             if let newID = configService.duplicateModel(id: key) {
                                 selectedModelID = newID
+                            } else {
+                                crudErrorMessage = configService.lastError ?? "モデルの複製に失敗しました。"
                             }
                         }
                         Divider()
@@ -101,6 +104,8 @@ struct SettingsFormView: View {
                         guard let id = selectedModelID else { return }
                         if let newID = configService.duplicateModel(id: id) {
                             selectedModelID = newID
+                        } else {
+                            crudErrorMessage = configService.lastError ?? "モデルの複製に失敗しました。"
                         }
                     } label: {
                         Image(systemName: "doc.on.doc")
@@ -137,8 +142,11 @@ struct SettingsFormView: View {
                 Button("キャンセル", role: .cancel) {}
                 Button("削除", role: .destructive) {
                     if let id = selectedModelID {
-                        configService.deleteModel(id: id)
-                        selectedModelID = configService.config.models.keys.sorted().first
+                        if configService.deleteModel(id: id) {
+                            selectedModelID = configService.config.models.keys.sorted().first
+                        } else {
+                            crudErrorMessage = configService.lastError ?? "モデルの削除に失敗しました。"
+                        }
                     }
                 }
             } message: {
@@ -146,12 +154,23 @@ struct SettingsFormView: View {
                     Text("「\(model.name)」を削除します。この操作は元に戻せません。")
                 }
             }
+            .alert("エラー", isPresented: Binding(
+                get: { crudErrorMessage != nil },
+                set: { if !$0 { crudErrorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                if let message = crudErrorMessage {
+                    Text(message)
+                }
+            }
 
             if let modelID = selectedModelID {
                 ModelEditForm(
                     modelID: modelID,
                     configService: configService,
-                    processManager: processManager
+                    processManager: processManager,
+                    selectedModelID: $selectedModelID
                 )
                 .id(modelID)
                 .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
@@ -171,18 +190,48 @@ private struct ModelEditForm: View {
     let modelID: String
     @ObservedObject var configService: ConfigService
     @ObservedObject var processManager: ProcessManager
+    @Binding var selectedModelID: String?
 
+    @State private var editID: String = ""
     @State private var editName: String = ""
+    @State private var editBackend: String?
+    @State private var saveErrorMessage: String?
     @State private var editModelPath: String?
     @State private var editHfRepo: String?
     @State private var editAlias: String?
+
+    // llama.cpp specific
     @State private var editChatTemplateFile: String?
     @State private var editCtxSize: Int = 2048
     @State private var editBatchSize: Int?
+    @State private var editUbatchSize: Int?
+    @State private var editCtxCheckpoints: Int?
+    @State private var editNumParallel: Int?
     @State private var editNgl: Int = 99
     @State private var editFlashAttn: Bool = false
-    @State private var editTemp: Double = 1.0
-    @State private var editTopP: Double = 0.95
+    @State private var editCtk: String?
+    @State private var editCtv: String?
+    @State private var editSlots: Bool?
+    @State private var editContBatching: Bool?
+    @State private var editPresencePenalty: Double?
+    @State private var editRepeatPenalty: Double?
+    @State private var editLogitBias: String = ""
+    @State private var editReasoning: String?
+
+    // MLX specific
+    @State private var editChatTemplateArgs: String?
+    @State private var editTrustRemoteCode: Bool?
+    @State private var editMaxTokens: Int?
+
+    // Sampler (common)
+    @State private var editTemp: Double?
+    @State private var editTopP: Double?
+    @State private var editTopK: Int?
+    @State private var editMinP: Double?
+
+    private var isMLX: Bool {
+        editBackend == "mlx"
+    }
 
     private var model: ModelConfig? {
         configService.config.models[modelID]
@@ -268,6 +317,11 @@ private struct ModelEditForm: View {
                 TextField("HuggingFace リポジトリ", text: optionalStringBinding($editHfRepo))
                     .font(.system(.body, design: .monospaced))
 
+                if !isMLX {
+                    TextField("チャットテンプレート (chat_template_file)", text: optionalStringBinding($editChatTemplateFile))
+                        .font(.system(.body, design: .monospaced))
+                }
+
                 if resolvedModelURL() != nil {
                     HStack {
                         Spacer()
@@ -281,56 +335,129 @@ private struct ModelEditForm: View {
             }
 
             Section("基本設定") {
+                TextField("ID (一意な識別子)", text: $editID)
+                    .font(.system(.body, design: .monospaced))
                 TextField("表示名", text: $editName)
                 TextField("エイリアス", text: optionalStringBinding($editAlias))
-                TextField("チャットテンプレート", text: optionalStringBinding($editChatTemplateFile))
+                Picker("バックエンド", selection: Binding(
+                    get: { isMLX ? "mlx" : "llama" },
+                    set: { editBackend = $0 == "mlx" ? "mlx" : nil }
+                )) {
+                    Text("llama.cpp").tag("llama")
+                    Text("mlx").tag("mlx")
+                }
+                Text("バックエンドを切り替えると、もう一方で使うフィールドは非表示になりますが値は YAML に保持されます。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                if isMLX {
+                    TextField("chat_template_args", text: optionalStringBinding($editChatTemplateArgs))
+                        .font(.system(.body, design: .monospaced))
+                    LabeledContent("trust_remote_code") {
+                        TriStateBoolPicker(value: $editTrustRemoteCode)
+                            .frame(maxWidth: 220)
+                    }
+                } else {
+                    TextField("reasoning", text: optionalStringBinding($editReasoning))
+                }
             }
 
-            Section("リソース・パフォーマンス") {
-                LabeledContent("コンテキストサイズ") {
-                    HStack {
-                        IntTextField(value: $editCtxSize)
-                            .frame(width: 80)
-                        Stepper("", value: $editCtxSize, in: 128 ... 524_288, step: 1024)
+            if !isMLX {
+                Section("コンテキスト・バッチ") {
+                    LabeledContent("コンテキストサイズ (ctx_size)") {
+                        HStack {
+                            IntTextField(value: $editCtxSize)
+                                .frame(width: 90)
+                            Stepper("", value: $editCtxSize, in: 128 ... 524_288, step: 1024)
+                        }
+                    }
+                    LabeledContent("バッチサイズ (batch_size)") {
+                        OptionalIntField(value: $editBatchSize, placeholder: "デフォルト")
+                            .frame(width: 110)
+                    }
+                    LabeledContent("uバッチサイズ (ubatch_size)") {
+                        OptionalIntField(value: $editUbatchSize, placeholder: "batch と同じ")
+                            .frame(width: 110)
+                    }
+                    LabeledContent("ctx_checkpoints") {
+                        OptionalIntField(value: $editCtxCheckpoints, placeholder: "未設定")
+                            .frame(width: 110)
+                    }
+                    LabeledContent("num_parallel") {
+                        OptionalIntField(value: $editNumParallel, placeholder: "1")
+                            .frame(width: 110)
                     }
                 }
-                LabeledContent("バッチサイズ") {
-                    HStack {
-                        IntTextField(value: Binding(
-                            get: { editBatchSize ?? 512 },
-                            set: { editBatchSize = $0 }
-                        ))
-                        .frame(width: 80)
-                        Stepper("", value: Binding(
-                            get: { editBatchSize ?? 512 },
-                            set: { editBatchSize = $0 }
-                        ), in: 1 ... 32768)
+
+                Section("KV キャッシュ") {
+                    LabeledContent("ctk") {
+                        KVQuantPicker(value: $editCtk).frame(maxWidth: 200)
+                    }
+                    LabeledContent("ctv") {
+                        KVQuantPicker(value: $editCtv).frame(maxWidth: 200)
+                    }
+                    Toggle("Flash Attention (flash_attn)", isOn: $editFlashAttn)
+                }
+
+                Section("サーバー挙動") {
+                    LabeledContent("GPU レイヤー (ngl)") {
+                        HStack {
+                            IntTextField(value: $editNgl)
+                                .frame(width: 50)
+                            Stepper("", value: $editNgl, in: 0 ... 99)
+                        }
+                    }
+                    LabeledContent("slots") {
+                        TriStateBoolPicker(value: $editSlots).frame(maxWidth: 220)
+                    }
+                    LabeledContent("cont_batching") {
+                        TriStateBoolPicker(value: $editContBatching).frame(maxWidth: 220)
                     }
                 }
-                LabeledContent("GPUレイヤー (ngl)") {
-                    HStack {
-                        IntTextField(value: $editNgl)
-                            .frame(width: 40)
-                        Stepper("", value: $editNgl, in: 0 ... 99)
-                    }
-                }
-                Toggle("Flash Attention", isOn: $editFlashAttn)
             }
 
             Section("サンプラー") {
-                LabeledContent("Temperature") {
-                    HStack {
-                        DoubleTextField(value: $editTemp)
-                            .frame(width: 60)
-                        Stepper("", value: $editTemp, in: 0.0 ... 2.0, step: 0.05)
+                LabeledContent("temperature") {
+                    OptionalDoubleField(value: $editTemp, placeholder: "未設定")
+                        .frame(width: 90)
+                }
+                LabeledContent("top_p") {
+                    OptionalDoubleField(value: $editTopP, placeholder: "未設定")
+                        .frame(width: 90)
+                }
+                LabeledContent("top_k") {
+                    OptionalIntField(value: $editTopK, placeholder: "未設定")
+                        .frame(width: 90)
+                }
+                LabeledContent("min_p") {
+                    OptionalDoubleField(value: $editMinP, placeholder: "未設定")
+                        .frame(width: 90)
+                }
+                if !isMLX {
+                    LabeledContent("presence_penalty") {
+                        OptionalDoubleField(value: $editPresencePenalty, placeholder: "未設定")
+                            .frame(width: 90)
+                    }
+                    LabeledContent("repeat_penalty") {
+                        OptionalDoubleField(value: $editRepeatPenalty, placeholder: "未設定")
+                            .frame(width: 90)
                     }
                 }
-                LabeledContent("Top P") {
-                    HStack {
-                        DoubleTextField(value: $editTopP)
-                            .frame(width: 60)
-                        Stepper("", value: $editTopP, in: 0.0 ... 1.0, step: 0.01)
+                if isMLX {
+                    LabeledContent("max_tokens") {
+                        OptionalIntField(value: $editMaxTokens, placeholder: "未設定")
+                            .frame(width: 110)
                     }
+                }
+            }
+
+            if !isMLX {
+                Section("logit_bias") {
+                    Text("1 行に 1 エントリ (例: \"1234+1.0\")")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    TextEditor(text: $editLogitBias)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(minHeight: 80)
                 }
             }
 
@@ -342,6 +469,14 @@ private struct ModelEditForm: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.05))
                     .cornerRadius(4)
+            }
+
+            if let saveErrorMessage {
+                Section {
+                    Label(saveErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundColor(.red)
+                        .font(.callout)
+                }
             }
 
             Section {
@@ -356,42 +491,138 @@ private struct ModelEditForm: View {
         }
         .formStyle(.grouped)
         .onAppear { loadModel() }
+        .onChange(of: editID) { _, _ in
+            // ID 入力を直したら直前のバリデーションエラー表示は引っ込めるのだ。
+            if saveErrorMessage != nil { saveErrorMessage = nil }
+        }
     }
 
     private func loadModel() {
         guard let model = configService.config.models[modelID] else { return }
+        editID = modelID
         editName = model.name
+        editBackend = model.backend
         editModelPath = model.modelPath
         editHfRepo = model.hfRepo
         editAlias = model.alias
+
         editChatTemplateFile = model.chatTemplateFile
         editCtxSize = model.ctxSize
         editBatchSize = model.batchSize
+        editUbatchSize = model.ubatchSize
+        editCtxCheckpoints = model.ctxCheckpoints
+        editNumParallel = model.numParallel
         editNgl = model.ngl
         editFlashAttn = model.flashAttn
-        editTemp = model.temp ?? 1.0
-        editTopP = model.topP ?? 0.95
+        editCtk = model.ctk
+        editCtv = model.ctv
+        editSlots = model.slots
+        editContBatching = model.contBatching
+        editPresencePenalty = model.presencePenalty
+        editRepeatPenalty = model.repeatPenalty
+        editLogitBias = model.logitBias?.joined(separator: "\n") ?? ""
+        editReasoning = model.reasoning
+
+        editChatTemplateArgs = model.chatTemplateArgs
+        editTrustRemoteCode = model.trustRemoteCode
+        editMaxTokens = model.maxTokens
+
+        editTemp = model.temp
+        editTopP = model.topP
+        editTopK = model.topK
+        editMinP = model.minP
+
+        saveErrorMessage = nil
     }
 
     private func saveEdit() {
         guard var updated = configService.config.models[modelID] else { return }
+        let trimmedNewID = editID.trimmingCharacters(in: .whitespaces)
+
+        if trimmedNewID.isEmpty {
+            saveErrorMessage = "ID を空にはできません。"
+            return
+        }
+        if trimmedNewID != modelID, configService.config.models[trimmedNewID] != nil {
+            saveErrorMessage = "ID 「\(trimmedNewID)」は既に存在します。"
+            return
+        }
+
         applyEdit(&updated)
-        configService.config.models[modelID] = updated
-        _ = configService.save()
+
+        // YAML への書き込みが失敗したら状態をすべて巻き戻すためのスナップショット。
+        let snapshotModels = configService.config.models
+        let snapshotSelectedID = configService.selectedModelID
+
+        if trimmedNewID == modelID {
+            configService.config.models[modelID] = updated
+        } else {
+            updated.id = trimmedNewID
+            configService.config.models.removeValue(forKey: modelID)
+            configService.config.models[trimmedNewID] = updated
+            if configService.selectedModelID == modelID {
+                configService.selectModel(trimmedNewID)
+            }
+        }
+
+        if !configService.save() {
+            // ロールバック: メモリ / UserDefaults を保存前に戻す。
+            configService.config.models = snapshotModels
+            if configService.selectedModelID != snapshotSelectedID {
+                configService.selectModel(snapshotSelectedID)
+            }
+            saveErrorMessage = configService.lastError ?? "保存に失敗しました。"
+            return
+        }
+
+        // 保存成功後に親の選択 ID を更新すると `.id(modelID)` で View が再生成され、
+        // 新 ID で loadModel が再実行される。失敗時はここに到達しないので親側は据え置かれる。
+        if trimmedNewID != modelID {
+            selectedModelID = trimmedNewID
+        }
+        saveErrorMessage = nil
     }
 
     private func applyEdit(_ model: inout ModelConfig) {
         model.name = editName
+        model.backend = editBackend
         model.modelPath = editModelPath
         model.hfRepo = editHfRepo
         model.alias = editAlias
+
+        // llama.cpp 系のフィールドは backend に関係なく値を保持する
+        // (UI 上は MLX 時に非表示。再度切り替えても値が消えないため)
         model.chatTemplateFile = editChatTemplateFile
         model.ctxSize = editCtxSize
         model.batchSize = editBatchSize
+        model.ubatchSize = editUbatchSize
+        model.ctxCheckpoints = editCtxCheckpoints
+        model.numParallel = editNumParallel
         model.ngl = editNgl
         model.flashAttn = editFlashAttn
+        model.ctk = editCtk
+        model.ctv = editCtv
+        model.slots = editSlots
+        model.contBatching = editContBatching
+        model.presencePenalty = editPresencePenalty
+        model.repeatPenalty = editRepeatPenalty
+        let biasLines = editLogitBias
+            .split(whereSeparator: { $0.isNewline })
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        model.logitBias = biasLines.isEmpty ? nil : biasLines
+        model.reasoning = editReasoning
+
+        // MLX 系も同様に保持
+        model.chatTemplateArgs = editChatTemplateArgs
+        model.trustRemoteCode = editTrustRemoteCode
+        model.maxTokens = editMaxTokens
+
+        // サンプラー (両 backend 共通)。Optional のまま保持して round-trip を維持する。
         model.temp = editTemp
         model.topP = editTopP
+        model.topK = editTopK
+        model.minP = editMinP
     }
 
     private func buildPreviewCommand() -> String {
@@ -440,6 +671,111 @@ struct DoubleTextField: View {
     }
 }
 
+struct OptionalIntField: View {
+    @Binding var value: Int?
+    var placeholder: String = "未設定"
+
+    var body: some View {
+        TextField(placeholder, text: Binding(
+            get: { value.map(String.init) ?? "" },
+            set: { newValue in
+                let trimmed = newValue.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty {
+                    value = nil
+                } else if let v = Int(trimmed) {
+                    value = v
+                }
+            }
+        ))
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.trailing)
+    }
+}
+
+struct OptionalDoubleField: View {
+    @Binding var value: Double?
+    var placeholder: String = "未設定"
+
+    var body: some View {
+        TextField(placeholder, text: Binding(
+            get: { value.map { Self.format($0) } ?? "" },
+            set: { newValue in
+                let trimmed = newValue.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty {
+                    value = nil
+                } else if let v = Double(trimmed) {
+                    value = v
+                }
+            }
+        ))
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.trailing)
+    }
+
+    private static func format(_ v: Double) -> String {
+        // 末尾の余計なゼロを抑える (1.0 -> "1", 0.95 -> "0.95")
+        if v.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%g", v)
+        }
+        return String(v)
+    }
+}
+
+struct TriStateBoolPicker: View {
+    @Binding var value: Bool?
+
+    private static let unsetTag = "unset"
+    private static let onTag = "on"
+    private static let offTag = "off"
+
+    var body: some View {
+        Picker("", selection: Binding(
+            get: {
+                switch value {
+                case .none: return Self.unsetTag
+                case .some(true): return Self.onTag
+                case .some(false): return Self.offTag
+                }
+            },
+            set: { newValue in
+                switch newValue {
+                case Self.onTag: value = true
+                case Self.offTag: value = false
+                default: value = nil
+                }
+            }
+        )) {
+            Text("未設定").tag(Self.unsetTag)
+            Text("ON").tag(Self.onTag)
+            Text("OFF").tag(Self.offTag)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+}
+
+struct KVQuantPicker: View {
+    @Binding var value: String?
+
+    private static let options = ["f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"]
+    private static let unsetTag = ""
+
+    var body: some View {
+        Picker("", selection: Binding(
+            get: { value ?? Self.unsetTag },
+            set: { newValue in
+                value = newValue == Self.unsetTag ? nil : newValue
+            }
+        )) {
+            Text("未設定").tag(Self.unsetTag)
+            ForEach(Self.options, id: \.self) { opt in
+                Text(opt).tag(opt)
+            }
+        }
+        .labelsHidden()
+    }
+}
+
 // MARK: - Add Model Sheet
 
 private struct AddModelSheet: View {
@@ -451,6 +787,7 @@ private struct AddModelSheet: View {
     @State private var modelName = ""
     @State private var modelPath = ""
     @State private var backend = "llama.cpp"
+    @State private var errorMessage: String?
 
     private let backendOptions = ["llama.cpp", "mlx"]
 
@@ -470,27 +807,51 @@ private struct AddModelSheet: View {
                 }
             }
 
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundColor(.red)
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             HStack {
                 Button("キャンセル") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("追加") {
+                    let trimmedID = modelID.trimmingCharacters(in: .whitespaces)
+                    if configService.config.models[trimmedID] != nil {
+                        errorMessage = "ID 「\(trimmedID)」は既に存在します。"
+                        return
+                    }
                     let config = ModelConfig(
-                        id: modelID,
+                        id: trimmedID,
                         name: modelName,
                         backend: backend == "mlx" ? "mlx" : nil,
                         modelPath: modelPath.isEmpty ? nil : modelPath
                     )
-                    configService.addModel(id: modelID, model: config)
-                    selectedModelID = modelID
-                    isPresented = false
+                    if configService.addModel(id: trimmedID, model: config) {
+                        selectedModelID = trimmedID
+                        isPresented = false
+                    } else {
+                        // ConfigService.addModel が失敗時に config.models をロールバック済み。
+                        // シートは閉じずにエラー表示のみ更新する。
+                        errorMessage = configService.lastError ?? "モデルの追加に失敗しました。"
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(modelID.isEmpty || modelName.isEmpty)
+                .disabled(
+                    modelID.trimmingCharacters(in: .whitespaces).isEmpty
+                        || modelName.trimmingCharacters(in: .whitespaces).isEmpty
+                )
             }
         }
         .padding()
         .frame(width: 450)
+        .onChange(of: modelID) { _, _ in
+            // ID 入力を直したらバリデーションエラーは引っ込めるのだ。
+            if errorMessage != nil { errorMessage = nil }
+        }
     }
 }
