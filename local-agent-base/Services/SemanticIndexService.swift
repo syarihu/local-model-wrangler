@@ -60,7 +60,7 @@ class SemanticIndexService: ObservableObject {
     nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
-        "md", "yaml", "yml", "toml", "json", "txt", "sh",
+        "md", "yaml", "yml", "toml", "json", "txt", "sh"
     ]
     /// 中間ビルド成果物・依存物が入るディレクトリ名。`.gitignore` 由来でフィルタ
     /// されてくれれば良いんだけど、誤って tracked になってる / モジュール毎の
@@ -69,7 +69,7 @@ class SemanticIndexService: ObservableObject {
     nonisolated static let ignoredDirectoryNames: Set<String> = [
         "node_modules", "Pods", "build", "dist", "target",
         "DerivedData", "__pycache__", "vendor",
-        ".gradle", ".idea", "out", // Android / IntelliJ / Kotlin 系の頻出 build 出力
+        ".gradle", ".idea", "out" // Android / IntelliJ / Kotlin 系の頻出 build 出力
     ]
 
     /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` の
@@ -718,7 +718,7 @@ class SemanticIndexService: ObservableObject {
                 domain: "SemanticIndexService",
                 code: http.statusCode,
                 userInfo: [
-                    NSLocalizedDescriptionKey: "HTTP \(http.statusCode) (chars=\(text.count))\(detail)",
+                    NSLocalizedDescriptionKey: "HTTP \(http.statusCode) (chars=\(text.count))\(detail)"
                 ]
             )
         }

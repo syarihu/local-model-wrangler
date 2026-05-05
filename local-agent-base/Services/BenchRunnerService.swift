@@ -265,7 +265,7 @@ struct BenchConfig: Equatable {
         "bench-shallow-fixed",
         "bench-shallow-explore",
         "bench-medium",
-        "bench-path-trace",
+        "bench-path-trace"
     ]
 
     static func defaultPrompt(for slug: String) -> String {

@@ -103,8 +103,7 @@ struct ChatView: View {
     @ViewBuilder
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
-           let session = chatService.session(id: sessionID)
-        {
+           let session = chatService.session(id: sessionID) {
             // `ChatSession` を class 化したので、`session.messages` 等の更新は
             // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
             // この `ObservingSession` 経由で session 自身を購読することで、
@@ -1456,7 +1455,7 @@ private struct ToolCallView: View {
             string: text,
             attributes: [
                 .font: font,
-                .foregroundColor: NSColor.labelColor,
+                .foregroundColor: NSColor.labelColor
             ]
         )
         plainResultCache.setObject(attr, forKey: key)

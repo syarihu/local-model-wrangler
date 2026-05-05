@@ -93,8 +93,7 @@ struct ServerManagementView: View {
             }
         }
         .alert(benchRunner.lastWarning != nil ? "ベンチ完了 (警告あり)" : "ベンチ完了",
-               isPresented: $showBenchResultAlert)
-        {
+               isPresented: $showBenchResultAlert) {
             if let url = benchRunner.lastResultPath {
                 Button("Finder で表示") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1456,7 +1455,7 @@ private struct ServerEditSheet: View {
         ("make: command not found", "xcode-select --install"),
         ("command not found: make", "xcode-select --install"),
         ("xcrun: error: invalid active developer path", "xcode-select --install"),
-        ("not agreed to the Xcode license", "sudo xcodebuild -license accept"),
+        ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
     ]
 
     /// build log を 1 度だけ `joined` してから判定する。判定結果は enum 1 つに

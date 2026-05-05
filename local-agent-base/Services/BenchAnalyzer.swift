@@ -215,7 +215,7 @@ enum BenchAnalyzer {
                 "missing_first_byte=\(run.firstByteMissingCount)",
                 "final_prompt=\(run.finalPromptBytes)B",
                 "final_tool=\(run.finalToolResultBytesTotal)B",
-                "nudge=\(run.nudgeRounds)",
+                "nudge=\(run.nudgeRounds)"
             ].joined(separator: "  "))
         }
         lines.append("")

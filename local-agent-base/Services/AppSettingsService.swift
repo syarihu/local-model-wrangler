@@ -55,7 +55,7 @@ class AppSettingsService: ObservableObject {
             configDirectoryURL,
             reposDirectoryURL,
             modelsDirectoryURL,
-            PathResolver.configDirectoryURL(for: .default),
+            PathResolver.configDirectoryURL(for: .default)
         ]
         for dir in dirs {
             if !fm.fileExists(atPath: dir.path) {
