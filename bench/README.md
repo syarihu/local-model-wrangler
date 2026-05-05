@@ -8,6 +8,20 @@
 |---|---|
 | `prompts.md` | Bench 1〜3 のコピペ用プロンプト本体 |
 | `analyze.sh` | 直近 N run の TTFT 分布 / 累積バイト / スパイク数を出すヘルパー |
+| `baselines/` | 参照用ベースライン (モデル / ハード固定で取った Before 値) |
+
+## ベースラインの参照方法
+
+`baselines/` 配下に「コミット A 時点 / モデル X / ハード Y」で取った既知のレポートを置いてある。最適化前後の比較で使う:
+
+1. 比較したい状態 (= 自分の作業ブランチ) で同じ slug を `n=5` 程度回す
+   - アプリ内なら「ベンチ」ボタン → ダイアログ → 開始。結果は `~/.local-agent-base/logs/bench-results-<slug>-<timestamp>.txt` に保存される
+   - CLI 派は本 README の「計測手順」を踏んで `./bench/analyze.sh <slug>` を叩く
+2. baseline ファイルの「aggregate across runs」セクションと、自分の集計の同セクションを並べて見る
+3. **絶対値ではなく改善率 (%) で比較する**。baseline と異なるハード / 量子化で取ると `median TTFT` の絶対 ms はほぼ別物になるので、`(baseline - new) / baseline * 100` を採用基準にする
+4. baseline ファイル冒頭のヘッダ (モデル名 / ハード / コミット) を必ず確認してから比較する。違うハードなら自分のハードで baseline を取り直すのが本筋
+
+新しい baseline を残すときは `baselines/<slug>-baseline.txt` (or `<slug>-<short-hash>.txt`) という名前で、ヘッダに最低限「コミット short hash / モデル名 / ハード」を 1-3 行付ける。
 
 ## 計測手順
 
