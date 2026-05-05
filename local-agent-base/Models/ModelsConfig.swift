@@ -13,7 +13,7 @@ struct ModelsConfig: Codable {
 // MARK: - Individual model configuration
 
 struct ModelConfig: Codable, Identifiable {
-    let id: String
+    var id: String
     var name: String
     var backend: String?
     var modelPath: String?

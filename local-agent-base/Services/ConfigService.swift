@@ -108,29 +108,54 @@ class ConfigService: ObservableObject {
 
     // MARK: - CRUD
 
-    func addModel(id: String, model: ModelConfig) {
-        config.models[id] = model
-        _ = save()
+    @discardableResult
+    func addModel(id: String, model: ModelConfig) -> Bool {
+        // 不変条件: dict キーと ModelConfig.id は常に一致させる。
+        var m = model
+        m.id = id
+        let snapshot = config.models
+        config.models[id] = m
+        if !save() {
+            config.models = snapshot
+            return false
+        }
+        return true
     }
 
-    func deleteModel(id: String) {
+    @discardableResult
+    func deleteModel(id: String) -> Bool {
+        let snapshot = config.models
+        let snapshotSelectedID = selectedModelID
         config.models.removeValue(forKey: id)
         if selectedModelID == id {
-            selectedModelID = config.models.keys.sorted().first
-            if let newID = selectedModelID {
-                UserDefaults.standard.set(newID, forKey: "selectedModelID")
-            }
+            // selectModel 経由で UserDefaults まで一貫して書き換える。
+            // (nil を渡したケースでもキー削除されるようになっている)
+            selectModel(config.models.keys.sorted().first)
         }
-        _ = save()
+        if !save() {
+            config.models = snapshot
+            if selectedModelID != snapshotSelectedID {
+                selectModel(snapshotSelectedID)
+            }
+            return false
+        }
+        return true
     }
 
+    /// 成功時のみ新 ID を返す。保存失敗時はメモリ状態を巻き戻して `nil` を返す。
     func duplicateModel(id: String) -> String? {
         guard let original = config.models[id] else { return nil }
         var newModel = original
         newModel.name = "\(original.name) (コピー)"
         let newID = "\(id)_copy_\(Int(Date().timeIntervalSince1970))"
+        // 不変条件: dict キーと ModelConfig.id は常に一致させる。
+        newModel.id = newID
+        let snapshot = config.models
         config.models[newID] = newModel
-        _ = save()
+        if !save() {
+            config.models = snapshot
+            return nil
+        }
         return newID
     }
 
@@ -140,6 +165,8 @@ class ConfigService: ObservableObject {
         selectedModelID = id
         if let id = id {
             UserDefaults.standard.set(id, forKey: "selectedModelID")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "selectedModelID")
         }
     }
 
