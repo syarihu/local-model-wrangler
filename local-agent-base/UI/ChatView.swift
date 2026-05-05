@@ -103,7 +103,8 @@ struct ChatView: View {
     @ViewBuilder
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
-           let session = chatService.session(id: sessionID) {
+           let session = chatService.session(id: sessionID)
+        {
             // `ChatSession` を class 化したので、`session.messages` 等の更新は
             // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
             // この `ObservingSession` 経由で session 自身を購読することで、
@@ -204,7 +205,11 @@ struct ChatView: View {
     }
 
     private func targetBar(session: ChatSession) -> some View {
-        HStack(spacing: 8) {
+        // ベンチ実行中は target 選択を変えると run 間で `semantic_search` の scope
+        // が揺れて再現性が壊れるので、Menu 全体と「対象を管理…」も含めて操作不能に
+        // する。bench 完了後 (`benchRunner.isRunning == false`) で復帰。
+        let lockedByBench = benchRunner.isRunning
+        return HStack(spacing: 8) {
             Image(systemName: "folder")
                 .foregroundColor(.secondary)
                 .font(.caption)
@@ -275,6 +280,7 @@ struct ChatView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .disabled(lockedByBench)
 
             Spacer()
 
@@ -286,7 +292,8 @@ struct ChatView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("対象を管理")
+            .help(lockedByBench ? "ベンチ実行中は変更できません" : "対象を管理")
+            .disabled(lockedByBench)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
@@ -1455,7 +1462,7 @@ private struct ToolCallView: View {
             string: text,
             attributes: [
                 .font: font,
-                .foregroundColor: NSColor.labelColor
+                .foregroundColor: NSColor.labelColor,
             ]
         )
         plainResultCache.setObject(attr, forKey: key)
@@ -1800,6 +1807,10 @@ private struct PreassemblyChip: View {
 private struct SessionRow: View {
     @ObservedObject var session: ChatSession
     let chatService: ChatService
+    /// ベンチ実行中はベンチ自身が新規セッションを作っているので、ユーザーが
+    /// 任意のセッションを削除できると bench 専用セッションも巻き込まれて
+    /// 状態観測が不安定になる。実行中だけ削除メニューを抑止する。
+    @ObservedObject var benchRunner: BenchRunnerService = .shared
 
     var body: some View {
         Text(session.title)
@@ -1809,6 +1820,7 @@ private struct SessionRow: View {
                 Button("削除", role: .destructive) {
                     chatService.deleteSession(id: session.id)
                 }
+                .disabled(benchRunner.isRunning)
             }
     }
 }

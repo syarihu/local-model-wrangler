@@ -34,11 +34,21 @@ struct BenchDialogView: View {
         useCustomSlug ? customSlug.trimmingCharacters(in: .whitespacesAndNewlines) : slug
     }
 
+    /// 現在 `targetService` に実在する target ID 集合。`session.targetIDs` には
+    /// 削除済みの孤児 ID が残っていることがある (= `ExplorationTargetService.delete`
+    /// は他の場所をクリーンアップしないため)。`canStart` / `BenchConfig.targetIDs`
+    /// 両方で必ずこの実在集合と intersect させて、UI 上 0 件選択なのに開始が
+    /// 通って `selectedTargets = []` で空打ちになる再発を防ぐ。
+    private var liveSelectedTargetIDs: Set<UUID> {
+        let existing = Set(targetService.targets.map(\.id))
+        return selectedTargetIDs.intersection(existing)
+    }
+
     private var canStart: Bool {
         !resolvedSlug.isEmpty &&
             !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             iterations >= 1 &&
-            !selectedTargetIDs.isEmpty
+            !liveSelectedTargetIDs.isEmpty
     }
 
     var body: some View {
@@ -72,12 +82,15 @@ struct BenchDialogView: View {
             HStack {
                 Spacer()
                 Button("開始") {
+                    // 開始時にも実在 target で intersect。`canStart` で弾けない
+                    // race (= ダイアログ表示中に target が削除された) を最後に
+                    // ガードする。
                     onStart(BenchConfig(
                         slug: resolvedSlug,
                         iterations: iterations,
                         prompt: prompt,
                         warmupPrompt: warmupPrompt,
-                        targetIDs: Array(selectedTargetIDs)
+                        targetIDs: Array(liveSelectedTargetIDs)
                     ))
                     isPresented = false
                 }
@@ -92,12 +105,17 @@ struct BenchDialogView: View {
         .onAppear {
             // 初回だけ「現在セッションの選択 → 空ならフルチェック」で埋める。
             // 2 回目以降は dialog を閉じずにユーザーが触った状態を保持する。
+            // `initialTargetIDs` には削除済みの孤児 ID が混ざりうる
+            // (`ExplorationTargetService.delete` がセッション側を掃除しないため)
+            // ので、必ず実在 ID と intersect してから採用する。
             guard !didInitTargets else { return }
             didInitTargets = true
-            if !initialTargetIDs.isEmpty {
-                selectedTargetIDs = initialTargetIDs
+            let existing = Set(targetService.targets.map(\.id))
+            let normalized = initialTargetIDs.intersection(existing)
+            if !normalized.isEmpty {
+                selectedTargetIDs = normalized
             } else {
-                selectedTargetIDs = Set(targetService.targets.map(\.id))
+                selectedTargetIDs = existing
             }
         }
     }
@@ -170,6 +188,13 @@ struct BenchDialogView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
+                if liveSelectedTargetIDs.isEmpty {
+                    // 開始ボタンの disable 理由を target セクション内で明示する。
+                    // ボタンだけ無効化されても理由が伝わらないと UX が悪い。
+                    Text("⚠ 少なくとも 1 件選択してください (semantic_search / read_file の scope に使われます)")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
                 // チェックボックス一覧。`semantic_search` のスコープに使うので
                 // 1 件以上選ばせないと開始ボタンを disable にしてある。
                 VStack(alignment: .leading, spacing: 4) {
