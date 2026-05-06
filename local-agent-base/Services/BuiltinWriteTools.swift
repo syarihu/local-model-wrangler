@@ -384,8 +384,7 @@ enum BuiltinWriteTools {
     /// 承認 skip するかの判断に使う。
     private static func sessionMode(from arguments: [String: Any]) -> SessionMode {
         if let raw = arguments["_session_mode"] as? String,
-           let mode = SessionMode(rawValue: raw)
-        {
+           let mode = SessionMode(rawValue: raw) {
             return mode
         }
         return .command
@@ -946,38 +945,38 @@ enum BuiltinWriteTools {
     private static let runCommandApprovalSingleLineMax = 400
     private static let runCommandApprovalDetailMax = 4 * 1024
 
-    /// `.autoCommand` モードでも **必ず承認 UI を出す** コマンドのパターン集合。
-    /// LLM 判断 (`requires_approval`) を上書きする最終防衛線で、ユーザーが
-    /// 「危険判定をミスっても catastrophic な事故にならない」ことを保証する。
-    ///
-    /// 検出カテゴリ:
-    /// 1. **権限昇格** (`sudo` を command position で)
-    /// 2. **リモートコード実行** (`curl|sh`, `bash <(curl)`, `wget|sh` 等)
-    /// 3. **catastrophic recursive delete** (`rm -[rRfF...]` で root/home/wildcard)
-    /// 4. **raw disk / filesystem 破壊** (`dd`, `mkfs*`, `diskutil eraseDisk`)
-    /// 5. **system path への破壊的権限変更** (`chmod -R` / `chown -R` on / /System /usr /etc)
-    /// 6. **fork bomb**
-    /// 7. **inline interpreter 実行** (`python -c`, `perl -e`, `ruby -e`,
-    ///    `node -e`, `osascript -e` 等) — 任意コードを文字列で渡すので、
-    ///    内側の sudo / rm -rf 等の検出が効かない。auto モードでは一律承認
-    ///    必須にする。
-    /// 8. **`env -S` / `env --split-string` argv 注入** — macOS
-    ///    `/usr/bin/env` の `-S "str"` は str を shell-like に分割して
-    ///    **追加の argv** として注入する機能 (実機検証で
-    ///    `env -S '-i sudo ls'` が動作することを確認済み)。env プレフィックス
-    ///    の allowlist で吸収させると `sudo` / inline interpreter の検出を
-    ///    完全に bypass できるので、`-S` / `--split-string` を見た時点で
-    ///    blanket deny する。`-S` 自身に値を持つ benign な使い方
-    ///    (`env -S 'PRINTF=hello' printf ...` 等) もまとめて承認に倒す。
-    ///
-    /// 残余リスク (deny-list の意図的な範囲外):
-    /// - `git config --global` 等の永続的な環境改変は LLM 判断に委ねる
-    ///   (即時 catastrophic ではないため)。
-    /// - `python script.py` のようなスクリプトファイル経由の実行は中身が
-    ///   見えないため検出不可。
-    ///
-    /// 範囲拡大は実害ベースで慎重に: 「あと 1 つ追加するか」迷ったらまずは
-    /// LLM 判断 (`requires_approval`) に委ねるのが筋。
+    // `.autoCommand` モードでも **必ず承認 UI を出す** コマンドのパターン集合。
+    // LLM 判断 (`requires_approval`) を上書きする最終防衛線で、ユーザーが
+    // 「危険判定をミスっても catastrophic な事故にならない」ことを保証する。
+    //
+    // 検出カテゴリ:
+    // 1. **権限昇格** (`sudo` を command position で)
+    // 2. **リモートコード実行** (`curl|sh`, `bash <(curl)`, `wget|sh` 等)
+    // 3. **catastrophic recursive delete** (`rm -[rRfF...]` で root/home/wildcard)
+    // 4. **raw disk / filesystem 破壊** (`dd`, `mkfs*`, `diskutil eraseDisk`)
+    // 5. **system path への破壊的権限変更** (`chmod -R` / `chown -R` on / /System /usr /etc)
+    // 6. **fork bomb**
+    // 7. **inline interpreter 実行** (`python -c`, `perl -e`, `ruby -e`,
+    //    `node -e`, `osascript -e` 等) — 任意コードを文字列で渡すので、
+    //    内側の sudo / rm -rf 等の検出が効かない。auto モードでは一律承認
+    //    必須にする。
+    // 8. **`env -S` / `env --split-string` argv 注入** — macOS
+    //    `/usr/bin/env` の `-S "str"` は str を shell-like に分割して
+    //    **追加の argv** として注入する機能 (実機検証で
+    //    `env -S '-i sudo ls'` が動作することを確認済み)。env プレフィックス
+    //    の allowlist で吸収させると `sudo` / inline interpreter の検出を
+    //    完全に bypass できるので、`-S` / `--split-string` を見た時点で
+    //    blanket deny する。`-S` 自身に値を持つ benign な使い方
+    //    (`env -S 'PRINTF=hello' printf ...` 等) もまとめて承認に倒す。
+    //
+    // 残余リスク (deny-list の意図的な範囲外):
+    // - `git config --global` 等の永続的な環境改変は LLM 判断に委ねる
+    //   (即時 catastrophic ではないため)。
+    // - `python script.py` のようなスクリプトファイル経由の実行は中身が
+    //   見えないため検出不可。
+    //
+    // 範囲拡大は実害ベースで慎重に: 「あと 1 つ追加するか」迷ったらまずは
+    // LLM 判断 (`requires_approval`) に委ねるのが筋。
 
     /// `env` プレフィックスが受理する 1 token の表現 (regex の片方向断片)。
     /// top-level sudo / inline interpreter / child shell wrapper の 3 箇所
