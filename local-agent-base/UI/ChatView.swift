@@ -130,6 +130,7 @@ struct ChatView: View {
                         onContinue: { continueConversation(session: session) }
                     )
                     Divider()
+                    modeBar(session: session)
                     targetBar(session: session)
                     StatsBarView()
                     if !suggestions.isEmpty {
@@ -203,11 +204,87 @@ struct ChatView: View {
         )
     }
 
+    /// セッション権限モードのセグメント。最初の user msg が入る前だけ変更可能。
+    /// ロック後はセグメントを disabled にして、右側に「この mode で新規チャット」
+    /// ボタンを置いて切替の動線を出す (codex レビュー Low 指摘の対応)。
+    private func modeBar(session: ChatSession) -> some View {
+        let locked = session.isLockedForSettingsChange
+        // session.mode を SwiftUI Picker と双方向バインディングする。Picker の
+        // selection は WriteApprovalService が保留中のときも安全に書き換え可能
+        // (mode 変更で承認パネルの session 文脈は変わらない)。
+        let modeBinding = Binding<SessionMode>(
+            get: { session.mode },
+            set: { newValue in
+                guard !session.isLockedForSettingsChange else { return }
+                session.mode = newValue
+            }
+        )
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: session.mode.iconSystemName)
+                    .foregroundColor(.secondary)
+                    .font(.caption)
+                Picker("モード", selection: modeBinding) {
+                    ForEach(SessionMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(locked)
+                .help(locked
+                    ? "モードは最初の発言前にだけ変更できます。プロンプトキャッシュ保護のためロックされます。"
+                    : "このセッションで LLM に許可する操作の範囲を選択")
+                .fixedSize()
+
+                if locked {
+                    // codex レビュー Medium-2 対応: このセッション由来の承認待ちが
+                    // ある状態で session を切り替えると、承認パネルが他セッション
+                    // に隠れて mutating tool の Task が無期限に suspend する。
+                    // pending が解決するまでは「新規」ボタンを disable して、
+                    // ユーザーには既存パネルでの承認 / 却下を促す。
+                    let hasPendingApprovalHere = approvalService.pending?.sessionID == session.id
+                    Button {
+                        let newID = chatService.newSession(mode: session.mode)
+                        chatService.currentSessionID = newID
+                    } label: {
+                        Label("この mode で新規", systemImage: "plus.bubble")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(hasPendingApprovalHere)
+                    .help(hasPendingApprovalHere
+                        ? "承認待ちのツール呼び出しがあります。先に承認 / 却下してから新規セッションを開いてください。"
+                        : "現在のモードで新しいセッションを開いて切り替えます")
+                }
+
+                Spacer()
+            }
+            if locked {
+                Text("発言開始後はモード・対象を変更できません。新規セッションを開いて切り替えてください。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .padding(.leading, 22) // icon 分インデント
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+
     private func targetBar(session: ChatSession) -> some View {
         // ベンチ実行中は target 選択を変えると run 間で `semantic_search` の scope
         // が揺れて再現性が壊れるので、Menu 全体と「対象を管理…」も含めて操作不能に
         // する。bench 完了後 (`benchRunner.isRunning == false`) で復帰。
+        // session 開始 (= user msg 1 件以上) 後の target 変更は system prompt の
+        // 中身を書き換えて llama.cpp の prompt cache prefix を位置 0 から壊す
+        // (実測 200s 級スパイク)。SessionMode と同じ理由で、最初の発話前だけ
+        // 変更可能にロックする。codex レビュー指摘 E。
         let lockedByBench = benchRunner.isRunning
+        let lockedBySession = session.isLockedForSettingsChange
+        let locked = lockedByBench || lockedBySession
+        let lockReason: String? = lockedByBench
+            ? "ベンチ実行中は変更できません"
+            : (lockedBySession ? "対象は最初の発言前にだけ変更できます。新規セッションを作成してください。" : nil)
         return HStack(spacing: 8) {
             Image(systemName: "folder")
                 .foregroundColor(.secondary)
@@ -279,7 +356,8 @@ struct ChatView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .disabled(lockedByBench)
+            .disabled(locked)
+            .help(lockReason ?? "")
 
             Spacer()
 
@@ -291,8 +369,8 @@ struct ChatView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help(lockedByBench ? "ベンチ実行中は変更できません" : "対象を管理")
-            .disabled(lockedByBench)
+            .help(lockReason ?? "対象を管理")
+            .disabled(locked)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)

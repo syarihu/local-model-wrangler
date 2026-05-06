@@ -9,6 +9,7 @@ struct GeneralSettingsView: View {
     @State private var editStatusBarDisplayMode: StatusBarDisplayMode = .iconOnly
     @State private var editMaxToolRounds: Int = AppSettings.defaultMaxToolRounds
     @State private var editEnableCodeAutoRAG: Bool = AppSettings.defaultEnableCodeAutoRAG
+    @State private var editDefaultSessionMode: SessionMode = AppSettings.defaultDefaultSessionMode
 
     var body: some View {
         Form {
@@ -51,6 +52,16 @@ struct GeneralSettingsView: View {
             }
 
             Section("チャット") {
+                Picker("新規セッションの既定モード", selection: $editDefaultSessionMode) {
+                    ForEach(SessionMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text("「+ 新規」で作成するセッションに最初に適用されるモード。最初の発言前なら個別セッションでいつでも切り替えられる。発言開始後はプロンプトキャッシュ保護のためロックされる。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
                 LabeledContent("ツール呼び出し上限 / ターン") {
                     HStack {
                         TextField("", value: $editMaxToolRounds, format: .number)
@@ -98,6 +109,7 @@ struct GeneralSettingsView: View {
         editStatusBarDisplayMode = appSettingsService.settings.statusBarDisplayMode
         editMaxToolRounds = appSettingsService.settings.maxToolRounds
         editEnableCodeAutoRAG = appSettingsService.settings.enableCodeAutoRAG
+        editDefaultSessionMode = appSettingsService.settings.defaultSessionMode
     }
 
     private func saveSettings() {
@@ -108,6 +120,7 @@ struct GeneralSettingsView: View {
         // 異常値で詰まないよう 1 以上にクランプ。上限は UI の Stepper 側で 200。
         appSettingsService.settings.maxToolRounds = max(1, editMaxToolRounds)
         appSettingsService.settings.enableCodeAutoRAG = editEnableCodeAutoRAG
+        appSettingsService.settings.defaultSessionMode = editDefaultSessionMode
         appSettingsService.save()
     }
 

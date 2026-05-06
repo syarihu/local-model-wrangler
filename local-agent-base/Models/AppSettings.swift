@@ -85,6 +85,13 @@ struct AppSettings: Codable {
     /// 違うのでチャットの正常動作は壊れる前提 (LLM が呼びたいツールが無い)。
     /// PoC のサンプル取得が終わったら必ず `.full` に戻すこと。
     var toolBenchmarkMode: ToolBenchmarkMode
+    /// 新規セッション作成時に snapshot される既定のセッション権限モード。
+    /// 「探索 / 編集 / コマンド実行」のいずれか。`runConversation` や `ChatView`
+    /// は **必ず `session.mode` を参照** し、この値を直接読むのは
+    /// `ChatService.newSession()` の中だけにすること: 既存セッションへ
+    /// retroactive に効かせると、進行中の prompt cache prefix と権限境界を
+    /// 同時に壊してしまう。
+    var defaultSessionMode: SessionMode
 
     /// ベンチマーク run のタグ。`stream_round` JSONL に `bench_slug` として乗る。
     /// 値を user message に混ぜると `user_bytes` 等の計測値を汚すので、別経路で
@@ -99,6 +106,7 @@ struct AppSettings: Codable {
     static let defaultMaxToolRounds = 30
     static let defaultEnableCodeAutoRAG = true
     static let defaultToolBenchmarkMode: ToolBenchmarkMode = .full
+    static let defaultDefaultSessionMode: SessionMode = .explore
     static let defaultBenchSlug: String? = nil
 
     static var `default`: AppSettings {
@@ -112,6 +120,7 @@ struct AppSettings: Codable {
             maxToolRounds: defaultMaxToolRounds,
             enableCodeAutoRAG: defaultEnableCodeAutoRAG,
             toolBenchmarkMode: defaultToolBenchmarkMode,
+            defaultSessionMode: defaultDefaultSessionMode,
             benchSlug: defaultBenchSlug
         )
     }
@@ -126,6 +135,7 @@ struct AppSettings: Codable {
         maxToolRounds: Int,
         enableCodeAutoRAG: Bool,
         toolBenchmarkMode: ToolBenchmarkMode,
+        defaultSessionMode: SessionMode,
         benchSlug: String?
     ) {
         self.baseDirectory = baseDirectory
@@ -137,6 +147,7 @@ struct AppSettings: Codable {
         self.maxToolRounds = maxToolRounds
         self.enableCodeAutoRAG = enableCodeAutoRAG
         self.toolBenchmarkMode = toolBenchmarkMode
+        self.defaultSessionMode = defaultSessionMode
         self.benchSlug = benchSlug
     }
 
@@ -167,6 +178,8 @@ struct AppSettings: Codable {
             .flatMap { $0 } ?? Self.defaultEnableCodeAutoRAG
         toolBenchmarkMode = (try? c.decodeIfPresent(ToolBenchmarkMode.self, forKey: .toolBenchmarkMode))
             .flatMap { $0 } ?? Self.defaultToolBenchmarkMode
+        defaultSessionMode = (try? c.decodeIfPresent(SessionMode.self, forKey: .defaultSessionMode))
+            .flatMap { $0 } ?? Self.defaultDefaultSessionMode
         // 空文字も nil 扱いに正規化 (settings.yaml で空文字を書いた場合の救済)。
         let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
             .flatMap { $0 }
@@ -183,6 +196,7 @@ struct AppSettings: Codable {
         case maxToolRounds = "max_tool_rounds"
         case enableCodeAutoRAG = "enable_code_auto_rag"
         case toolBenchmarkMode = "tool_benchmark_mode"
+        case defaultSessionMode = "default_session_mode"
         case benchSlug = "bench_slug"
     }
 }

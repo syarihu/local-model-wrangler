@@ -7,6 +7,70 @@ enum ChatRole: String {
     case tool
 }
 
+/// セッションごとの権限モード。LLM に公開するツール集合と system prompt の
+/// capability 説明をこの値で切り替える。session 開始 (= 最初の user message
+/// 投入) より前にだけ変更可能で、以後は固定する: ツール一覧の変更は
+/// llama.cpp チャットテンプレート上で system プロンプト先頭付近を書き換え、
+/// llama.cpp の prompt cache prefix を位置 0 から壊して履歴全体を再評価
+/// させてしまう (実測 200s 級スパイク)。session 単位でロックすることで
+/// 「このセッションが始まった時点での実効ツール集合」が turn を跨いで
+/// 不変に保てる。
+enum SessionMode: String, Codable, CaseIterable, Comparable {
+    /// 読み取り専用。file 探索・semantic_search・gh/git の read-only サブ
+    /// コマンドのみ。ファイル編集も commit / push もコマンド実行も不可。
+    case explore
+    /// 読み取り + 書き込み。`Write` / `Edit` / `git_commit` / `git_create_branch`
+    /// まで許可。`git_push` / `gh_pr_create` / 任意コマンド実行は不可。
+    case edit
+    /// 上記すべて + `git_push` / `gh_pr_create` / 将来の `run_command`。
+    /// 破壊的操作はインライン承認 (`WriteApprovalService`) を必ず通る。
+    case command
+
+    /// 権限の強さ順位。`.explore < .edit < .command`。
+    /// `minimumSessionMode(for:)` の結果との `<=` 比較で「許可される
+    /// 最小モード以上か」を判定するために使う。
+    private var rank: Int {
+        switch self {
+        case .explore: 0
+        case .edit: 1
+        case .command: 2
+        }
+    }
+
+    static func < (lhs: SessionMode, rhs: SessionMode) -> Bool {
+        lhs.rank < rhs.rank
+    }
+
+    var label: String {
+        switch self {
+        case .explore: "探索"
+        case .edit: "編集"
+        case .command: "コマンド実行"
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .explore: "magnifyingglass"
+        case .edit: "pencil"
+        case .command: "terminal"
+        }
+    }
+
+    /// system prompt と人間向け表示で「このモードで何ができるか」を 1 行で表す。
+    /// `capabilitySummary(for:)` の長文説明と矛盾しないよう、現在実装されている
+    /// 実効ツール集合に合わせて書く: `.command` は今のところ「remote push / PR
+    /// 作成」までで、shell command 実行 (run_command) は未実装なので含めない。
+    /// 将来 `run_command` を入れたらここも更新するのだ。
+    var shortDescription: String {
+        switch self {
+        case .explore: "Read-only: file/git exploration only. No edits, commits, or remote operations."
+        case .edit: "Read + write: file edits and local git commits. No remote pushes or PR creation."
+        case .command: "Full access: file edits, local commits, and approved remote operations (push, PR create)."
+        }
+    }
+}
+
 struct ToolInvocation: Identifiable, Hashable {
     var id: String // tool_call_id from the LLM
     var name: String
@@ -209,6 +273,11 @@ final class ChatSession: ObservableObject, Identifiable {
     let createdAt: Date
     @Published var messages: [ChatMessage]
     @Published var targetIDs: [UUID]
+    /// セッションの権限モード。`newSession()` で `AppSettings.defaultSessionMode`
+    /// を snapshot した値が入る。最初の user message が投入された後は
+    /// `ChatView` 側で UI を disabled にしてロック (中盤変更は `tools[]` /
+    /// system prompt を書き換えて prompt cache prefix を位置 0 から壊すため)。
+    @Published var mode: SessionMode
     /// ターン進行状態。`@Published` ではなく内部の publish に任せるので、
     /// `turnState.currentTurnStartedAt` 等の変更で `ChatSession` 全体は publish
     /// しない。`turnState` を別途 `@ObservedObject` で購読するビューだけが
@@ -221,6 +290,7 @@ final class ChatSession: ObservableObject, Identifiable {
         createdAt: Date,
         messages: [ChatMessage],
         targetIDs: [UUID],
+        mode: SessionMode,
         turnState: ChatTurnState = ChatTurnState()
     ) {
         self.id = id
@@ -228,6 +298,18 @@ final class ChatSession: ObservableObject, Identifiable {
         self.createdAt = createdAt
         self.messages = messages
         self.targetIDs = targetIDs
+        self.mode = mode
         self.turnState = turnState
+    }
+}
+
+extension ChatSession {
+    /// 「このセッションは設定 / 対象選択 / モード変更を受け付けるか」を返す。
+    /// 最初の user message が入った瞬間から false になる。理由は `SessionMode`
+    /// 型の doc コメント参照 (= ツール集合変更で prompt cache prefix を破壊する)。
+    /// ただし system / tool / assistant の中間メッセージは「ターン進行中の状態」
+    /// なのでカウントせず、純粋に user 発話の有無で判定する。
+    var isLockedForSettingsChange: Bool {
+        messages.contains { $0.role == .user }
     }
 }

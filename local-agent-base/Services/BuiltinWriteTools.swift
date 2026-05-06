@@ -223,6 +223,13 @@ enum BuiltinWriteTools {
     }
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
+        // 第二防衛線 (codex 指摘): `executeToolCalls` の advertised allowlist が
+        // 第一防衛線でモード境界を守るが、将来別経路から callTool が直接叩かれた
+        // 場合にも write が `.explore` で実行されないよう、ツール入口でも
+        // `_session_mode` を再チェックする。`.command` 限定のツールも併せて弾く。
+        if let modeError = enforceSessionMode(toolName: name, arguments: arguments) {
+            return modeError
+        }
         switch name {
         case "Write":
             return await runWrite(arguments: arguments)
@@ -239,6 +246,40 @@ enum BuiltinWriteTools {
         default:
             return "Error: unknown write tool '\(name)'"
         }
+    }
+
+    /// `_session_mode` がこのツールの最低必要モードを満たしてるかチェック。
+    /// 第二防衛線 (codex レビュー対応): `BuiltinToolProvider.minimumSessionMode(for:)`
+    /// を単一ソースとして参照し、不足モード + メタデータ欠落の双方を fail-closed
+    /// で拒否する。
+    ///
+    /// `BuiltinWriteTools` が扱うツールは全 write 系で `.edit` 以上が必要なので、
+    /// `_session_mode` 不在 = ChatService 経由でない不正経路とみなして拒否するの
+    /// が安全側 (= unit test や将来の直接呼びで `_session_mode` を渡し忘れたら
+    /// すぐ気づける)。
+    private static func enforceSessionMode(toolName: String, arguments: [String: Any]) -> String? {
+        guard let minimum = BuiltinToolProvider.minimumSessionMode(for: toolName) else {
+            // builtin として認識されないツール — 呼び出し経路のバグなので拒否する。
+            return "Error: tool '\(toolName)' is not a recognized builtin tool."
+        }
+        // この関数は BuiltinWriteTools 入口専用なので、最低 `.edit` 以上のはず。
+        // 万一 `.explore` 用ツールがここに来たら呼び出し側のバグなので素通しさせず
+        // に上位で reject される想定 (BuiltinToolProvider.callTool 経路で済む)。
+        guard minimum >= .edit else { return nil }
+
+        guard let modeRaw = arguments["_session_mode"] as? String,
+              let mode = SessionMode(rawValue: modeRaw)
+        else {
+            return "Error: tool '\(toolName)' requires session context "
+                + "(missing or invalid _session_mode). This call did not originate from "
+                + "the chat runtime — refusing to execute."
+        }
+
+        if mode >= minimum { return nil }
+
+        return "Error: tool '\(toolName)' requires session mode "
+            + "'\(minimum.rawValue)' or higher (current mode: \(mode.rawValue)). "
+            + "Open a new chat session with the appropriate mode to use it."
     }
 
     /// Pull approval-required identifiers out of the args dict. ChatService

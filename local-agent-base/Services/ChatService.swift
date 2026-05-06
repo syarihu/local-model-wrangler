@@ -34,13 +34,20 @@ class ChatService: ObservableObject {
     }
 
     @discardableResult
-    func newSession() -> UUID {
+    func newSession(mode: SessionMode? = nil) -> UUID {
+        // mode が明示で渡されればそれを使い、無ければ AppSettings から既定値を
+        // **このタイミングだけ** snapshot する。`runConversation` や `ChatView`
+        // からは絶対に `defaultSessionMode` を直接読まないこと: 設定変更が既存
+        // セッションへ retroactive に効くと、進行中の prompt cache prefix と
+        // 権限境界を同時に壊して TTFT スパイクを生む。
+        let resolvedMode = mode ?? AppSettingsService.shared.settings.defaultSessionMode
         let session = ChatSession(
             id: UUID(),
             title: "新しいチャット",
             createdAt: Date(),
             messages: [],
-            targetIDs: []
+            targetIDs: [],
+            mode: resolvedMode
         )
         sessions.insert(session, at: 0)
         currentSessionID = session.id
@@ -212,9 +219,9 @@ class ChatService: ObservableObject {
         }
     }
 
-    private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget]) {
+    private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget], mode: SessionMode) {
         guard let session = session(id: sessionID) else { return }
-        let prompt = systemPrompt(for: targets)
+        let prompt = systemPrompt(for: targets, mode: mode)
         if let firstSystemIdx = session.messages.firstIndex(where: { $0.role == .system }) {
             session.messages[firstSystemIdx].content = prompt
         } else {
@@ -223,8 +230,15 @@ class ChatService: ObservableObject {
         }
     }
 
-    private func systemPrompt(for targets: [ExplorationTarget]) -> String {
+    private func systemPrompt(for targets: [ExplorationTarget], mode: SessionMode) -> String {
         var lines: [String] = []
+
+        // Mode 行は冒頭に固定。session 開始後 mode はロックされるので、ここの
+        // 文字列は turn 跨ぎで安定し、prompt cache prefix を破壊しない。
+        // tools[] と説明が一致しないと local LLM が text fallback で未公開
+        // ツールを幻覚しがちなので、capability 説明はここから生成する。
+        lines.append("Session mode: \(mode.rawValue.uppercased()) — \(mode.shortDescription)")
+        lines.append("")
 
         if !targets.isEmpty {
             lines.append("You are a code exploration assistant. The user selected the following repositories to explore:")
@@ -232,10 +246,11 @@ class ChatService: ObservableObject {
                 lines.append("- \(target.name): \(target.path)")
             }
             lines.append("")
-            lines.append("You have access to function tools for file exploration (list_directory, read_file, search_files, search_files_regex, grep), local git inspection (git), GitHub via the gh CLI (gh), and write operations scoped to the listed paths (Write to create/overwrite a file, Edit to replace exact text in a file, git_commit to stage and commit — git_commit prompts the user before running).")
+            lines.append(capabilitySummary(for: mode))
             lines.append("")
-            lines.append("IMPORTANT: When you need to use a tool, invoke it through the function-calling API.")
-            lines.append("Do NOT print the tool name, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
+            lines.append("IMPORTANT: Use ONLY the function tools provided to you via the function-calling API for this turn.")
+            lines.append("Do NOT print tool names, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
+            lines.append("Do NOT invent tool names that are not in the provided tools list — the runtime rejects unknown names.")
             lines.append("")
             lines.append("CRITICAL — DO NOT STOP EARLY:")
             lines.append("- The user's request often requires MULTIPLE tool calls in sequence (read several files, edit several files, then verify).")
@@ -289,6 +304,36 @@ class ChatService: ObservableObject {
         formatter.dateFormat = "yyyy-MM-dd EEEE"
         lines.append("Today's date: \(formatter.string(from: Date()))")
         return lines.joined(separator: "\n")
+    }
+
+    /// mode 連動の capability 説明。`tools[]` で渡す実効集合と文言を揃えて、
+    /// local LLM が公開されてないツール名を幻覚するのを抑える。`.explore` で
+    /// あえて「edit / commit はこの session では使えない」と書くのは、
+    /// モデルが過去の知識から `Write` を呼ぼうとした時に系として一貫した
+    /// 拒否理由を提示しやすくするため。
+    private func capabilitySummary(for mode: SessionMode) -> String {
+        switch mode {
+        case .explore:
+            return "Available capabilities: file exploration "
+                + "(list_directory, read_file, search_files, search_files_regex, grep), "
+                + "semantic_search (when indexed), local git inspection (git), "
+                + "and GitHub via the gh CLI (gh) — all read-only. "
+                + "File edits, git commits, pushes, and shell command execution "
+                + "are NOT available in this session."
+        case .edit:
+            return "Available capabilities: file exploration tools (read-only) plus "
+                + "write operations scoped to the listed paths — Write to create/overwrite "
+                + "a file, Edit to replace exact text in a file, git_commit to stage and "
+                + "commit, git_create_branch to start a branch. "
+                + "git_commit / git_create_branch surface an inline approval panel before "
+                + "running. Remote pushes (git_push, gh_pr_create) and shell command "
+                + "execution are NOT available."
+        case .command:
+            return "Available capabilities: full read + write toolset, plus remote "
+                + "operations (git_push, gh_pr_create). All destructive operations surface "
+                + "an inline approval panel before running. Use the most specific tool you "
+                + "can; prefer reading / searching before writing."
+        }
     }
 
     /// turn スコープの preassembly テキスト (Global Context + Code Auto-RAG) を
@@ -475,7 +520,10 @@ class ChatService: ObservableObject {
         var argsJSON = "{}"
         let argsValue = dict["arguments"] ?? dict["parameters"] ?? dict["args"] ?? nestedFunction?["arguments"]
         if let argsDict = argsValue as? [String: Any] {
-            if let data = try? JSONSerialization.data(withJSONObject: argsDict),
+            // CLAUDE.md 規約: JSONSerialization は必ず `.sortedKeys`。同じ引数
+            // でもキー順が揺れると `assistant.toolCalls[].arguments` の履歴
+            // bytes が turn 跨ぎで安定せず、prompt cache prefix を壊す。
+            if let data = try? JSONSerialization.data(withJSONObject: argsDict, options: [.sortedKeys]),
                let str = String(data: data, encoding: .utf8) {
                 argsJSON = str
             }
@@ -665,8 +713,14 @@ class ChatService: ObservableObject {
             preassembly = nil
         }
 
-        // 探索対象の有無に関わらず system prompt を常に作る (現在日時を載せるため)。
-        ensureSystemPrompt(sessionID: sessionID, targets: targets)
+        // セッションの権限モードはここで snapshot する。turn 跨ぎで mode が変わら
+        // ない前提 (`ChatView` 側で最初の user msg 以降は picker を disable) なので、
+        // 1 turn の実効ツール集合と system prompt は完全に固定される。
+        let sessionMode: SessionMode = session(id: sessionID)?.mode ?? .explore
+
+        // 探索対象の有無に関わらず system prompt を常に作る (現在日時 / mode 行を
+        // 載せるため)。
+        ensureSystemPrompt(sessionID: sessionID, targets: targets, mode: sessionMode)
 
         // preassembly は「**直近の user message の `payloadContentOverride` に
         // prepend した形**」で永続化する。`buildPayloadMessages` が override を
@@ -679,12 +733,16 @@ class ChatService: ObservableObject {
 
         // current_datetime のような「対象に依存しない」ツールは常時 expose する。
         var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
+        let alwaysOnNames: Set<String> = Set(
+            BuiltinToolProvider.alwaysOnTools.map(\.name)
+        )
+        // 公開する MCP ツール名を後段の allowlist で使うために蓄積する。
+        var advertisedMCPNames: Set<String> = []
+        let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
+            && EmbeddingServerService.shared.status == .running
+            && SemanticIndexService.shared.totalChunks > 0
+            && !SemanticIndexService.shared.isIndexing
         if !targets.isEmpty {
-            let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
-                && EmbeddingServerService.shared.status == .running
-                && SemanticIndexService.shared.totalChunks > 0
-                && !SemanticIndexService.shared.isIndexing
-
             definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
                 includingSemanticSearch: semanticEnabled
             ))
@@ -698,20 +756,61 @@ class ChatService: ObservableObject {
             }
             if client.isInitialized, !client.tools.isEmpty {
                 let builtinNames = Set(BuiltinToolProvider.tools.map(\.name))
-                let mcpDefs = client.openAIToolDefinitions().filter { def in
-                    guard let function = def["function"] as? [String: Any],
-                          let name = function["name"] as? String
-                    else { return true }
-                    return !builtinNames.contains(name)
+                // MCP ツールは出自不明 (read-only / write-only どちらか保証
+                // できない) ので `.command` モード以外では公開しない。`.explore`
+                // / `.edit` で公開すると、モードが約束した境界を MCP 経由で
+                // 越えられてしまう。
+                if sessionMode == .command {
+                    // function name で stable sort してから append する。MCP
+                    // server 側の `tools/list` 返却順は仕様で定まっておらず、
+                    // 接続のたびに揺れると `tools[]` 配列の bytes が変わって
+                    // llama.cpp の prompt cache prefix が壊れる。
+                    let mcpDefs = client.openAIToolDefinitions()
+                        .filter { def in
+                            guard let function = def["function"] as? [String: Any],
+                                  let name = function["name"] as? String
+                            else { return true }
+                            return !builtinNames.contains(name)
+                        }
+                        .sorted { lhs, rhs in
+                            let lname = (lhs["function"] as? [String: Any])?["name"] as? String ?? ""
+                            let rname = (rhs["function"] as? [String: Any])?["name"] as? String ?? ""
+                            return lname < rname
+                        }
+                    for def in mcpDefs {
+                        if let function = def["function"] as? [String: Any],
+                           let name = function["name"] as? String {
+                            advertisedMCPNames.insert(name)
+                        }
+                    }
+                    definitions.append(contentsOf: mcpDefs)
                 }
-                definitions.append(contentsOf: mcpDefs)
             }
         }
 
-        // PoC #1: tool_benchmark_mode に応じて `tools[]` を絞る。動的ツールロード
-        // を入れる前に「ツール定義の総量が first-token latency に効いているか」
-        // を確かめるための一時スイッチ。`.full` は本番動作、それ以外はチャットの
-        // 動作が壊れる前提で TTFT サンプル取得にだけ使う。
+        // Mode フィルタ: `.explore` / `.edit` / `.command` で許される builtin
+        // 集合に絞る。always-on (`current_datetime`) は mode に関わらず通す。
+        let modeAllowedBuiltin = BuiltinToolProvider.allowedBuiltinNames(
+            in: sessionMode,
+            semanticSearchEnabled: semanticEnabled
+        )
+        definitions = definitions.filter { def in
+            guard let function = def["function"] as? [String: Any],
+                  let name = function["name"] as? String
+            else { return false }
+            if alwaysOnNames.contains(name) { return true }
+            if BuiltinToolProvider.handles(name) {
+                return modeAllowedBuiltin.contains(name)
+            }
+            // MCP は advertisedMCPNames に既に積んだ集合だけ通す
+            // (上の `.command` ガードで弾けてれば空集合)。
+            return advertisedMCPNames.contains(name)
+        }
+
+        // PoC #1: tool_benchmark_mode に応じて `tools[]` を更に絞る。動的ツール
+        // ロードを入れる前に「ツール定義の総量が first-token latency に効いて
+        // いるか」を確かめるための一時スイッチ。`.full` は本番動作、それ以外は
+        // チャットの動作が壊れる前提で TTFT サンプル取得にだけ使う。
         let benchmarkMode = AppSettingsService.shared.settings.toolBenchmarkMode
         if benchmarkMode != .full {
             let allowed: Set<String> = {
@@ -740,6 +839,17 @@ class ChatService: ObservableObject {
                 return allowed.contains(name)
             }
         }
+
+        // この turn で公開するツール名集合。`executeToolCalls` / text fallback
+        // 経路で「この turn では公開してないツール」をモデルが幻覚した場合に
+        // dispatch 前で reject するための allowlist として使う (codex 指摘の
+        // モード境界の本丸)。
+        let advertisedToolNames: Set<String> = Set(
+            definitions.compactMap { def -> String? in
+                guard let function = def["function"] as? [String: Any] else { return nil }
+                return function["name"] as? String
+            }
+        )
 
         let toolDefinitions: [[String: Any]]? = definitions.isEmpty ? nil : definitions
 
@@ -921,7 +1031,9 @@ class ChatService: ObservableObject {
                 sessionID: sessionID,
                 turnID: turnID,
                 assistantID: assistantID,
-                calls: calls
+                calls: calls,
+                advertisedToolNames: advertisedToolNames,
+                sessionMode: sessionMode
             )
         }
 
@@ -1264,7 +1376,10 @@ class ChatService: ObservableObject {
         let requestSentAt = Date()
         let toolsBytes: Int = {
             guard let tools = toolDefinitions, !tools.isEmpty else { return 0 }
-            return (try? JSONSerialization.data(withJSONObject: tools).count) ?? 0
+            // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。実際の送信
+            // payload 側 (`bodyData`) も同じく sortedKeys で作るので、計測値が
+            // それと一致して turn 跨ぎで再現可能になる。
+            return (try? JSONSerialization.data(withJSONObject: tools, options: [.sortedKeys]).count) ?? 0
         }()
 
         // 最初のバイトが届くまでの待ち時間を UI 側で「再計算中」として可視化する
@@ -1549,7 +1664,9 @@ class ChatService: ObservableObject {
         sessionID: UUID,
         turnID: UUID,
         assistantID: UUID,
-        calls: [ToolInvocation]
+        calls: [ToolInvocation],
+        advertisedToolNames: Set<String>,
+        sessionMode: SessionMode
     ) async {
         let client = MCPClient.shared
         let mcpReady = client.isInitialized
@@ -1580,6 +1697,35 @@ class ChatService: ObservableObject {
             let signature = canonicalToolSignature(name: call.name, argumentsJSON: call.arguments)
             sigByCallID[call.id] = signature
             nameByCallID[call.id] = call.name
+
+            // モード境界の本丸 (codex 指摘): この turn で `tools[]` に出して
+            // ない名前は dispatch する前に reject する。tools[] から消すだけ
+            // では text-fallback 経由 (`extractToolCallsFromText`) でモデルが
+            // 本文に幻覚した呼び出しがそのまま BuiltinToolProvider /
+            // MCPClient まで届いてしまうため、ここで allowlist チェックを
+            // 入れて第一防衛線にする (ツール側の sessionID ベース再チェックは
+            // 第二防衛線)。
+            if !advertisedToolNames.contains(call.name) {
+                let modeLabel = sessionMode.rawValue.uppercased()
+                let msg = "Error: tool '\(call.name)' is not available in this session "
+                    + "(mode = \(modeLabel)). Available tools were provided in this turn's "
+                    + "function-calling list — use only those names. Do NOT invent or guess "
+                    + "tool names that are not in that list."
+                let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
+                dupOutcomes.append((call: call, outcome: outcome))
+                AgentMetricsLogger.shared.logToolCall(
+                    turnID: turnID,
+                    toolName: call.name,
+                    inputBytes: call.arguments.utf8.count,
+                    outputBytes: msg.count,
+                    durationMs: 0,
+                    truncated: false,
+                    isError: true,
+                    suppressedReason: "tool_not_advertised"
+                )
+                continue
+            }
+
             let priorFromHistory = historyForTurn[signature]
             let inSameBatch = seenThisBatch.contains(signature)
             if priorFromHistory != nil || inSameBatch {
@@ -1675,9 +1821,18 @@ class ChatService: ObservableObject {
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
             }
-            // Approval-gated tools need the session id so the inline panel
-            // can attribute the request to the right chat session.
-            if Self.approvalToolNames.contains(call.name) {
+            // Builtin ツールには `_session_id` / `_session_mode` を常に注入する。
+            // 旧実装は approvalToolNames だけに `_session_id` を渡していたが、
+            // codex 指摘で「`Write` / `Edit` がモード再チェックする時に session
+            // 文脈を取れない」のを直すために全 builtin に揃える。MCP ツール側は
+            // 仕様で `_session_*` を理解する保証が無いので付けない。
+            if BuiltinToolProvider.handles(call.name) {
+                args["_session_id"] = sessionID.uuidString
+                args["_session_mode"] = sessionMode.rawValue
+            } else if Self.approvalToolNames.contains(call.name) {
+                // 万一 builtin handles 外で approval が必要な経路が将来できた
+                // 場合の安全弁として、従来どおり approval ツール群には
+                // `_session_id` を残す。
                 args["_session_id"] = sessionID.uuidString
             }
 

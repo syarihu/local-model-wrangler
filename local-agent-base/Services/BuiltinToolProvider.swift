@@ -241,6 +241,60 @@ enum BuiltinToolProvider {
 
     private static let fileToolNames: Set<String> = Set(fileTools.map(\.name))
 
+    /// 各 builtin ツールの「最低必要な SessionMode」の単一ソース (広告と権限制御
+    /// に限る)。`allowedBuiltinNames(in:)` (publish 側) と
+    /// `BuiltinWriteTools.enforceSessionMode(...)` (実行時 enforcement) の両方が
+    /// このマップを参照することで、新ツール追加時に「広告したのに enforcement で
+    /// 拒否される」「逆に弾かれない」といったズレ事故を防ぐ。
+    /// 戻り値が `nil` のものは builtin として認識されないツール (= 実行時に
+    /// reject 対象)。
+    ///
+    /// 注: 新しい mutating ツール (例: `run_command`) を追加するときは、ここに
+    /// 加えるだけでなく `ChatService.mutatingToolNames` (per-turn dedup の
+    /// invalidation 判定) と必要なら `ChatService.approvalToolNames`
+    /// (`_session_id` 注入経路) も追随させる必要がある。これらは「広告/権限」
+    /// ではなく「実行セマンティクス」に属するので別管理のままにしている。
+    static func minimumSessionMode(for toolName: String) -> SessionMode? {
+        // always-on / 探索系は read-only で `.explore` から使える。
+        if toolName == currentDatetimeTool.name { return .explore }
+        if toolName == semanticSearchTool.name { return .explore }
+        if fileToolNames.contains(toolName) { return .explore }
+        // gh / git は `BuiltinShellTools` 側でサブコマンド allowlist が破壊操作を弾く。
+        if toolName == "gh" || toolName == "git" { return .explore }
+        // 局所書き込み: `.edit` 以上で許可。
+        if ["Write", "Edit", "git_commit", "git_create_branch"].contains(toolName) {
+            return .edit
+        }
+        // 外部公開を伴う操作: `.command` 限定。
+        if ["git_push", "gh_pr_create"].contains(toolName) {
+            return .command
+        }
+        return nil
+    }
+
+    /// `SessionMode` ごとに許可される builtin ツール名集合。`always-on` 系
+    /// (`current_datetime`) は mode に関わらず使えるので含めない (上位で union
+    /// する)。MCP 由来のツールは builtin 集合の外なので、ChatService 側で
+    /// 「`.command` のみ通す」判断を別途行う (出自不明の MCP を `.explore` /
+    /// `.edit` で公開すると read-only / write-only の境界が約束できないため)。
+    static func allowedBuiltinNames(in mode: SessionMode, semanticSearchEnabled: Bool) -> Set<String> {
+        // dynamicTools(...) で expose しうる builtin ツール群を全列挙し、
+        // `minimumSessionMode(for:) <= mode` を満たすものだけ通す。`current_datetime`
+        // は always-on で別経路だが、ここでも `.explore` 以上で必ず allowed に
+        // 入る (= 利用側 union と一致する) ので含めても無害。
+        var candidates: [String] = dynamicTools(includingSemanticSearch: semanticSearchEnabled)
+            .map(\.name)
+        candidates.append(currentDatetimeTool.name)
+        var allowed: Set<String> = []
+        for name in candidates {
+            guard let minimum = minimumSessionMode(for: name) else { continue }
+            if minimum <= mode {
+                allowed.insert(name)
+            }
+        }
+        return allowed
+    }
+
     static func handles(_ name: String) -> Bool {
         fileToolNames.contains(name)
             || BuiltinShellTools.handles(name)
@@ -315,14 +369,18 @@ enum BuiltinToolProvider {
     }
 
     /// Compute the size the LLM "spent" on this tool call's arguments, excluding
-    /// runtime metadata that ChatService injects (`_turn_id`, `_target_ids`).
-    /// Without stripping, those keys inflate every measurement and make
-    /// before/after comparisons noisy.
+    /// runtime metadata that ChatService injects (`_turn_id`, `_target_ids`,
+    /// `_session_id`, `_session_mode`). Without stripping, those keys inflate
+    /// every measurement and make before/after comparisons noisy.
     private static func sanitizedInputBytes(_ arguments: [String: Any]) -> Int {
         var clean = arguments
         clean.removeValue(forKey: "_turn_id")
         clean.removeValue(forKey: "_target_ids")
-        if let data = try? JSONSerialization.data(withJSONObject: clean) {
+        clean.removeValue(forKey: "_session_id")
+        clean.removeValue(forKey: "_session_mode")
+        // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。観測値 (inputBytes)
+        // を turn 跨ぎで再現可能にするため、計測経路でも同じ規約を守る。
+        if let data = try? JSONSerialization.data(withJSONObject: clean, options: [.sortedKeys]) {
             return data.count
         }
         return 0
