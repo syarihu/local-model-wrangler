@@ -1130,8 +1130,7 @@ enum BuiltinWriteTools {
         while bytesUsed > 0 {
             let start = utf8.startIndex
             if let endIdx = utf8.index(start, offsetBy: bytesUsed, limitedBy: utf8.endIndex),
-               let stringEnd = endIdx.samePosition(in: text)
-            {
+               let stringEnd = endIdx.samePosition(in: text) {
                 return String(text[..<stringEnd])
             }
             bytesUsed -= 1
@@ -1149,8 +1148,7 @@ enum BuiltinWriteTools {
         while bytesUsed > 0 {
             let end = utf8.endIndex
             if let startIdx = utf8.index(end, offsetBy: -bytesUsed, limitedBy: utf8.startIndex),
-               let stringStart = startIdx.samePosition(in: text)
-            {
+               let stringStart = startIdx.samePosition(in: text) {
                 return String(text[stringStart...])
             }
             bytesUsed -= 1

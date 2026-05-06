@@ -26,7 +26,9 @@ private final class AtomicPid: @unchecked Sendable {
     private var value: pid_t?
     private let lock = NSLock()
 
-    init() { value = nil }
+    init() {
+        value = nil
+    }
 
     func get() -> pid_t? {
         lock.lock(); defer { lock.unlock() }
@@ -244,7 +246,7 @@ enum ShellHelper {
             throw ShellHelperError.launchFailed(code: attrInitRet)
         }
         defer { posix_spawnattr_destroy(&attr) }
-        let spawnFlags: Int16 = Int16(POSIX_SPAWN_SETPGROUP)
+        let spawnFlags = Int16(POSIX_SPAWN_SETPGROUP)
         let setflagsRet = posix_spawnattr_setflags(&attr, spawnFlags)
         let setpgroupRet = posix_spawnattr_setpgroup(&attr, 0)
         if setflagsRet != 0 || setpgroupRet != 0 {
@@ -303,14 +305,18 @@ enum ShellHelper {
         // argv 構築: [executable, arg1, arg2, ..., NULL]。strdup で確保した
         // ポインタは finally の defer で解放する。
         let cArgs: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) }
-        defer { for p in cArgs { if let p { free(p) } } }
+        defer { for p in cArgs {
+            if let p { free(p) }
+        } }
 
         // envp 構築: 既存環境を継承して `environment` で上書きしたものを
         // "KEY=VALUE" 形式の C 文字列配列にする。
         let mergedEnv: [String: String] = {
             if let environment {
                 var merged = ProcessInfo.processInfo.environment
-                for (key, value) in environment { merged[key] = value }
+                for (key, value) in environment {
+                    merged[key] = value
+                }
                 return merged
             }
             return ProcessInfo.processInfo.environment
@@ -318,7 +324,9 @@ enum ShellHelper {
         let cEnv: [UnsafeMutablePointer<CChar>?] = mergedEnv.map { key, value in
             strdup("\(key)=\(value)")
         }
-        defer { for p in cEnv { if let p { free(p) } } }
+        defer { for p in cEnv {
+            if let p { free(p) }
+        } }
 
         // posix_spawn 呼び出し時に argv/envp 配列が解放されないよう、
         // withUnsafeBufferPointer で確保した buffer の有効寿命の中で実行する。
@@ -471,8 +479,7 @@ enum ShellHelper {
                     let incompleteLen = incompleteUTF8SuffixLength(combined)
                     let decodableEnd = combined.count - incompleteLen
                     if decodableEnd > 0,
-                       let text = String(bytes: combined[0 ..< decodableEnd], encoding: .utf8)
-                    {
+                       let text = String(bytes: combined[0 ..< decodableEnd], encoding: .utf8) {
                         outputBuffer.append(text)
                         onOutput?(text)
                     }
@@ -500,8 +507,7 @@ enum ShellHelper {
             // は invalid UTF-8 として扱う (= `String(bytes:)` が nil を返したら
             // 落とす)。pipe で正常終了した子プロセスならここは空のはず。
             if !carry.isEmpty,
-               let text = String(bytes: carry, encoding: .utf8)
-            {
+               let text = String(bytes: carry, encoding: .utf8) {
                 outputBuffer.append(text)
                 onOutput?(text)
             }
@@ -566,8 +572,7 @@ enum ShellHelper {
                     // する (= 同じループ反復で waitpid に戻るので reap までの
                     // 期間は短く、PID 再利用は構造的に発生しない)。
                     if let pid = pidHolder.get(),
-                       lifecycle.shouldEscalateToSIGKILL(graceSec: TimeInterval(killGracePeriodSec))
-                    {
+                       lifecycle.shouldEscalateToSIGKILL(graceSec: TimeInterval(killGracePeriodSec)) {
                         _ = killpg(pid, SIGKILL)
                     }
                     try? await Task.sleep(nanoseconds: 50_000_000)
