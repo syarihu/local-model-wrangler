@@ -408,8 +408,8 @@ class ChatService: ObservableObject {
     /// 経緯: 過去セッション (2026-05-04) で system role の nudge では復帰せず、
     /// ユーザーが手動で「続けて」と user message を送ったら継続成功した。仮説は
     /// 「system 末尾は『もう完了モード』のローカル LLM に弱く、user role の方が
-    /// 『会話継続』として強いシグナルになる」。文面は codex 助言で「同一タスク
-    /// 継続 / 新タスクではない / 文面を表に出すな」を明示する形に変えた。
+    /// 『会話継続』として強いシグナルになる」。文面は「同一タスク継続 / 新
+    /// タスクではない / 文面を表に出すな」を明示する形にしている。
     private func appendEmptyResponseNudge(sessionID: UUID) -> UUID? {
         guard let session = session(id: sessionID) else { return nil }
         let id = UUID()
@@ -591,8 +591,8 @@ class ChatService: ObservableObject {
         var exitReason: AgentMetricsLogger.TurnExitReason = .cancelled
         // 最後の streamOnce が返した finish_reason を保持して turn_summary に出す。
         var lastFinishReason: String?
-        // ターン中に少なくとも 1 つツールを実行したか。empty_response 自動リトライ
-        // (codex 助言) の発火条件「直前に tool 実行あり」の判定用。完全に空の対話
+        // ターン中に少なくとも 1 つツールを実行したか。empty_response 自動
+        // リトライの発火条件「直前に tool 実行あり」の判定用。完全に空の対話
         // (ユーザーが挨拶しただけ) で空応答が来てもリトライしないように。
         var ranAnyToolThisTurn = false
         // empty_response 自動リトライの発火回数。1 回だけ許可、それ以降は通常の
@@ -649,10 +649,10 @@ class ChatService: ObservableObject {
                         outcome: outcome
                     )
                 }
-                // `resolvedRound` は nil のまま渡す (codex N-1): cancel/maxRounds で
-                // 復帰 round が始まる前に終わったケースを「未開始」として JSONL に
-                // 残し、`turn_id` を共有する `rounds` 補完で時系列が 1 round ずれない
-                // ようにする。
+                // `resolvedRound` は nil のまま渡す: cancel/maxRounds で復帰
+                // round が始まる前に終わったケースを「未開始」として JSONL に
+                // 残し、`turn_id` を共有する `rounds` 補完で時系列が 1 round
+                // ずれないようにする。
                 AgentMetricsLogger.shared.logEmptyResponseAutoRetryResolved(
                     turnID: turnID,
                     retryEventID: event.id,
@@ -917,8 +917,8 @@ class ChatService: ObservableObject {
 
             // この round で nudge が payload に含まれるかどうかを保存しておく。
             // streamOnce の後で「nudge は仕事を終えた」ので即座に削除する。
-            // defer 削除だけだと retry round が tool call を選んだ場合に nudge が
-            // turn 中ずっと居残って恒久 instruction 化してしまう (codex 助言)。
+            // defer 削除だけだと retry round が tool call を選んだ場合に nudge
+            // が turn 中ずっと居残って恒久 instruction 化してしまう。
             let nudgeWasPresent = emptyResponseNudgeID != nil
 
             // preassembly は session.messages に turn スコープの system message
@@ -1114,8 +1114,8 @@ class ChatService: ObservableObject {
     /// `<relevant_code path=... lines=...>` 形式の system message として組み立てる。
     /// `enableCodeAutoRAG` がオフ・semantic 検索が無効・対象 target が無い等のケースで
     /// は何も注入せず `nil` を返す。
-    /// 推奨パラメータ:
-    /// `k=6, minScore=0.5, maxPerFile=1, mergeAdjacent=true`、対象 target を必ず絞る。
+    /// 推奨パラメータ: `k=6, minScore=0.5, maxPerFile=1, mergeAdjacent=true`、
+    /// 対象 target を必ず絞る (= scope 外チャンクの取り込みを防ぐ)。
     private func buildCodeAutoRAGPreassembly(
         sessionID: UUID,
         turnID: UUID,
@@ -1155,8 +1155,8 @@ class ChatService: ObservableObject {
             return nil
         }
 
-        // 必ず現セッションの選択 target に絞る。複数 worktree が index されてる時に
-        // 関係ない repo のコードが他セッションに漏れるのを防ぐ (codex 推奨)。
+        // 必ず現セッションの選択 target に絞る。複数 worktree が index
+        // されてる時に関係ない repo のコードが他セッションに漏れるのを防ぐ。
         let allowedIDs = Set(targets.map(\.id))
         let results: [SearchResult]
         do {
@@ -1195,10 +1195,11 @@ class ChatService: ObservableObject {
             return nil
         }
 
-        // 上限文字数を超えたら超過分を捨てる。素朴に「最初に超えた時点で break」だと
-        // top1 が単独で巨大なときに後続の小さい有用 chunk まで巻き添えで捨ててしまう
-        // (codex 助言)。代わりに `continue` で「fit するものだけ拾う」走査にし、
-        // skip した chunk があった事実だけ truncated フラグで記録する。
+        // 上限文字数を超えたら超過分を捨てる。素朴に「最初に超えた時点で
+        // break」だと top1 が単独で巨大なときに後続の小さい有用 chunk まで
+        // 巻き添えで捨ててしまうので、`continue` で「fit するものだけ拾う」
+        // 走査にし、skip した chunk があった事実だけ truncated フラグで
+        // 記録する。
         var lines: [String] = []
         lines.append("Relevant code chunks for the user's question (auto-retrieved by semantic search; cite the path/lines when you use them):")
         var totalChars = lines[0].count
@@ -1284,8 +1285,9 @@ class ChatService: ObservableObject {
         return headText
     }
 
-    /// fallback 注入時の先頭抜粋上限 (行数 / 文字数)。codex 助言で「N=80 はやや
-    /// 大きい、40-60 行 + 1500-2500 字」を採用。
+    /// fallback 注入時の先頭抜粋上限 (行数 / 文字数)。N=80 行は LLM
+    /// コンテキストを圧迫しすぎるので、40-60 行 + 1500-2500 字のレンジに
+    /// 収まる値を採用。
     private static let codeAutoRAGFallbackHeadLines = 50
     private static let codeAutoRAGFallbackHeadChars = 2000
 

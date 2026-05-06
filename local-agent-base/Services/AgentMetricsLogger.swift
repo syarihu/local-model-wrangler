@@ -206,7 +206,7 @@ final class AgentMetricsLogger: ObservableObject {
     /// 上限到達」と判別できる。
     /// `resolvedRound` は `nil` のまま渡される場合がある (cancel / maxRounds で
     /// 復帰 round が一度も開始されなかった等) — その時は JSONL から `resolved_round`
-    /// キー自体を省略して「未開始」を明示する (codex N-1)。
+    /// キー自体を省略して「未開始」を明示する。
     func logEmptyResponseAutoRetryResolved(
         turnID: UUID,
         retryEventID: UUID,
