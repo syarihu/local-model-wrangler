@@ -213,6 +213,65 @@ enum BuiltinWriteTools {
                 ],
                 "required": ["cwd", "title", "body"]
             ]
+        ),
+        MCPTool(
+            name: "run_command",
+            description: """
+            Run an arbitrary shell command via `zsh -lc` and return the merged \
+            stdout+stderr plus exit code. EVERY call surfaces an inline \
+            approval panel showing the resolved command, working directory, \
+            and timeout — the user must approve before the process spawns. \
+            The approval panel is the ONLY guard: this tool can read or modify \
+            ANY path the user's account can reach, not just paths under the \
+            session's selected exploration targets. The `cwd` argument only \
+            sets the working directory at launch; the command itself is free \
+            to `cd`, write to absolute paths, or read system files. Treat the \
+            user's approval click as the security boundary, and keep commands \
+            minimal and reviewable so the user can confidently approve. \
+            \
+
+            Pick `timeout_seconds` to fit the command's nature (default 300, \
+            min 30, max 1800):
+            - Quick file ops (cp, mv, ls, cat, mkdir, rm): 30-60
+            - Tests / linters / type checks: 120-300
+            - Builds (./gradlew, xcodebuild, cargo build, npm install, make): 600-1800
+            - Long integration suites: up to 1800
+            Underestimating wastes a turn on a SIGTERM result. Overestimating \
+            costs nothing if the command finishes early. \
+            \
+
+            COST WARNING: output is captured as a single buffer and truncated \
+            to ~16KB (head + tail) so build logs surface both early setup \
+            messages and the final error tail. Avoid commands that stream MB \
+            of progress (e.g. `find /` without filters) — they cost tool- \
+            result budget without giving useful information. \
+            \
+
+            Use this only when no more specific tool fits — prefer `Write` / \
+            `Edit` for file changes, `git_commit` / `git_push` / `gh_pr_create` \
+            for git/GitHub operations, and `read_file` / `grep` for inspection. \
+            Run-command is the right tool for build / test / lint / package \
+            install, or other operations the dedicated tools can't express.
+            """,
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "command": [
+                        "type": "string",
+                        "description": "Shell command to run (interpreted by `zsh -lc`). Pipes, redirects, and shell substitutions are supported. Keep it minimal so the user can review it in one glance — heredocs and multi-line scripts are technically allowed but make approval harder."
+                    ],
+                    "cwd": [
+                        "type": "string",
+                        "description": "Absolute path of the working directory at launch. MUST be inside one of the session's selected exploration targets — calls with cwd outside scope are rejected before launch, as a sanity nudge so the approval panel shows a familiar repo path. Note this is just where the process starts: the command itself is NOT confined to that path — it can `cd`, read /etc, write to ~/Documents, etc."
+                    ],
+                    "timeout_seconds": [
+                        "type": "integer",
+                        "default": 300,
+                        "description": "Wall-clock timeout in seconds (clamped to 30..1800). Pick based on command nature; see tool description for hints."
+                    ]
+                ],
+                "required": ["command", "cwd"]
+            ]
         )
     ]
 
@@ -243,6 +302,8 @@ enum BuiltinWriteTools {
             return await runGitPush(arguments: arguments)
         case "gh_pr_create":
             return await runGhPrCreate(arguments: arguments)
+        case "run_command":
+            return await runRunCommand(arguments: arguments)
         default:
             return "Error: unknown write tool '\(name)'"
         }
@@ -818,6 +879,283 @@ enum BuiltinWriteTools {
             return value
         }
         return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    // MARK: - run_command
+
+    /// 任意 shell コマンドを `zsh -lc` で実行する。`.command` mode 限定で、
+    /// 毎回 `WriteApprovalService` の承認パネルを通る。出力は head/tail 形式で
+    /// `runCommandMaxResultChars` (16KB) に切り詰める — ビルドログは末尾の
+    /// エラー行が重要なので、頭 4KB + 末尾 12KB の組み合わせを採る。
+    private static let runCommandDefaultTimeoutSec = 300
+    private static let runCommandMinTimeoutSec = 30
+    private static let runCommandMaxTimeoutSec = 1800
+    private static let runCommandMaxResultChars = 16 * 1024
+    private static let runCommandHeadChars = 4 * 1024
+    private static let runCommandTailChars = 12 * 1024
+    /// 承認パネル上部の resolvedCommand は 1 行に圧縮して表示する都合上、
+    /// 巨大な command が来ると panel が縦に伸びすぎる。LLM が誤って 10KB の
+    /// payload を投げても「最初の 400 字 + 中略」だけ見える形にする。
+    /// 詳細表示 (`detail`) は ScrollView で受けるので 4KB まで許す。
+    private static let runCommandApprovalSingleLineMax = 400
+    private static let runCommandApprovalDetailMax = 4 * 1024
+
+    private static func runRunCommand(arguments: [String: Any]) async -> String {
+        guard let command = (arguments["command"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty
+        else {
+            return "Error: missing required argument 'command'"
+        }
+        guard let cwd = arguments["cwd"] as? String, !cwd.isEmpty else {
+            return "Error: missing required argument 'cwd'"
+        }
+        let scopedTargetIDs = parseTargetIDs(arguments["_target_ids"])
+        // **Symlink 解決 (Medium-8 指摘)**: scope 内に置いた symlink が scope
+        // 外を指しているケース (例: `target/scope-symlink → /etc`) で「scope
+        // 内」と判定が通って実体は外、という UX 詐称が起きる。
+        // `resolvingSymlinksInPath()` で実体パスに正規化してから scope
+        // 判定する。承認パネルにも実体パスを表示する。
+        let cwdURL = resolveURL(cwd).resolvingSymlinksInPath()
+        if let scopeError = await ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
+            return scopeError
+        }
+
+        // timeout はモデルの judgement に委ねる方針 (Claude Code と同じ流儀)。
+        // 値の妥当性だけはコード側でクランプして、暴走値や 0 / 負数で即 SIGKILL
+        // にならないよう守る。
+        // **NaN / Infinity ガード (Medium-9 指摘)**: `Int(Double.nan)` /
+        // `Int(Double.infinity)` は Swift で trap (program crash) する。LLM が
+        // 生成する JSON は基本 NaN を含まないが、`as? Double` で `1.0e308` の
+        // ような巨大値を喰らった時にもクラッシュしうる。`Int(exactly:)` で
+        // representable な値だけ受け取り、それ以外は default に倒す。
+        let requestedTimeout: Int = {
+            if let intVal = arguments["timeout_seconds"] as? Int { return intVal }
+            if let doubleVal = arguments["timeout_seconds"] as? Double,
+               doubleVal.isFinite,
+               let asInt = Int(exactly: doubleVal.rounded()) {
+                return asInt
+            }
+            return runCommandDefaultTimeoutSec
+        }()
+        let timeoutSec = max(runCommandMinTimeoutSec, min(runCommandMaxTimeoutSec, requestedTimeout))
+
+        guard let ctx = approvalContext(arguments: arguments) else {
+            return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
+        }
+
+        // 承認パネル: 「コマンド + cwd + timeout」の 3 点を簡潔に提示する。
+        // codex レビュー Low-5 対応: 改行・制御文字を含む command で UI が
+        // 崩れたり、`\r` で上書きされて実コマンドとの差分が見落とされない
+        // ように、表示用文字列は制御文字を可視化したものに差し替える。
+        // `resolvedCommand` (パネル上部のメイン表示) は 1 行に圧縮、
+        // `detail` (折り畳まれた詳細) は複数行 OK だが制御文字は同じく可視化。
+        let displayCommandSingleLine = sanitizeForApprovalDisplay(
+            command,
+            singleLine: true,
+            maxChars: runCommandApprovalSingleLineMax
+        )
+        let displayCommandMultiLine = sanitizeForApprovalDisplay(
+            command,
+            singleLine: false,
+            maxChars: runCommandApprovalDetailMax
+        )
+        let approved = await WriteApprovalService.shared.requestApproval(
+            sessionID: ctx.sessionID,
+            turnID: ctx.turnID,
+            toolName: "run_command",
+            title: "run command",
+            summary: "Run shell command in \(cwdURL.path)",
+            detail: "Command:\n\(displayCommandMultiLine)\n\n"
+                + "Working directory: \(cwdURL.path)\nTimeout: \(timeoutSec)s",
+            resolvedCommand: displayCommandSingleLine
+        )
+        if !approved {
+            return "Error: user rejected the command execution"
+        }
+
+        // 実行: `ShellHelper.runShell` の timeout 経路に流す。SIGTERM → 3 秒猶予
+        // → SIGKILL は ShellHelper 側で完結。stdout / stderr は merged で 1 buffer。
+        let shellResult: ShellHelper.ShellResult
+        do {
+            shellResult = try await ShellHelper.runShell(
+                command: command,
+                workingDirectory: cwdURL,
+                timeoutSeconds: timeoutSec
+            )
+        } catch let ShellHelperError.launchFailed(code) {
+            // 起動前のセットアップ失敗 (pipe / spawnattr / posix_spawn / fcntl)。
+            // ENOENT は `command` の typo / PATH 不在で頻発するので、原因の
+            // 切り分けがつくよう strerror と code 番号を併記し、「LLM が次に
+            // 何をすべきか」のヒント (PATH / cwd の確認) も付ける
+            // (codex 3rd round Low 指摘で wait 失敗と区別する)。
+            let errnoMsg = String(cString: strerror(code))
+            return "Error: failed to launch command (errno \(code): \(errnoMsg)). "
+                + "Check that the command name is correct and on PATH, "
+                + "and that cwd '\(cwdURL.path)' exists."
+        } catch let ShellHelperError.waitFailed(code) {
+            // 子は起動したが waitpid で失敗。ECHILD (= 別経路で reap された /
+            // signal 設定で SIGCHLD が無視されてる等) が代表例。実害は小さい
+            // (子は走った可能性が高い) が、LLM には別文言で伝える。
+            let errnoMsg = String(cString: strerror(code))
+            return "Error: command was launched but reaping failed (errno \(code): "
+                + "\(errnoMsg)). The command may or may not have completed; "
+                + "check side effects manually before retrying."
+        } catch {
+            return "Error: failed to launch command: \(error.localizedDescription)"
+        }
+
+        let truncated = headTailTruncate(shellResult.output)
+        let body = truncated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "(no output)"
+            : truncated
+
+        if shellResult.timedOut {
+            return "Error: command timed out after \(timeoutSec)s and was terminated "
+                + "(SIGTERM → SIGKILL). Increase `timeout_seconds` if the command "
+                + "genuinely needs longer.\n\(body)"
+        }
+        if shellResult.exitCode != 0 {
+            return "Error: command exited with code \(shellResult.exitCode)\n\(body)"
+        }
+        return body
+    }
+
+    /// 承認パネル表示専用の文字列サニタイズ。改行・タブ・他制御文字を可視化
+    /// し、`singleLine` 時は改行も `\n` に置き換えて 1 行に畳む。最大文字数
+    /// `maxChars` で末尾を truncate する。
+    /// 目的:
+    /// - `\r` で行頭に戻って後ろを上書きする payload (例: `rm -rf /\r echo ok`)
+    ///   を承認パネルで見落とすのを防ぐ
+    /// - heredoc / 大量改行で panel UI が縦に伸びすぎるのを抑える
+    /// - BEL / ESC 等の制御シーケンスでターミナル風 UI が誤動作するのを防ぐ
+    /// - **Trojan Source 攻撃 (CVE-2021-42574) の防御** (Medium-7 指摘):
+    ///   U+202E RIGHT-TO-LEFT OVERRIDE / U+2066 LRI など Unicode カテゴリ
+    ///   `Cf` (Format) の不可視文字は、承認パネルで人間が見ているテキストと
+    ///   実際にシェルへ渡るテキストの解釈をズラす。zero-width 系
+    ///   (U+200B-200D, U+FEFF) も同じく見えない混入経路。これらを `\u{NNNN}`
+    ///   形式に escape して、承認者が「意図しない文字が紛れている」ことを
+    ///   気づけるようにする。
+    /// 注意: ここで出力した文字列は **実行されない**。あくまで人間向けの
+    /// 表示用。実行は `command` 引数の原文がそのまま `zsh -lc` に渡る。
+    private static func sanitizeForApprovalDisplay(
+        _ raw: String,
+        singleLine: Bool,
+        maxChars: Int
+    ) -> String {
+        var result = ""
+        result.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            switch v {
+            case 0x0A: // LF
+                result.append(singleLine ? "\\n " : "\n")
+            case 0x0D: // CR
+                result.append("\\r")
+            case 0x09: // TAB
+                result.append(singleLine ? "\\t" : "\t")
+            case 0x00 ..< 0x20: // 他の C0 制御文字 (BEL, ESC, etc.)
+                result.append(String(format: "\\x%02X", v))
+            case 0x7F ... 0x9F: // DEL + C1 制御文字
+                result.append(String(format: "\\x%02X", v))
+            default:
+                if scalar.properties.generalCategory == .format {
+                    // Cf カテゴリ: BiDi 制御 (U+202A-202E, U+2066-2069) や
+                    // zero-width (U+200B-200F, U+FEFF) など Trojan Source の
+                    // 核心となる不可視文字。\u{NNNN} で見える形にする。
+                    result.append(String(format: "\\u{%04X}", v))
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        if result.count > maxChars {
+            // marker を予算に含めて切り詰める。head 側を残し、末尾に
+            // 「(N chars truncated)」を付ける。
+            let suffix = " … (\(result.count - maxChars + 30) chars truncated for display)"
+            let headLen = max(0, maxChars - suffix.count)
+            return String(result.prefix(headLen)) + suffix
+        }
+        return result
+    }
+
+    /// `run_command` 出力を head + tail 形式で 16KB **バイト** に切り詰める。
+    /// プロンプトキャッシュ予算を圧迫しないために `BuiltinToolProvider.maxResultChars`
+    /// と整合する上限にしているが、ビルドログは末尾のエラー行が重要なので
+    /// 単純な前方切り詰めではなく head N + 中略 + tail M の組み合わせにする
+    /// (Claude Code の Bash tool と同じ流儀)。
+    ///
+    /// **UTF-8 bytes 基準で計算する** (Medium-10 指摘): 旧実装は
+    /// `String.count` (= grapheme cluster 数) で予算計算していたが、
+    /// `CLAUDE.md` の「tool result 累積 80KB 超で TTFT 50s」は LLM プロンプト
+    /// に乗る UTF-8 bytes 基準。日本語ビルドエラー (1 char ≒ 3 bytes) や
+    /// 絵文字 (1 char = 4 bytes) で実バイト長が cap を大きく超え、外側
+    /// `BuiltinToolProvider.truncateResult` (16KB cap) が再発火して tail が
+    /// 削られる。
+    ///
+    /// 重要: 中略 marker のバイト数も予算に含めて `head + marker + tail <=
+    /// runCommandMaxResultChars` を厳守する。
+    private static func headTailTruncate(_ text: String) -> String {
+        let textBytes = text.utf8.count
+        if textBytes <= runCommandMaxResultChars { return text }
+        let dropped = textBytes - runCommandHeadChars - runCommandTailChars
+        // marker は ASCII のみで構成するので char 数 == byte 数。`dropped`
+        // の桁数で marker 長が変動する分も予算に含める。
+        let marker = "\n\n... (\(dropped) bytes truncated; head "
+            + "\(runCommandHeadChars) + tail \(runCommandTailChars) "
+            + "bytes preserved) ...\n\n"
+        let markerBytes = marker.utf8.count
+        let totalBudget = runCommandMaxResultChars - markerBytes
+        var headBytes = runCommandHeadChars
+        var tailBytes = runCommandTailChars
+        if headBytes + tailBytes > totalBudget {
+            // 比率を保ったまま縮める。1 byte ずれは tail に寄せて末尾保持を優先。
+            let ratio = Double(headBytes) / Double(headBytes + tailBytes)
+            headBytes = max(0, Int(Double(totalBudget) * ratio))
+            tailBytes = max(0, totalBudget - headBytes)
+        }
+        let head = sliceUTF8Prefix(text, byteLimit: headBytes)
+        let tail = sliceUTF8Suffix(text, byteLimit: tailBytes)
+        return head + marker + tail
+    }
+
+    /// UTF-8 バイト数ベースで先頭から最大 `byteLimit` バイト分を切り出す。
+    /// 切り口がコードポイント途中に来てしまった場合は手前の char 境界まで
+    /// 戻して valid UTF-8 を保つ。
+    private static func sliceUTF8Prefix(_ text: String, byteLimit: Int) -> String {
+        let utf8 = text.utf8
+        if utf8.count <= byteLimit { return text }
+        // index(_:offsetBy:) で UTF-8 境界を探す。byteLimit ちょうどから
+        // 開始して、必要なら手前に戻りながら有効な String.Index を見つける。
+        var bytesUsed = byteLimit
+        while bytesUsed > 0 {
+            let start = utf8.startIndex
+            if let endIdx = utf8.index(start, offsetBy: bytesUsed, limitedBy: utf8.endIndex),
+               let stringEnd = endIdx.samePosition(in: text)
+            {
+                return String(text[..<stringEnd])
+            }
+            bytesUsed -= 1
+        }
+        return ""
+    }
+
+    /// UTF-8 バイト数ベースで末尾から最大 `byteLimit` バイト分を切り出す。
+    /// 切り口がコードポイント途中に来た場合は次の char 境界まで進めて
+    /// valid UTF-8 を保つ (= prefix と逆方向に切り上げ)。
+    private static func sliceUTF8Suffix(_ text: String, byteLimit: Int) -> String {
+        let utf8 = text.utf8
+        if utf8.count <= byteLimit { return text }
+        var bytesUsed = byteLimit
+        while bytesUsed > 0 {
+            let end = utf8.endIndex
+            if let startIdx = utf8.index(end, offsetBy: -bytesUsed, limitedBy: utf8.startIndex),
+               let stringStart = startIdx.samePosition(in: text)
+            {
+                return String(text[stringStart...])
+            }
+            bytesUsed -= 1
+        }
+        return ""
     }
 }
 

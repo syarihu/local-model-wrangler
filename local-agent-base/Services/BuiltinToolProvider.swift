@@ -265,8 +265,8 @@ enum BuiltinToolProvider {
         if ["Write", "Edit", "git_commit", "git_create_branch"].contains(toolName) {
             return .edit
         }
-        // 外部公開を伴う操作: `.command` 限定。
-        if ["git_push", "gh_pr_create"].contains(toolName) {
+        // 外部公開を伴う操作 / 任意 shell 実行: `.command` 限定。
+        if ["git_push", "gh_pr_create", "run_command"].contains(toolName) {
             return .command
         }
         return nil

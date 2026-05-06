@@ -59,14 +59,12 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
 
     /// system prompt と人間向け表示で「このモードで何ができるか」を 1 行で表す。
     /// `capabilitySummary(for:)` の長文説明と矛盾しないよう、現在実装されている
-    /// 実効ツール集合に合わせて書く: `.command` は今のところ「remote push / PR
-    /// 作成」までで、shell command 実行 (run_command) は未実装なので含めない。
-    /// 将来 `run_command` を入れたらここも更新するのだ。
+    /// 実効ツール集合に合わせて書く。
     var shortDescription: String {
         switch self {
         case .explore: "Read-only: file/git exploration only. No edits, commits, or remote operations."
-        case .edit: "Read + write: file edits and local git commits. No remote pushes or PR creation."
-        case .command: "Full access: file edits, local commits, and approved remote operations (push, PR create)."
+        case .edit: "Read + write: file edits and local git commits. No remote pushes or shell commands."
+        case .command: "Full access: file edits, commits, remote pushes, and approved arbitrary shell commands."
         }
     }
 }

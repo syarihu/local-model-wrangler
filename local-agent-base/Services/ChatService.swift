@@ -330,9 +330,12 @@ class ChatService: ObservableObject {
                 + "execution are NOT available."
         case .command:
             return "Available capabilities: full read + write toolset, plus remote "
-                + "operations (git_push, gh_pr_create). All destructive operations surface "
-                + "an inline approval panel before running. Use the most specific tool you "
-                + "can; prefer reading / searching before writing."
+                + "operations (git_push, gh_pr_create) and arbitrary shell command "
+                + "execution (run_command). Every shell command surfaces an inline "
+                + "approval panel before running — pick `timeout_seconds` to fit "
+                + "the command's nature (default 300, builds typically 600-1800). "
+                + "Use run_command only when no more specific tool fits — prefer "
+                + "Write/Edit/git_* for file and git operations."
         }
     }
 
@@ -1816,7 +1819,8 @@ class ChatService: ObservableObject {
                 "git_commit",
                 "git_create_branch",
                 "git_push",
-                "gh_pr_create"
+                "gh_pr_create",
+                "run_command"
             ]
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
@@ -1974,7 +1978,10 @@ class ChatService: ObservableObject {
         "git_commit",
         "git_create_branch",
         "git_push",
-        "gh_pr_create"
+        "gh_pr_create",
+        // `run_command` は内容次第で何でも変えうる (rm, mv, build artifact 生成,
+        // CI トリガー等)。dedup 履歴の invalidation を保守側に倒す。
+        "run_command"
     ]
 
     /// Mutating tools that surface an inline approval panel before any side
@@ -1985,7 +1992,8 @@ class ChatService: ObservableObject {
         "git_commit",
         "git_create_branch",
         "git_push",
-        "gh_pr_create"
+        "gh_pr_create",
+        "run_command"
     ]
 
     /// あるツール呼び出しが「実際にディスク / git 状態を変化させたか」判定する。
@@ -2006,7 +2014,9 @@ class ChatService: ObservableObject {
         if !isError { return true }
         // git_commit は git add / pre-commit hook いずれの経路でも error 時に
         // 状態が変化しうるので、保守的に true を返す。
-        return toolName == "git_commit"
+        // run_command は中身がブラックボックス (`rm`, ビルド成果物生成, 部分的に
+        // 変更してから非 0 終了等) なので、error でも保守的に mutation 扱い。
+        return toolName == "git_commit" || toolName == "run_command"
     }
 
     /// `tool_history_cleared` イベントに付ける `reason` を分類する。
