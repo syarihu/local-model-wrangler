@@ -954,23 +954,113 @@ enum BuiltinWriteTools {
     /// 1. **権限昇格** (`sudo` を command position で)
     /// 2. **リモートコード実行** (`curl|sh`, `bash <(curl)`, `wget|sh` 等)
     /// 3. **catastrophic recursive delete** (`rm -[rRfF...]` で root/home/wildcard)
-    /// 4. **raw disk / filesystem 破壊** (`dd of=/dev/...`, `mkfs*`, `diskutil eraseDisk`)
+    /// 4. **raw disk / filesystem 破壊** (`dd`, `mkfs*`, `diskutil eraseDisk`)
     /// 5. **system path への破壊的権限変更** (`chmod -R` / `chown -R` on / /System /usr /etc)
     /// 6. **fork bomb**
+    /// 7. **inline interpreter 実行** (`python -c`, `perl -e`, `ruby -e`,
+    ///    `node -e`, `osascript -e` 等) — 任意コードを文字列で渡すので、
+    ///    内側の sudo / rm -rf 等の検出が効かない。auto モードでは一律承認
+    ///    必須にする。
+    /// 8. **`env -S` / `env --split-string` argv 注入** — macOS
+    ///    `/usr/bin/env` の `-S "str"` は str を shell-like に分割して
+    ///    **追加の argv** として注入する機能 (実機検証で
+    ///    `env -S '-i sudo ls'` が動作することを確認済み)。env プレフィックス
+    ///    の allowlist で吸収させると `sudo` / inline interpreter の検出を
+    ///    完全に bypass できるので、`-S` / `--split-string` を見た時点で
+    ///    blanket deny する。`-S` 自身に値を持つ benign な使い方
+    ///    (`env -S 'PRINTF=hello' printf ...` 等) もまとめて承認に倒す。
+    ///
+    /// 残余リスク (deny-list の意図的な範囲外):
+    /// - `git config --global` 等の永続的な環境改変は LLM 判断に委ねる
+    ///   (即時 catastrophic ではないため)。
+    /// - `python script.py` のようなスクリプトファイル経由の実行は中身が
+    ///   見えないため検出不可。
     ///
     /// 範囲拡大は実害ベースで慎重に: 「あと 1 つ追加するか」迷ったらまずは
     /// LLM 判断 (`requires_approval`) に委ねるのが筋。
+
+    /// `env` プレフィックスが受理する 1 token の表現 (regex の片方向断片)。
+    /// top-level sudo / inline interpreter / child shell wrapper の 3 箇所
+    /// から共有して、片方だけ修正漏れする事故を防ぐ。
+    /// 受理する形:
+    /// - assignment: `NAME=val`、`"NAME=val"`、`'NAME=val'`
+    /// - value-taking short opt (allowlist): `-u NAME`、`-C dir`、`-P utilpath`。
+    ///   **attached 形式 (`-C/tmp`, `-P/bin`) と、束の末尾に value-taking opt
+    ///   が混ざる形 (`-uvC /tmp` の末尾 `C`) も許容**。
+    ///   `-P` は macOS `/usr/bin/env` 固有の utilpath option (PATH の
+    ///   override) なので忘れずに含める。
+    /// - value-taking long opt: `--unset NAME` / `--unset=NAME` 等
+    /// - 一般 long opt: `--name` / `--name=value`
+    /// - 短 opt 束: `-i`, `-0`, `-iv` 等 (value-less のみ。`S` を **含まない**)
+    /// - terminator: `--`
+    ///
+    /// **`-S` / `--split-string` は意図的に除外**: macOS `/usr/bin/env` の
+    /// `-S "str"` は str を shell-like に分割して **追加の argv** として注入
+    /// する機能 (`env -S '-i sudo ls'` で sudo を起動できる)。これを env
+    /// プレフィックスに含めると bypass 経路ができてしまうので、`envPrefixToken`
+    /// の allowlist には入れず、`alwaysDangerousPatterns` 側で `env -S` /
+    /// `env --split-string` を見たら直ちに deny に倒す形にしている。
+    /// 結果: 短 opt 束 `-[A-Za-z0-9-]+` に `S` が含まれても、後段の `-S` deny
+    /// rule が同じ command 文字列の別の部分から発火するので bypass にならない。
+    ///
+    /// `env A=1 echo sudo` のように本体が assignment / option ではない token
+    /// で始まる場合、env block はその直前で停止し、`\s+sudo` を要求する後段
+    /// regex で false negative になる (= 安全側)。
+    /// 注意: alternation 順序が重要。value-taking short opt (`-uvC /tmp` 等)
+    /// を先に試行しないと、一般 short opt 束 (`-[A-RT-Za-rt-z0-9-]+`) が `-uvC`
+    /// 全体を greedy に消費して value (`/tmp`) を消費できなくなる。regex
+    /// engine の backtracking で `-uv` だけ短 opt prefix として残し、
+    /// `C` で value-taking option として match する形に倒す。
+    ///
+    /// **短 opt 束から `S` / `s` を意図的に除外** (`-[A-RT-Za-rt-z0-9-]+`):
+    /// `-S` を env block で吸収すると `alwaysDangerousPatterns #8` (`env -S`
+    /// blanket deny) が後段で発火できなくなり bypass を許す。`S` を含む
+    /// 任意の短 opt 束 (`-S`、`-vS`、`-Sv`) は env block で受理されず、
+    /// env block が `-S` の手前で停止 → そのまま env -S rule の trigger 部分
+    /// に流れて検出される。lowercase `s` は `/usr/bin/env` の有効な flag では
+    /// ないが、対称性のため一緒に除外しておく (case 区別バグ予防)。
+    private static let envPrefixToken: String = #"""
+    (?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*'|-[A-Za-z0-9]*[uCP](?:\s+\S+|\S+)|--(?:unset|chdir)(?:=\S+|\s+\S+)|--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-RT-Za-rt-z0-9][A-RT-Za-rt-z0-9-]*|--)
+    """#.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    /// `envPrefixToken` から `--` (terminator) を除外した版。`env -S` rule
+    /// 専用: `env -- -S 'sudo'` のように `--` 後に `-S` が現れた場合、shell
+    /// 上では `--` 以降が positional argument として扱われる (実機で
+    /// `/usr/bin/env -- -S printf ok` は `env: -S: No such file or directory`
+    /// になり argv 注入は発生しない) ので rule #8 は **match させたくない**。
+    /// env block の走査を `--` の手前で停止させるため、token alternation から
+    /// `--` を抜いた変種を使う (codex 10R 指摘 L1 対応)。
+    /// sudo / inline interpreter rule は元の `envPrefixToken` を使うので影響
+    /// なし (`env -- sudo` は引き続き sudo rule の env block 経由で検出)。
+    private static let envPrefixTokenNoTerminator: String = #"""
+    (?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*'|-[A-Za-z0-9]*[uCP](?:\s+\S+|\S+)|--(?:unset|chdir)(?:=\S+|\s+\S+)|--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-RT-Za-rt-z0-9][A-RT-Za-rt-z0-9-]*)
+    """#.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    /// `env(?:\s+token)*\s+` の繰り返し。env プレフィックスが 0..N 個。
+    private static var envPrefixOptional: String {
+        #"(?:env(?:\s+\#(envPrefixToken))*\s+)*"#
+    }
+
     private static let alwaysDangerousPatterns: [(NSRegularExpression, String)] = {
         let raw: [(String, String)] = [
             // 1. sudo / su / doas: 権限昇格は command position に出るときだけ
             //    検出 (`echo sudo` のような benign literal を誤検知しない)。
             //    command position = 文字列の先頭、`;` `&` `|` `&&` `||` の直後、
-            //    `bash -c "..."` のような shell wrapper の引用符直後。
-            //    `env FOO=bar sudo` 等の env プレフィックスは 3 形態
-            //    (un-quoted / double-quoted / single-quoted) を許容する。
-            //    例: `env "FOO=bar" sudo` / `env 'FOO=bar' sudo` も拾う。
+            //    `(` (subshell 開始) の直後、`\` (backslash escape) の直後。
+            //    `env` プレフィックスは `envPrefixToken` 経由で assignment +
+            //    option + value-taking option + terminator の任意組み合わせ
+            //    を許容: `env FOO=bar sudo` / `env -i sudo` / `env -u FOO sudo`
+            //    / `env --unset=FOO sudo` / `env --unset FOO sudo` 全部拾う。
+            //    `(sudo ls)` (subshell) や `\sudo ls` (PATH エイリアス回避)
+            //    も command position として扱う。
+            //
+            //    `[\"']` (引用符直後) は意図的に **含めない**: `echo "sudo ls"`
+            //    のような literal が誤検知される副作用があり、本来カバーすべき
+            //    `bash -c "sudo ls"` 経由は `childShellWrapperRegex` が引用符
+            //    内側を抽出して再帰チェックする (内側では sudo が `^` 起点に
+            //    なるので command position 判定が効く) ため冗長。
             (
-                #"(?i)(?:^|[;&|]|`|\$\(|[\"'])\s*(?:env\s+(?:(?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*')\s+)+)*(?:sudo|doas|pkexec|su)(\s|$)"#,
+                #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\#(envPrefixOptional)(?:sudo|doas|pkexec|su)(\s|$)"#,
                 "Privilege escalation (`sudo` / `su` / `doas` / `pkexec`) — must be approved explicitly even in auto mode."
             ),
             // 2. リモートコード実行: `curl ... | sh`, `wget ... | bash`,
@@ -1001,10 +1091,14 @@ enum BuiltinWriteTools {
                 #"(?i)\brm\s+(?:-\S*r\S*f\S*|-\S*f\S*r\S*)\b[^|;&]*\s+(/|/\*|~|~/?\*?|\$HOME|\$\{HOME\})(\s|$)"#,
                 "Catastrophic recursive delete (`rm -rf` of /, ~, or $HOME) — must be approved."
             ),
-            // 4. raw disk / filesystem 破壊系
+            // 4. raw disk / filesystem 破壊系。`dd` は `of=` の literal path を
+            //    解析しても symlink 経由 (`ln -s /dev/disk0 ~/safe && dd of=~/safe`)
+            //    で迂回されうる。auto モードでは `dd` 全体を承認必須に倒す方が
+            //    安全 (= file copy 用の `dd if=foo of=bar` 等も承認になるが、
+            //    auto モードは「便利さより安全」を選ぶ設計)。
             (
-                #"(?i)\bdd\s+[^|;&]*\bof=/dev/"#,
-                "Raw disk write via `dd of=/dev/...` — must be approved."
+                #"(?i)\bdd\s+"#,
+                "Raw disk / file copy via `dd` — symlink bypass risk; must be approved in auto mode."
             ),
             (
                 #"(?i)\bmkfs(?:\.[a-z0-9]+)?\b"#,
@@ -1023,6 +1117,95 @@ enum BuiltinWriteTools {
             (
                 #":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"#,
                 "Fork bomb pattern — must be approved."
+            ),
+            // 7. inline interpreter 実行: `python -c "..."` / `perl -e "..."` /
+            //    `ruby -e "..."` / `node -e "..."` / `osascript -e "..."` /
+            //    `php -r "..."` / `Rscript -e "..."` 等。引数の文字列は任意の
+            //    プログラムなので、内部の sudo / rm -rf / curl|sh は静的解析
+            //    では追えない (= deny-list が無力化される)。auto モードでは
+            //    これらの -c / -e / -r フラグ付き起動を一律承認必須に倒す。
+            //    `python script.py` のようなファイル経由は中身が見えない別問題
+            //    で、deny-list の対象外 (= LLM judgment + ユーザー責任)。
+            //
+            //    bypass 耐性のため:
+            //    - executable 名は `(?:\S*/)?` で絶対 / 相対 path を許容
+            //      (`/usr/bin/python3`, `/opt/homebrew/bin/python3.12` 等)
+            //    - version suffix `[23](?:\.\d+)?` で `python3` /
+            //      `python3.12` 等を許容
+            //    - 前置 option は
+            //      `(?:(?!-[A-Za-z]*[cer][A-Za-z]*\b)-\S+(?:\s+(?:'[^']*'|"[^"]*"|[^-\s]\S*))?\s+)*`
+            //      で「`-opt` 単独」と「`-opt value`」両方を **無制限反復吸収**。
+            //      arbitrary な上限 (`{0,8}`) を撤廃した (codex 10R 指摘 H3:
+            //      `python -W ignore ×9 -c '...'` で実機 bypass 確認のため)。
+            //      **先頭の negative lookahead `(?!-[A-Za-z]*[cer][A-Za-z]*\b)`
+            //      が必須**: これがないと `python -W "-c print" -c "real"` の
+            //      本物の `-c` を「次の前置 option」として greedy に消費して
+            //      trigger に届かなくなり bypass する。lookahead で「次が
+            //      trigger ならループに入らない」ことを保証する。**value 部分
+            //      に quoted 形式を許容**: `python -W "-c print" -c "real"`
+            //      のように value が `-` 開始 quoted string でも吸収できる
+            //      ようにする (codex 9R 指摘 H4 対応)。
+            //
+            //      ReDoS 安全性: 各 iter は最低 `-X<space>` = 3 字消費 ⇒ 全
+            //      iter 数は string_length / 3 で線形上限。lookahead は
+            //      O(token_length) で各 iter で評価されるが、合計で
+            //      O(n) (各 char は 1 回しか scan されない) なので全体線形。
+            //    - 末尾 flag は `-[A-Za-z]*[cer][A-Za-z]*` で **flag 束に
+            //      c/e/r が含まれていれば** 検出 (`python -uc "..."` /
+            //      `perl -nle` のような単一 flag 束も拾う)
+            //    - env プレフィックスは `envPrefixOptional` を共有
+            //      (`env A=1 python -uc "..."` / `env -i python -c "..."` /
+            //      `env --unset=FOO python -c "..."` 等)
+            //    - `python script.py -c arg` のような script 経由は **value が
+            //      `-` で始まらない bare token なので前置 option として吸収不可**
+            //      (`-\S+` が `-` 開始要求) → loop 0 回 → `script.py` も
+            //      `-[cer]` で始まらない → no match で false positive 回避。
+            //
+            //    `[\"']` (引用符直後) は sudo rule と同様に意図的に外す:
+            //    `echo "python -c print"` のような literal を誤検知しないため。
+            (
+                #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\#(envPrefixOptional)(?:\S*/)?(?:python(?:[23](?:\.\d+)?)?|perl(?:5)?|ruby|node|osascript|php|Rscript|deno|bun|tclsh|lua)\s+(?:(?!-[A-Za-z]*[cer][A-Za-z]*\b)-\S+(?:\s+(?:'[^']*'|"[^"]*"|[^-\s]\S*))?\s+)*-[A-Za-z]*[cer][A-Za-z]*\b"#,
+                "Inline interpreter execution (`python -c`, `perl -e`, `node -e`, etc.) — payload is opaque to deny-list, must be approved."
+            ),
+            // 8. `env -S` / `env --split-string` argv 注入: macOS
+            //    `/usr/bin/env` の `-S "str"` は str を shell-like に分割して
+            //    追加の argv として注入する機能。`env -S '-i sudo ls'` で
+            //    `sudo` を起動できる (実機で `/usr/bin/env -S '-i printf foo'`
+            //    が動作することを確認済み)。これを通すと sudo / inline
+            //    interpreter の検出を完全に bypass できるので、`env` 系
+            //    コマンドの後に `-S` / `--split-string` が現れた時点で
+            //    blanket deny に倒す。
+            //
+            //    検出条件:
+            //    - command position (`^` / `;` / `&` / `|` / `(` / `` ` ``
+            //      / `$(` / `\`) — `sudo` rule と完全に揃える。`\s` 単独は
+            //      意図的に除外 (`echo env -S sudo` のような単なる引数文字列
+            //      で誤検知しないため。codex 9R 指摘 L1 対応)
+            //    - `\benv` (word boundary で `genv` のような誤検知回避)
+            //    - そこから **`envPrefixTokenNoTerminator` の繰り返し 0..N 回**
+            //      で env block を **上限なし** に走査。`(?:\S+\s+){0,16}` の
+            //      ような arbitrary な token 上限を置くと、攻撃側が合法 token
+            //      (`-u NAME`) を 17 個以上水増しするだけで bypass できる
+            //      (codex 9R 指摘 H1 で実機検証済み)。`envPrefixToken` の
+            //      短 opt 束は `S` / `s` を除外しているので、`-S` は env
+            //      block で吸収されず、必ず後段の trigger 部分に到達する。
+            //      **`--` (terminator) を env block tokenから除外**: `env -- -S`
+            //      は shell 上で `-S` が utility 名扱いになり argv 注入が
+            //      起きないので false positive にしないため (codex 10R 指摘 L1)
+            //    - その後 `-S` (短 opt 束に `S` を含む) または `--split-string`
+            //      が出現。**option name の周囲に `["']?` を許容**: shell の
+            //      quote removal で `env "-S" "..."` も `env -S ...` と同等の
+            //      argv 注入になる。実機で `/usr/bin/env "-S" "printf ok"` の
+            //      動作を確認済み (codex 10R 指摘 H1 対応)。
+            //    - `-S`/`--split-string` の **直後に値が必須** (空 `-S` は
+            //      意味がないし、benign な誤検知を避ける)
+            //
+            //    benign な使い方 (`env -S '-i printf hi'`) もまとめて承認に
+            //    倒す: argv 注入経路として根本的に危険なので、auto モードでは
+            //    一律承認 UI を通すのが正しい trade-off。
+            (
+                #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\benv(?:\s+\#(envPrefixTokenNoTerminator))*\s+(?:["']?-[A-Za-z0-9]*S["']?(?:\s+\S+|\S+)|["']?--split-string["']?(?:["']?=["']?\S+|\s+\S+))"#,
+                "`env -S` / `env --split-string` injects argv tokens (e.g. `env -S '-i sudo'`) — must be approved."
             )
         ]
         return raw.compactMap { pattern, reason in
@@ -1038,13 +1221,35 @@ enum BuiltinWriteTools {
     /// 最初のシングル/ダブルクォート間だけ拾う。それでも `bash -c 'sudo ls'`
     /// / `sh -c "rm -rf /"` のような典型的な bypass は塞げる。
     ///
-    /// env プレフィックスは top-level sudo regex と同じ文法で対応する:
-    /// POSIX 変数名 (`[_A-Za-z][_A-Za-z0-9]*`) を 1 個以上、env ブロック自体
-    /// は 0..1 個、各代入は un-quoted / double-quoted / single-quoted の
-    /// 3 形態を許容。これで `env A=1 B=2 bash -c "sudo ls"` /
-    /// `env "FOO=bar" bash -c "sudo ls"` などをカバーする。
+    /// env プレフィックスは top-level sudo regex と同じ `envPrefixToken` を
+    /// 共有: assignment (un-quoted / DQ / SQ)、value-taking option
+    /// (`-u NAME`, `-C dir`, `--unset NAME`, `--unset=NAME` 等)、一般 long
+    /// opt、短 opt、`--` の任意組み合わせを許容。`env -i bash -c "rm -rf /"`
+    /// / `env --unset=FOO bash -c "rm -rf /"` のような env-prefixed wrapper
+    /// も拾う。
+    ///
+    /// shell の起動 option (`bash -l -c`、`bash --noprofile -c`、`zsh -f -c`、
+    /// `sh -euxc` 等) も任意個許容してから `-c` 含む短 option 束を要求する。
+    ///
+    /// 引用形式は **3 種類**:
+    /// - single-quote: `'...'` (escape 不可、shell 標準)
+    /// - double-quote: `"..."` (`$VAR` 展開はあるが、本regex は文字列抽出のみ)
+    /// - **ANSI-C quoting**: `$'...'` (bash 拡張で `\n` `\t` 等のエスケープを解釈)。
+    ///   `bash -c $'sudo ls'` のような実機で動作する形態を捕捉できないと、
+    ///   top-level sudo rule から `[\"']` を外した影響でそのまま bypass する
+    ///   (codex 9R 指摘 H3 対応)。本 regex では中身の escape は解釈せず raw
+    ///   文字列として抽出し、再帰的 deny-list 適用で `\\nsudo` のような
+    ///   literal 文字列にも反応させる方針 (false negative よりは false positive
+    ///   側に倒す)。
+    ///
+    /// **env プレフィックスは任意個** (`envPrefixOptional` 使用): `env A=1 env
+    /// B=2 bash -c $'sudo ls'` のような多重 `env` ラップでも wrapper を抽出
+    /// できるようにする (codex 10R 指摘 H2 対応、実機で多重ラップが動作する
+    /// ことを確認済み)。1 個までに絞っていた旧 `envPrefixSingleOptional` を
+    /// 廃止して top-level rules と同じ走査強度にした。
     private static let childShellWrapperRegex: NSRegularExpression? = {
-        try? NSRegularExpression(pattern: #"(?i)\b(?:env\s+(?:(?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*')\s+)+)?(?:bash|sh|zsh|fish|ksh)\s+(?:-[a-z]*c)\s+(?:'([^']*)'|"([^"]*)")"#)
+        let pattern = #"(?i)\b\#(envPrefixOptional)(?:bash|sh|zsh|fish|ksh)(?:\s+(?:--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-Za-bd-z][A-Za-bd-z0-9-]*))*\s+-[A-Za-z]*c[A-Za-z]*\s+(?:'([^']*)'|"([^"]*)"|\$'([^']*)')"#
+        return try? NSRegularExpression(pattern: pattern)
     }()
 
     /// command 文字列を Unicode 正規化し、不可視・zero-width 文字を取り除いた
