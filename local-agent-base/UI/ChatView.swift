@@ -44,6 +44,10 @@ struct ChatView: View {
     /// 非ストリーミング時 (= 新メッセージ追加で contentGrew) は throttle なしで
     /// 即追従する (頻度が低いのでコスト無視できる)。
     @State private var lastAutoScrollAt: Date = .distantPast
+    /// `.autoCommand` モードへ切替えようとしたとき、確認ダイアログを出す
+    /// ためのフラグ。承認 UI を間引く強いモードへ移行する前に「LLM が誤って
+    /// 安全判定する可能性がある」をユーザーに明示する。
+    @State private var pendingAutoCommandConfirmation: Bool = false
 
     var body: some View {
         HSplitView {
@@ -206,16 +210,21 @@ struct ChatView: View {
 
     /// セッション権限モードのセグメント。最初の user msg が入る前だけ変更可能。
     /// ロック後はセグメントを disabled にして、右側に「この mode で新規チャット」
-    /// ボタンを置いて切替の動線を出す (codex レビュー Low 指摘の対応)。
+    /// ボタンを置いて切替の動線を出す。
     private func modeBar(session: ChatSession) -> some View {
         let locked = session.isLockedForSettingsChange
-        // session.mode を SwiftUI Picker と双方向バインディングする。Picker の
-        // selection は WriteApprovalService が保留中のときも安全に書き換え可能
-        // (mode 変更で承認パネルの session 文脈は変わらない)。
+        // session.mode を SwiftUI Picker と双方向バインディングする。
+        // `.autoCommand` への切替だけは確認ダイアログを挟む: 不可逆ではない
+        // が「LLM が誤って安全判定する可能性がある」モードに入る前の最終
+        // 確認をユーザーに求める。
         let modeBinding = Binding<SessionMode>(
             get: { session.mode },
             set: { newValue in
                 guard !session.isLockedForSettingsChange else { return }
+                if newValue == .autoCommand, session.mode != .autoCommand {
+                    pendingAutoCommandConfirmation = true
+                    return // 確認後に session.mode へ反映する
+                }
                 session.mode = newValue
             }
         )
@@ -238,11 +247,11 @@ struct ChatView: View {
                 .fixedSize()
 
                 if locked {
-                    // codex レビュー Medium-2 対応: このセッション由来の承認待ちが
-                    // ある状態で session を切り替えると、承認パネルが他セッション
-                    // に隠れて mutating tool の Task が無期限に suspend する。
-                    // pending が解決するまでは「新規」ボタンを disable して、
-                    // ユーザーには既存パネルでの承認 / 却下を促す。
+                    // このセッション由来の承認待ちがある状態で session を
+                    // 切り替えると、承認パネルが他セッションに隠れて mutating
+                    // tool の Task が無期限に suspend する。pending が解決する
+                    // までは「新規」ボタンを disable して、ユーザーには既存
+                    // パネルでの承認 / 却下を促す。
                     let hasPendingApprovalHere = approvalService.pending?.sessionID == session.id
                     Button {
                         let newID = chatService.newSession(mode: session.mode)
@@ -266,9 +275,39 @@ struct ChatView: View {
                     .foregroundColor(.secondary)
                     .padding(.leading, 22) // icon 分インデント
             }
+            // 自動実行モード時は常設の警告バナーを出す。承認 UI を間引く
+            // ぶん、ユーザーが「いまこのセッションは自動実行が走り得る」
+            // 状態を一目で把握できるようにする。
+            if session.mode == .autoCommand {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.caption2)
+                    Text("自動実行モード: **LLM が安全と判断した** コマンドは確認なしで実行されます (LLM の判断は誤る可能性があります)。git_commit / git_create_branch / git_push / gh_pr_create と、コード側 deny-list (sudo / rm -rf 破壊的 / curl|sh / dd / mkfs / system path への chmod -R 等) は引き続き承認 UI を表示します。")
+                        .font(.caption2)
+                        .foregroundColor(.primary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.orange.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color.orange.opacity(0.4), lineWidth: 0.5)
+                )
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
+        .alert("自動実行モードに切り替えますか?", isPresented: $pendingAutoCommandConfirmation) {
+            Button("切り替える", role: .destructive) {
+                session.mode = .autoCommand
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("自動実行モードでは、LLM が「安全」と判断したコマンドは確認ダイアログなしで実行されます。LLM の安全判定は誤る可能性があり、付随的な副作用 (環境改変・ネットワーク通信・パッケージインストール時の postinstall script 等) を見逃すリスクがあります。\n\n破壊的なパターン (sudo / rm -rf / curl|sh / dd / mkfs / system path への chmod -R 等) と remote 操作 (git_commit / git_create_branch / git_push / gh_pr_create) は引き続き承認 UI を表示します。\n\nこのモードは、信頼できる作業ディレクトリで自動化を加速したい場合のみ使ってください。")
+        }
     }
 
     private func targetBar(session: ChatSession) -> some View {
@@ -278,7 +317,7 @@ struct ChatView: View {
         // session 開始 (= user msg 1 件以上) 後の target 変更は system prompt の
         // 中身を書き換えて llama.cpp の prompt cache prefix を位置 0 から壊す
         // (実測 200s 級スパイク)。SessionMode と同じ理由で、最初の発話前だけ
-        // 変更可能にロックする。codex レビュー指摘 E。
+        // 変更可能にロックする。
         let lockedByBench = benchRunner.isRunning
         let lockedBySession = session.isLockedForSettingsChange
         let locked = lockedByBench || lockedBySession

@@ -336,6 +336,25 @@ class ChatService: ObservableObject {
                 + "the command's nature (default 300, builds typically 600-1800). "
                 + "Use run_command only when no more specific tool fits — prefer "
                 + "Write/Edit/git_* for file and git operations."
+        case .autoCommand:
+            return "Available capabilities: same as command mode (full read + write + "
+                + "shell), but `run_command` invocations that you mark as safe will "
+                + "execute without asking the user. Write / Edit are auto-approved as "
+                + "in other modes. `git_commit` / `git_create_branch` STILL require "
+                + "approval in this mode because git hooks (`pre-commit`, "
+                + "`commit-msg`, `post-checkout`) can run arbitrary code. "
+                + "`git_push` / `gh_pr_create` STILL require approval because they "
+                + "publish to a remote. For `run_command`, you decide: pass "
+                + "`requires_approval: true` for anything potentially dangerous "
+                + "(rm -rf of meaningful directories, package installs that run "
+                + "postinstall scripts, force pushes, modifying files outside the "
+                + "listed targets, network side effects, etc.); pass `false` (or omit) "
+                + "for safe diagnostic / build / test commands. The runtime "
+                + "additionally forces approval for sudo / rm -rf of root-or-home / "
+                + "remote code execution (curl|sh / bash <(curl)) / raw disk writes "
+                + "(dd / mkfs / diskutil eraseDisk) / recursive permission changes on "
+                + "system paths / fork bombs, regardless of your hint. Be "
+                + "conservative — when in doubt, set requires_approval to true."
         }
     }
 
@@ -845,8 +864,9 @@ class ChatService: ObservableObject {
 
         // この turn で公開するツール名集合。`executeToolCalls` / text fallback
         // 経路で「この turn では公開してないツール」をモデルが幻覚した場合に
-        // dispatch 前で reject するための allowlist として使う (codex 指摘の
-        // モード境界の本丸)。
+        // dispatch 前で reject するための allowlist として使う。これがモード
+        // 境界の本丸 (= ツール名を tools[] から外すだけでは text fallback で
+        // 幻覚されてすり抜けるので、実行時に名前で弾く)。
         let advertisedToolNames: Set<String> = Set(
             definitions.compactMap { def -> String? in
                 guard let function = def["function"] as? [String: Any] else { return nil }
@@ -1701,13 +1721,12 @@ class ChatService: ObservableObject {
             sigByCallID[call.id] = signature
             nameByCallID[call.id] = call.name
 
-            // モード境界の本丸 (codex 指摘): この turn で `tools[]` に出して
-            // ない名前は dispatch する前に reject する。tools[] から消すだけ
-            // では text-fallback 経由 (`extractToolCallsFromText`) でモデルが
-            // 本文に幻覚した呼び出しがそのまま BuiltinToolProvider /
-            // MCPClient まで届いてしまうため、ここで allowlist チェックを
-            // 入れて第一防衛線にする (ツール側の sessionID ベース再チェックは
-            // 第二防衛線)。
+            // モード境界の本丸: この turn で `tools[]` に出してない名前は
+            // dispatch する前に reject する。tools[] から消すだけでは
+            // text-fallback 経由 (`extractToolCallsFromText`) でモデルが本文に
+            // 幻覚した呼び出しがそのまま BuiltinToolProvider / MCPClient まで
+            // 届いてしまうため、ここで allowlist チェックを入れて第一防衛線
+            // にする (ツール側の sessionID ベース再チェックは第二防衛線)。
             if !advertisedToolNames.contains(call.name) {
                 let modeLabel = sessionMode.rawValue.uppercased()
                 let msg = "Error: tool '\(call.name)' is not available in this session "
@@ -1826,10 +1845,10 @@ class ChatService: ObservableObject {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
             }
             // Builtin ツールには `_session_id` / `_session_mode` を常に注入する。
-            // 旧実装は approvalToolNames だけに `_session_id` を渡していたが、
-            // codex 指摘で「`Write` / `Edit` がモード再チェックする時に session
-            // 文脈を取れない」のを直すために全 builtin に揃える。MCP ツール側は
-            // 仕様で `_session_*` を理解する保証が無いので付けない。
+            // approval 系だけに `_session_id` を渡すと `Write` / `Edit` が
+            // モード再チェックする時に session 文脈を取れないので、全 builtin
+            // に揃える。MCP ツール側は仕様で `_session_*` を理解する保証が
+            // 無いので付けない。
             if BuiltinToolProvider.handles(call.name) {
                 args["_session_id"] = sessionID.uuidString
                 args["_session_mode"] = sessionMode.rawValue

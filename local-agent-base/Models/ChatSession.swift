@@ -22,18 +22,36 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
     /// 読み取り + 書き込み。`Write` / `Edit` / `git_commit` / `git_create_branch`
     /// まで許可。`git_push` / `gh_pr_create` / 任意コマンド実行は不可。
     case edit
-    /// 上記すべて + `git_push` / `gh_pr_create` / 将来の `run_command`。
-    /// 破壊的操作はインライン承認 (`WriteApprovalService`) を必ず通る。
+    /// 上記すべて + `git_push` / `gh_pr_create` / `run_command`。破壊的操作は
+    /// インライン承認 (`WriteApprovalService`) を必ず通る。
     case command
+    /// `.command` と同じ権限を持つが、**`run_command` の自動実行** がデフォルト。
+    /// 例外で承認 UI を出すケース:
+    /// - LLM が `run_command` で `requires_approval: true` を指定した呼び出し
+    /// - コード側 deny-list (`sudo` / `rm -rf` 破壊的 / `curl|sh` 等の RCE /
+    ///   `dd of=/dev/...` / `mkfs` / system path への `chmod -R` / fork bomb 等)
+    ///   は LLM 判断を無視して常に承認 UI を出す
+    /// - `git_commit` / `git_create_branch`: hook (`pre-commit` /
+    ///   `commit-msg` / `post-checkout`) が任意コード実行を起こせるので
+    ///   auto モードでも常に承認継続
+    /// - `git_push` / `gh_pr_create`: remote 公開 + `pre-push` hook の両理由で
+    ///   常に承認継続
+    ///
+    /// `Write` / `Edit` は他モードと同じく承認なし (= scope 内 file write は
+    /// 元から承認不要)。
+    case autoCommand = "auto_command"
 
-    /// 権限の強さ順位。`.explore < .edit < .command`。
+    /// 権限の強さ順位。`.explore < .edit < .command < .autoCommand`。
     /// `minimumSessionMode(for:)` の結果との `<=` 比較で「許可される
-    /// 最小モード以上か」を判定するために使う。
+    /// 最小モード以上か」を判定するために使う。`.autoCommand` を rank 3 に
+    /// することで、`.command` で公開済みのツール (run_command 含む) は
+    /// 自動的に `.autoCommand` でも公開される。
     private var rank: Int {
         switch self {
         case .explore: 0
         case .edit: 1
         case .command: 2
+        case .autoCommand: 3
         }
     }
 
@@ -46,6 +64,7 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
         case .explore: "探索"
         case .edit: "編集"
         case .command: "コマンド実行"
+        case .autoCommand: "自動実行"
         }
     }
 
@@ -54,6 +73,7 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
         case .explore: "magnifyingglass"
         case .edit: "pencil"
         case .command: "terminal"
+        case .autoCommand: "wand.and.stars"
         }
     }
 
@@ -65,6 +85,7 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
         case .explore: "Read-only: file/git exploration only. No edits, commits, or remote operations."
         case .edit: "Read + write: file edits and local git commits. No remote pushes or shell commands."
         case .command: "Full access: file edits, commits, remote pushes, and approved arbitrary shell commands."
+        case .autoCommand: "Auto: same as command, but most operations skip approval. Dangerous patterns and remote pushes still require approval."
         }
     }
 }

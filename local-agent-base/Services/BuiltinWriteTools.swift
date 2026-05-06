@@ -268,6 +268,27 @@ enum BuiltinWriteTools {
                         "type": "integer",
                         "default": 300,
                         "description": "Wall-clock timeout in seconds (clamped to 30..1800). Pick based on command nature; see tool description for hints."
+                    ],
+                    "requires_approval": [
+                        "type": "boolean",
+                        "default": false,
+                        "description": """
+                        Set to `true` when the command does anything potentially dangerous \
+                        and the user should explicitly confirm it before it runs. Ignored in \
+                        regular `command` mode (everything always asks). Honored in \
+                        `auto_command` mode where most commands skip approval. \
+                        Set `true` for: `rm -rf` of meaningful directories, `git push --force`, \
+                        package installs (`npm install`, `pip install`, `brew install`, \
+                        `cargo install`), modifying files outside the listed exploration \
+                        targets, network operations with side effects (`curl -X POST`, `scp`, \
+                        `rsync` to remote), database writes, container/VM destruction, \
+                        anything that touches `/etc`, `/usr`, `/System`. \
+                        Set `false` for: `ls`, `cat`, `pwd`, `git status`, `git log`, `npm test`, \
+                        `cargo build`, `./gradlew assembleDebug`, file reads, lint runs, \
+                        anything purely diagnostic or limited to project-local artifacts. \
+                        Note: certain catastrophic patterns (`sudo`, `rm -rf /`, fork bombs) \
+                        always force approval regardless of this hint.
+                        """
                     ]
                 ],
                 "required": ["command", "cwd"]
@@ -282,10 +303,11 @@ enum BuiltinWriteTools {
     }
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
-        // 第二防衛線 (codex 指摘): `executeToolCalls` の advertised allowlist が
-        // 第一防衛線でモード境界を守るが、将来別経路から callTool が直接叩かれた
-        // 場合にも write が `.explore` で実行されないよう、ツール入口でも
-        // `_session_mode` を再チェックする。`.command` 限定のツールも併せて弾く。
+        // 第二防衛線: `executeToolCalls` の advertised allowlist が第一防衛線
+        // でモード境界を守るが、将来別経路から callTool が直接叩かれた場合
+        // にも write が `.explore` で実行されないよう、ツール入口でも
+        // `_session_mode` を再チェックする。`.command` 限定のツールも併せて
+        // 弾く。
         if let modeError = enforceSessionMode(toolName: name, arguments: arguments) {
             return modeError
         }
@@ -310,9 +332,9 @@ enum BuiltinWriteTools {
     }
 
     /// `_session_mode` がこのツールの最低必要モードを満たしてるかチェック。
-    /// 第二防衛線 (codex レビュー対応): `BuiltinToolProvider.minimumSessionMode(for:)`
-    /// を単一ソースとして参照し、不足モード + メタデータ欠落の双方を fail-closed
-    /// で拒否する。
+    /// 第二防衛線として `BuiltinToolProvider.minimumSessionMode(for:)` を
+    /// 単一ソースとして参照し、不足モード + メタデータ欠落の双方を
+    /// fail-closed で拒否する。
     ///
     /// `BuiltinWriteTools` が扱うツールは全 write 系で `.edit` 以上が必要なので、
     /// `_session_mode` 不在 = ChatService 経由でない不正経路とみなして拒否するの
@@ -355,6 +377,18 @@ enum BuiltinWriteTools {
             return nil
         }
         return (sessionID, turnID)
+    }
+
+    /// 引数経由で渡された `_session_mode` を `SessionMode` に復元する。値が
+    /// 不明 / 不正なら保守的に `.command` を返す (= 承認 UI 必須)。auto モードで
+    /// 承認 skip するかの判断に使う。
+    private static func sessionMode(from arguments: [String: Any]) -> SessionMode {
+        if let raw = arguments["_session_mode"] as? String,
+           let mode = SessionMode(rawValue: raw)
+        {
+            return mode
+        }
+        return .command
     }
 
     // MARK: - Write
@@ -486,13 +520,19 @@ enum BuiltinWriteTools {
         guard let ctx = approvalContext(arguments: arguments) else {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
+        // **`.autoCommand` でも承認継続**: `git commit` は `pre-commit` /
+        // `commit-msg` / `prepare-commit-msg` hook を実行するので、実態は
+        // 「revert 容易なローカル操作」ではなく **任意コード実行の入口**。
+        // auto モードでも承認 skip は危険なので、deny-list 経路を経由しない
+        // こちらは常に承認 UI を出す。
         let approved = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
             toolName: "git_commit",
             title: "git commit",
             summary: "Commit in \(cwdURL.path)",
-            detail: "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)",
+            detail: "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)\n\n"
+                + "(git hooks may execute — review staged content carefully)",
             resolvedCommand: "git commit -m " + shellEscape(message)
         )
         if !approved {
@@ -547,13 +587,17 @@ enum BuiltinWriteTools {
             : ["checkout", "-b", branchName, base]
         let resolvedCommand = (["git"] + gitArgs).map(shellEscape).joined(separator: " ")
 
+        // **`.autoCommand` でも承認継続**: `git checkout -b` は `post-checkout`
+        // hook を実行するので、`git_commit` と同様に任意コード実行の経路。
+        // auto モードでも承認 skip は危険なので常に承認 UI を出す。
         let approved = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
             toolName: "git_create_branch",
             title: "git create branch",
             summary: "Create '\(branchName)' from \(resolvedBase) in \(cwdURL.path)",
-            detail: "New branch: \(branchName)\nBase: \(resolvedBase)",
+            detail: "New branch: \(branchName)\nBase: \(resolvedBase)\n\n"
+                + "(post-checkout hook may execute)",
             resolvedCommand: resolvedCommand
         )
         if !approved {
@@ -616,7 +660,9 @@ enum BuiltinWriteTools {
             "Remote: \(remote)",
             "Branch: \(resolvedBranch)",
             "Set upstream: \(setUpstream)",
-            "Force (--force-with-lease): \(force)"
+            "Force (--force-with-lease): \(force)",
+            "",
+            "(pre-push hook may execute)"
         ]
         let approved = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
@@ -900,6 +946,167 @@ enum BuiltinWriteTools {
     private static let runCommandApprovalSingleLineMax = 400
     private static let runCommandApprovalDetailMax = 4 * 1024
 
+    /// `.autoCommand` モードでも **必ず承認 UI を出す** コマンドのパターン集合。
+    /// LLM 判断 (`requires_approval`) を上書きする最終防衛線で、ユーザーが
+    /// 「危険判定をミスっても catastrophic な事故にならない」ことを保証する。
+    ///
+    /// 検出カテゴリ:
+    /// 1. **権限昇格** (`sudo` を command position で)
+    /// 2. **リモートコード実行** (`curl|sh`, `bash <(curl)`, `wget|sh` 等)
+    /// 3. **catastrophic recursive delete** (`rm -[rRfF...]` で root/home/wildcard)
+    /// 4. **raw disk / filesystem 破壊** (`dd of=/dev/...`, `mkfs*`, `diskutil eraseDisk`)
+    /// 5. **system path への破壊的権限変更** (`chmod -R` / `chown -R` on / /System /usr /etc)
+    /// 6. **fork bomb**
+    ///
+    /// 範囲拡大は実害ベースで慎重に: 「あと 1 つ追加するか」迷ったらまずは
+    /// LLM 判断 (`requires_approval`) に委ねるのが筋。
+    private static let alwaysDangerousPatterns: [(NSRegularExpression, String)] = {
+        let raw: [(String, String)] = [
+            // 1. sudo / su / doas: 権限昇格は command position に出るときだけ
+            //    検出 (`echo sudo` のような benign literal を誤検知しない)。
+            //    command position = 文字列の先頭、`;` `&` `|` `&&` `||` の直後、
+            //    `bash -c "..."` のような shell wrapper の引用符直後。
+            //    `env FOO=bar sudo` 等の env プレフィックスは 3 形態
+            //    (un-quoted / double-quoted / single-quoted) を許容する。
+            //    例: `env "FOO=bar" sudo` / `env 'FOO=bar' sudo` も拾う。
+            (
+                #"(?i)(?:^|[;&|]|`|\$\(|[\"'])\s*(?:env\s+(?:(?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*')\s+)+)*(?:sudo|doas|pkexec|su)(\s|$)"#,
+                "Privilege escalation (`sudo` / `su` / `doas` / `pkexec`) — must be approved explicitly even in auto mode."
+            ),
+            // 2. リモートコード実行: `curl ... | sh`, `wget ... | bash`,
+            //    `bash <(curl ...)`, `eval "$(curl ...)"`, `source <(curl ...)`,
+            //    `. <(curl ...)` 等。パイプ先が sh/bash/zsh/python/ruby/node
+            //    なら危険。
+            (
+                #"(?i)(?:curl|wget|fetch)\s+[^|]*\|\s*(?:sh|bash|zsh|python|ruby|node|perl)(\s|$)"#,
+                "Remote code execution (download piped into shell interpreter) — must be approved."
+            ),
+            (
+                #"(?i)(?:bash|sh|zsh)\s+<\s*\(\s*(?:curl|wget|fetch)"#,
+                "Remote code execution via process substitution (`<(curl ...)`) — must be approved."
+            ),
+            // `eval "$(curl ...)"`, `eval $(curl ...)` のような command
+            // substitution + eval の組み合わせ。`source <(curl ...)` /
+            // `. <(curl ...)` も同類 (任意コードを current shell で実行する)。
+            // `eval` / `source` / `.` (dot command) を全部カバーする。
+            (
+                #"(?i)(?:^|[\s;&|])\s*(?:eval|source|\.)\s+[^;&|]*(?:\$\(\s*(?:curl|wget|fetch)|<\s*\(\s*(?:curl|wget|fetch))"#,
+                "Remote code execution via `eval`/`source`/`.` of `curl`/`wget` output — must be approved."
+            ),
+            // 3. rm -rf 破壊的: フラグ束に `r` と `f` が両方含まれるパターンを
+            //    順序非依存で検出 (`-rf` / `-fr` / `-rfv` / `-Rfv` 全てマッチ)。
+            //    target は root / home / wildcard。`rm -rf path/under/repo` は
+            //    誤検知させない。
+            (
+                #"(?i)\brm\s+(?:-\S*r\S*f\S*|-\S*f\S*r\S*)\b[^|;&]*\s+(/|/\*|~|~/?\*?|\$HOME|\$\{HOME\})(\s|$)"#,
+                "Catastrophic recursive delete (`rm -rf` of /, ~, or $HOME) — must be approved."
+            ),
+            // 4. raw disk / filesystem 破壊系
+            (
+                #"(?i)\bdd\s+[^|;&]*\bof=/dev/"#,
+                "Raw disk write via `dd of=/dev/...` — must be approved."
+            ),
+            (
+                #"(?i)\bmkfs(?:\.[a-z0-9]+)?\b"#,
+                "Filesystem creation (`mkfs`) — must be approved."
+            ),
+            (
+                #"(?i)\bdiskutil\s+(?:eraseDisk|eraseVolume|secureErase|partitionDisk|reformat)\b"#,
+                "Disk destruction via `diskutil eraseDisk` etc. — must be approved."
+            ),
+            // 5. system path への recursive 権限変更
+            (
+                #"(?i)\b(?:chmod|chown|chgrp)\s+(?:-\S*[rR]\S*\s+)+[^|;&]*?\s(/|/System|/usr|/etc|/Library|/bin|/sbin|/private)(?:\s|/|$)"#,
+                "Recursive permission/ownership change on a system path — must be approved."
+            ),
+            // 6. fork bomb: `:(){ :|:& };:` 系の自己増殖関数。簡略マッチ。
+            (
+                #":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"#,
+                "Fork bomb pattern — must be approved."
+            )
+        ]
+        return raw.compactMap { pattern, reason in
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (regex, reason)
+        }
+    }()
+
+    /// `bash -c "..."` / `sh -c "..."` / `zsh -c "..."` の引用符内側を抽出
+    /// して再帰的に deny-list を適用するための簡易パターン検出。child shell
+    /// launcher 経由の bypass を抑える。shell parser を完全実装するわけ
+    /// ではない最小限の防衛で、引用符が複数あったり escape が複雑な場合は
+    /// 最初のシングル/ダブルクォート間だけ拾う。それでも `bash -c 'sudo ls'`
+    /// / `sh -c "rm -rf /"` のような典型的な bypass は塞げる。
+    ///
+    /// env プレフィックスは top-level sudo regex と同じ文法で対応する:
+    /// POSIX 変数名 (`[_A-Za-z][_A-Za-z0-9]*`) を 1 個以上、env ブロック自体
+    /// は 0..1 個、各代入は un-quoted / double-quoted / single-quoted の
+    /// 3 形態を許容。これで `env A=1 B=2 bash -c "sudo ls"` /
+    /// `env "FOO=bar" bash -c "sudo ls"` などをカバーする。
+    private static let childShellWrapperRegex: NSRegularExpression? = {
+        try? NSRegularExpression(pattern: #"(?i)\b(?:env\s+(?:(?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*')\s+)+)?(?:bash|sh|zsh|fish|ksh)\s+(?:-[a-z]*c)\s+(?:'([^']*)'|"([^"]*)")"#)
+    }()
+
+    /// command 文字列を Unicode 正規化し、不可視・zero-width 文字を取り除いた
+    /// 正規化版を返す。`s\u{200B}udo` / `s\u{FEFF}udo` のような bypass を防ぐ。
+    /// NFKC は `sudo` ⇔ `ｓｕｄｏ` (全角) のような互換正規化も含むので、
+    /// shell が解釈するフォームに近い形で deny-list を当てられる。
+    private static func normalizeForDangerCheck(_ command: String) -> String {
+        let nfkc = command.precomposedStringWithCompatibilityMapping
+        var result = ""
+        result.reserveCapacity(nfkc.count)
+        for scalar in nfkc.unicodeScalars {
+            // Cf (Format) カテゴリ全部除去 → BiDi 制御 / zero-width 系を消す
+            if scalar.properties.generalCategory == .format { continue }
+            // 個別 zero-width / 非表示 (NBSP 等は除外しない、shell が扱える可能性)
+            if scalar.value == 0xFEFF { continue } // BOM
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
+    /// command 文字列が `alwaysDangerousPatterns` のどれかに該当すれば理由を
+    /// 返す。auto モードでも承認 UI を強制発動するための判定。誤検知より
+    /// false negative (= 危険なのに通す) のリスクを優先するので、パターンは
+    /// 厳密目に書いてある。
+    ///
+    /// - Step 1: 文字列を NFKC + zero-width strip で正規化
+    /// - Step 2: top-level deny-list 適用
+    /// - Step 3: child shell wrapper (`bash -c '...'`) を検出したら、引用符
+    ///   内部を再帰的に deny-list に通す (`bash -c "sudo ls"` 等の bypass を塞ぐ)
+    private static func alwaysDangerousReason(forCommand command: String) -> String? {
+        let normalized = normalizeForDangerCheck(command)
+        if let reason = matchTopLevelDangerPattern(normalized) {
+            return reason
+        }
+        // Child shell wrapper の引用符内側を 1 階層だけ再帰チェック。
+        if let wrapperRegex = childShellWrapperRegex {
+            let nsString = normalized as NSString
+            let range = NSRange(location: 0, length: nsString.length)
+            for match in wrapperRegex.matches(in: normalized, range: range) {
+                for groupIdx in 1 ..< match.numberOfRanges {
+                    let r = match.range(at: groupIdx)
+                    guard r.location != NSNotFound else { continue }
+                    let inner = nsString.substring(with: r)
+                    if let innerReason = matchTopLevelDangerPattern(inner) {
+                        return "(via child shell): \(innerReason)"
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func matchTopLevelDangerPattern(_ command: String) -> String? {
+        let range = NSRange(command.startIndex ..< command.endIndex, in: command)
+        for (regex, reason) in alwaysDangerousPatterns {
+            if regex.firstMatch(in: command, range: range) != nil {
+                return reason
+            }
+        }
+        return nil
+    }
+
     private static func runRunCommand(arguments: [String: Any]) async -> String {
         guard let command = (arguments["command"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty
@@ -943,34 +1150,66 @@ enum BuiltinWriteTools {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
 
+        // **承認要否の 3 段階判断 (auto モード対応)**:
+        // 1. **コード側 deny-list (最強)**: `sudo` / `rm -rf /` / fork bomb は
+        //    LLM 判断 / mode に関わらず必ず承認 UI を出す
+        // 2. **mode**: `.command` 以下では常に承認 (= LLM 判断を無視して
+        //    `requires_approval: true` 扱い)。`.autoCommand` でのみ LLM 判断
+        //    に従う
+        // 3. **LLM judgment**: `requires_approval: true` を LLM が指定したら
+        //    承認 UI を出す
+        let denyListReason = alwaysDangerousReason(forCommand: command)
+        let mode = sessionMode(from: arguments)
+        let llmRequestedApproval = (arguments["requires_approval"] as? Bool) ?? false
+        let needsApproval: Bool
+        let approvalReasonNote: String?
+        if let reason = denyListReason {
+            needsApproval = true
+            approvalReasonNote = "Forced by code-level deny-list: \(reason)"
+        } else if mode == .autoCommand {
+            needsApproval = llmRequestedApproval
+            approvalReasonNote = llmRequestedApproval
+                ? "LLM marked this command as potentially dangerous (requires_approval=true)."
+                : nil
+        } else {
+            needsApproval = true
+            approvalReasonNote = nil // .command モードのデフォルト挙動
+        }
+
         // 承認パネル: 「コマンド + cwd + timeout」の 3 点を簡潔に提示する。
-        // codex レビュー Low-5 対応: 改行・制御文字を含む command で UI が
-        // 崩れたり、`\r` で上書きされて実コマンドとの差分が見落とされない
-        // ように、表示用文字列は制御文字を可視化したものに差し替える。
+        // 改行・制御文字を含む command で UI が崩れたり、`\r` で上書きされて
+        // 実コマンドとの差分が見落とされないように、表示用文字列は制御文字を
+        // 可視化したものに差し替える。
         // `resolvedCommand` (パネル上部のメイン表示) は 1 行に圧縮、
         // `detail` (折り畳まれた詳細) は複数行 OK だが制御文字は同じく可視化。
-        let displayCommandSingleLine = sanitizeForApprovalDisplay(
-            command,
-            singleLine: true,
-            maxChars: runCommandApprovalSingleLineMax
-        )
-        let displayCommandMultiLine = sanitizeForApprovalDisplay(
-            command,
-            singleLine: false,
-            maxChars: runCommandApprovalDetailMax
-        )
-        let approved = await WriteApprovalService.shared.requestApproval(
-            sessionID: ctx.sessionID,
-            turnID: ctx.turnID,
-            toolName: "run_command",
-            title: "run command",
-            summary: "Run shell command in \(cwdURL.path)",
-            detail: "Command:\n\(displayCommandMultiLine)\n\n"
-                + "Working directory: \(cwdURL.path)\nTimeout: \(timeoutSec)s",
-            resolvedCommand: displayCommandSingleLine
-        )
-        if !approved {
-            return "Error: user rejected the command execution"
+        if needsApproval {
+            let displayCommandSingleLine = sanitizeForApprovalDisplay(
+                command,
+                singleLine: true,
+                maxChars: runCommandApprovalSingleLineMax
+            )
+            let displayCommandMultiLine = sanitizeForApprovalDisplay(
+                command,
+                singleLine: false,
+                maxChars: runCommandApprovalDetailMax
+            )
+            var detail = "Command:\n\(displayCommandMultiLine)\n\n"
+                + "Working directory: \(cwdURL.path)\nTimeout: \(timeoutSec)s"
+            if let note = approvalReasonNote {
+                detail += "\n\nApproval reason: \(note)"
+            }
+            let approved = await WriteApprovalService.shared.requestApproval(
+                sessionID: ctx.sessionID,
+                turnID: ctx.turnID,
+                toolName: "run_command",
+                title: "run command",
+                summary: "Run shell command in \(cwdURL.path)",
+                detail: detail,
+                resolvedCommand: displayCommandSingleLine
+            )
+            if !approved {
+                return "Error: user rejected the command execution"
+            }
         }
 
         // 実行: `ShellHelper.runShell` の timeout 経路に流す。SIGTERM → 3 秒猶予
@@ -986,8 +1225,9 @@ enum BuiltinWriteTools {
             // 起動前のセットアップ失敗 (pipe / spawnattr / posix_spawn / fcntl)。
             // ENOENT は `command` の typo / PATH 不在で頻発するので、原因の
             // 切り分けがつくよう strerror と code 番号を併記し、「LLM が次に
-            // 何をすべきか」のヒント (PATH / cwd の確認) も付ける
-            // (codex 3rd round Low 指摘で wait 失敗と区別する)。
+            // 何をすべきか」のヒント (PATH / cwd の確認) も付ける。
+            // wait 失敗は別 catch で文言を分けて、「launch error / wait error」
+            // の区別を保つ。
             let errnoMsg = String(cString: strerror(code))
             return "Error: failed to launch command (errno \(code): \(errnoMsg)). "
                 + "Check that the command name is correct and on PATH, "

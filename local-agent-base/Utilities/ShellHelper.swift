@@ -42,13 +42,12 @@ private final class AtomicPid: @unchecked Sendable {
 }
 
 /// 子プロセスのライフサイクル状態を **1 つのロック** で原子的に管理する
-/// state machine (codex 3rd round Medium 指摘の修正)。旧実装は `reapedFlag`
-/// / `killedFlag` / `timedOutFlag` の 3 個の AtomicBool を別々に持っていて、
-/// timeout task が「reaped を読む → timedOut を立てる」の間に wait task が
-/// reaped を立てる race window があり、正常終了を `timedOut: true` と誤報
-/// しうる構造だった。3 つを 1 つのロック下にまとめ、`tryStartTimeoutKill`
-/// / `tryStartCancelKill` / `markReaped` をそれぞれ atomic transition に
-/// することで race を完全に閉じる。
+/// state machine。reaped / killing / timedOut の 3 状態を別ロックに分けると
+/// 「timeout task が reaped を読む → timedOut を立てる」の間に wait task が
+/// reaped を立てる race window が生じ、正常終了を `timedOut: true` と誤報
+/// しうる。1 つのロック下にまとめて `tryStartTimeoutKill` /
+/// `tryStartCancelKill` / `markReaped` を atomic transition にすることで
+/// race を完全に閉じる。
 ///
 /// 状態遷移の許可規則:
 /// - `tryStartTimeoutKill`: reaped でも killing でもないときだけ通る
@@ -56,7 +55,7 @@ private final class AtomicPid: @unchecked Sendable {
 /// - `tryStartCancelKill`: reaped でも killing でもないときだけ通る
 /// - `markReaped`: いつでも reaped にできる (= waitpid が真であることを
 ///   呼び出し側が保証している前提)
-/// - `isReaped`: asyncAfter SIGKILL で「再利用 PID 誤爆」を防ぐ判定に使う
+/// - `isReaped`: SIGKILL escalation で「再利用 PID 誤爆」を防ぐ判定に使う
 private final class ProcessLifecycle: @unchecked Sendable {
     private let lock = NSLock()
     private var reaped = false
@@ -107,13 +106,14 @@ private final class ProcessLifecycle: @unchecked Sendable {
 
     /// SIGKILL に escalate すべきか判定する。kill 経路に入ってから
     /// `graceSec` 秒経過していて、まだ reap されてないなら true。
-    /// **重要 (codex 4th round High 指摘)**: 旧実装の `asyncAfter` SIGKILL は
-    /// `isReaped` 判定と `killpg` が別 critical section だったため、reap 直後
-    /// の PID 再利用で **無関係プロセスを誤爆 SIGKILL する** TOCTOU race が
-    /// あった。この関数は wait task の WNOHANG poll loop から呼ばれ、true を
-    /// 返した直後の SIGKILL は **同じ wait task の loop 内で** 即時に
-    /// 「子は reap 前」を保証している (= まだ waitpid が成功してない、=
-    /// pid は再利用前) なので、誤爆経路を構造的に排除する。
+    ///
+    /// この関数は wait task の WNOHANG poll loop から呼ばれ、true を返した
+    /// 直後の SIGKILL は **同じ wait task の loop 内で** 即時に「子は reap
+    /// 前」を保証している (= まだ waitpid が成功してない、= pid は OS の
+    /// 再利用枠に入る前)。`asyncAfter` で SIGKILL を予約する旧設計は
+    /// `isReaped` 判定と `killpg` 呼び出しが別 critical section になって
+    /// PID 再利用 TOCTOU で無関係プロセスを誤爆殺すリスクがあったが、
+    /// この設計はその経路を構造的に排除する。
     func shouldEscalateToSIGKILL(graceSec: TimeInterval) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !reaped, let start = killStartedAt else { return false }
@@ -121,18 +121,17 @@ private final class ProcessLifecycle: @unchecked Sendable {
     }
 }
 
-/// `ShellHelper.run` / `runShell` から throw されるエラー型 (codex 3rd round
-/// Low 指摘の修正)。「子の起動に失敗した」と「子は起動したが reaping で
-/// 失敗した」を呼び出し側で区別できるよう、case を分ける。
-/// 旧実装は両方 `POSIXError` で throw していたため、`run_command` 側で
-/// 「launch failed」と一律エラー文言になり調査の向き先が誤っていた。
+/// `ShellHelper.run` / `runShell` から throw されるエラー型。「子の起動に
+/// 失敗した」と「子は起動したが reaping で失敗した」を呼び出し側で区別
+/// できるよう case を分ける。`POSIXError` 単一型で投げると `run_command`
+/// 側で launch / wait の両方が「launch failed」と一律エラー文言になり、
+/// 原因切り分けが効かない。
 ///
 /// `LocalizedError` を実装して `error.localizedDescription` を意味のある
-/// 文字列にする (codex 4th round Low 指摘): 既存の generic catch 経路
-/// (`BuiltinShellTools` / `RepoService` / `SlashCommandService`) で
-/// `error.localizedDescription` を表示する箇所が多く、`LocalizedError`
-/// 未実装だと「The operation couldn't be completed.」相当に落ちて UX が
-/// 後退してしまう。
+/// 文字列にする。既存の generic catch 経路 (`BuiltinShellTools` /
+/// `RepoService` / `SlashCommandService`) で `error.localizedDescription`
+/// を表示する箇所が多く、未実装だと「The operation couldn't be
+/// completed.」相当に落ちて UX が後退する。
 enum ShellHelperError: Error, LocalizedError {
     /// 起動前のセットアップ失敗 (pipe 作成失敗 / spawnattr 設定失敗 /
     /// posix_spawn 失敗 / fcntl 失敗など)。errno は POSIX 値。
@@ -179,13 +178,12 @@ enum ShellHelper {
     /// `Foundation.Process` は spawn 後に `setpgid` する API を一切公開して
     /// いないため、`gradlew` (JVM が子プロセスを多数 fork) / `npm` (build
     /// script を fork) のようなコマンドで親 zsh を SIGKILL しても子孫が
-    /// 孤児化して resource を握り続ける問題があった (codex レビュー High-2)。
-    /// `posix_spawn` + `POSIX_SPAWN_SETPGROUP` で新規 PG を作って起動する
-    /// ことで、`killpg(pid, SIG)` で子孫まとめて殺せる。
+    /// 孤児化して resource を握り続ける。`posix_spawn` +
+    /// `POSIX_SPAWN_SETPGROUP` で新規 PG を作って起動することで、
+    /// `killpg(pid, SIG)` で子孫まとめて殺せる。
     ///
-    /// `Task.cancel` が伝播した時も同じ TERM→KILL 経路を通る (codex レビュー
-    /// Medium-4)。turn を cancel した時に shell コマンドが裏で走り続ける
-    /// 旧挙動を解消する。
+    /// `Task.cancel` が伝播した時も同じ TERM→KILL 経路を通る。turn を
+    /// cancel した時に shell コマンドが裏で走り続ける挙動を避ける。
     static func run(
         executable: String,
         arguments: [String],
@@ -195,20 +193,20 @@ enum ShellHelper {
         timeoutSeconds: Int? = nil,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> ShellResult {
-        // SIGPIPE 保護 (Medium-5 指摘): 子プロセスが死んだ直後に親側 stdin
-        // writer が `write` を続けると SIGPIPE が飛んでくる。SwiftUI/Foundation
-        // アプリは通常 SIG_IGN だが、明示的に保護してプロセス全体クラッシュ
-        // を防ぐ。idempotent なので毎回呼んでよい。
+        // SIGPIPE 保護: 子プロセスが死んだ直後に親側 stdin writer が `write`
+        // を続けると SIGPIPE が飛んでくる。SwiftUI/Foundation アプリは通常
+        // SIG_IGN だが、明示的に保護してプロセス全体クラッシュを防ぐ。
+        // idempotent なので毎回呼んでよい。
         signal(SIGPIPE, SIG_IGN)
 
         let outputBuffer = OutputBuffer()
-        // 子プロセスのライフサイクル状態を 1 つのロックで原子的に管理する
-        // (codex 3rd round Medium 指摘): 旧実装の `reapedFlag` / `killedFlag`
-        // / `timedOutFlag` の 3 別ロックは「reaped を読む → timedOut を立てる」
-        // の間に wait task が reaped を立てる race window があり、正常終了を
-        // `timedOut: true` と誤報しうる構造だった。`tryStartTimeoutKill` /
-        // `tryStartCancelKill` / `markReaped` を atomic transition にする
-        // ことで、reap 済みなら timedOut にできないことをコード上で保証する。
+        // 子プロセスのライフサイクル状態を 1 つのロックで原子的に管理する。
+        // reaped / killing / timedOut を別ロックに分けると「reaped を読む →
+        // timedOut を立てる」の間に wait task が reaped を立てる race window
+        // が生じ、正常終了を `timedOut: true` と誤報しうる。
+        // `tryStartTimeoutKill` / `tryStartCancelKill` / `markReaped` を
+        // atomic transition にすることで「reap 済みなら timedOut にできない」
+        // をコード上で保証する。
         let lifecycle = ProcessLifecycle()
         let pidHolder = AtomicPid()
 
@@ -268,11 +266,11 @@ enum ShellHelper {
         }
         defer { posix_spawn_file_actions_destroy(&fa) }
 
-        // **戻り値を検証** (codex 4th round Medium 指摘): dup2 / addclose /
-        // addchdir_np が失敗するとそれぞれ「stdout/stderr が merge されない」
-        // 「親 end が child に残って EOF が来ない」「cwd が変わらないまま別
-        // ディレクトリで実行される」といった launch 契約違反を引き起こす。
-        // 全 add 失敗を `ShellHelperError.launchFailed` で fail-fast する。
+        // **戻り値を検証**: dup2 / addclose / addchdir_np が失敗すると
+        // それぞれ「stdout/stderr が merge されない」「親 end が child に
+        // 残って EOF が来ない」「cwd が変わらないまま別ディレクトリで
+        // 実行される」といった launch 契約違反を引き起こす。全 add 失敗を
+        // `ShellHelperError.launchFailed` で fail-fast する。
         let fileActionResults: [Int32] = [
             posix_spawn_file_actions_adddup2(&fa, outFDs[1], STDOUT_FILENO),
             posix_spawn_file_actions_adddup2(&fa, outFDs[1], STDERR_FILENO),
@@ -291,7 +289,7 @@ enum ShellHelper {
         if let wd = workingDirectory {
             // macOS 10.15+ で利用可。Package.swift の deployment target は
             // .macOS(.v15) なので問題なし。SDK 26.0 で deprecated 警告が
-            // 付くが当面は使い続けて問題ない (codex 4th round 補足)。
+            // 付くが当面は使い続けて問題ない。
             chdirResult = posix_spawn_file_actions_addchdir_np(&fa, wd.path)
         }
         let firstFailure = (fileActionResults + stdinFileActionResults + [chdirResult])
@@ -359,11 +357,11 @@ enum ShellHelper {
         let outReadFD = outFDs[0]
         let stdinWriteFD = stdinFDs?[1]
 
-        // **fcntl 検証は stdin writer 起動より「前」にやる** (codex 3rd round
-        // Medium 指摘): writer queue が `write/close` する fd を、失敗パスで
-        // 親も同時に close すると「二重 close + fd 再利用 race」になる。
-        // writer を起動する前に fcntl 成否を確定させ、失敗時は writer を
-        // 起動しないことで親が単独で fd 所有権を持つ形にする。
+        // **fcntl 検証は stdin writer 起動より「前」にやる**: writer queue が
+        // `write/close` する fd を失敗パスで親も同時に close すると「二重
+        // close + fd 再利用 race」になる。writer を起動する前に fcntl 成否
+        // を確定させ、失敗時は writer を起動しないことで親が単独で fd 所有
+        // 権を持つ形にする。
         //
         // `O_NONBLOCK` 化は reader Task の cancellation に必須 (failed→reader
         // が blocking のまま orphan になる)。
@@ -373,12 +371,11 @@ enum ShellHelper {
             // 子プロセスはまだ生きてるので殺す。pid 設定済みなので killpg 可。
             _ = killpg(pid, SIGKILL)
             close(outReadFD)
-            // writer はまだ起動してないので親が直接 close してよい (codex 3rd
-            // round Medium 指摘の race を完全回避)。
+            // writer はまだ起動してないので親が直接 close してよい (二重 close
+            // race を完全回避)。
             if let writeFD = stdinWriteFD { close(writeFD) }
-            // 同期 waitpid で zombie を必ず回収する。`EINTR` 再試行を入れる
-            // (codex 3rd round Medium 指摘): signal で中断されると loop なし
-            // では reap 漏れが起きる。
+            // 同期 waitpid で zombie を必ず回収する。signal で中断された
+            // ケースに備えて `EINTR` 再試行を入れる。
             var status: Int32 = 0
             while true {
                 let r = waitpid(pid, &status, 0)
@@ -389,16 +386,15 @@ enum ShellHelper {
         }
 
         // PG 全体に SIGTERM だけを送る。SIGKILL escalation は **wait task の
-        // WNOHANG poll loop 内** でやる (codex 4th round High 指摘の根治)。
+        // WNOHANG poll loop 内** でやる。
         //
-        // 旧実装は「SIGTERM → asyncAfter で 3 秒後 SIGKILL」だったが、
-        // `asyncAfter` 内の `if isReaped { return }` 判定と実際の `killpg`
-        // 呼び出しが別 critical section だったため:
+        // `asyncAfter` で 3 秒後の SIGKILL を予約する旧設計は、`isReaped`
+        // 判定と実際の `killpg` 呼び出しが別 critical section だったため:
         //   1. asyncAfter 起動 → `isReaped == false` を読む
-        //   2. ⚡ 別スレッドで wait task が `markReaped()` ⚡
+        //   2. 別スレッドで wait task が `markReaped()`
         //   3. OS が pid を別プロセスへ再利用
-        //   4. asyncAfter が `killpg(reused_pid, SIGKILL)` → **誤爆**
-        // という TOCTOU race が残っていた。
+        //   4. asyncAfter が `killpg(reused_pid, SIGKILL)` → 誤爆
+        // という TOCTOU race を持っていた。
         //
         // 新実装は wait task が WNOHANG poll ループで子の状態を監視しており、
         // grace period 経過 + 未 reap を **同じループ反復内で** 確認してから
@@ -413,7 +409,7 @@ enum ShellHelper {
         // timeout 監視: 指定秒数経過したら timedOut の atomic transition を
         // 試行し、成功したら kill。`lifecycle.tryStartTimeoutKill` が「reaped
         // でも killing でもない」ときだけ true を返すので、誤検知 race は
-        // 完全に塞がれる (codex 3rd round Medium 指摘)。
+        // 完全に塞がれる。
         let timeoutTask: Task<Void, Never>? = timeoutSeconds.flatMap { secs in
             guard secs > 0 else { return nil }
             let nanos = UInt64(secs) * 1_000_000_000
@@ -427,9 +423,8 @@ enum ShellHelper {
 
         // stdin: pipe write end へ background queue で書き込み + close。
         // **fcntl 検証通過後に起動** することで、失敗パスでの fd 二重 close を
-        // 構造的に排除している (codex 3rd round Medium 指摘)。
-        // パイプバッファ (16〜64KB) を超える payload で同期 write がブロック
-        // しても、親 Task は read/wait に集中できる。
+        // 構造的に排除している。パイプバッファ (16〜64KB) を超える payload で
+        // 同期 write がブロックしても、親 Task は read/wait に集中できる。
         if let data = standardInput, let writeFD = stdinWriteFD {
             DispatchQueue.global(qos: .utility).async {
                 _ = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int in
@@ -456,18 +451,18 @@ enum ShellHelper {
         // 回す。子プロセスが exit したあと parent end は EOF を返すので、
         // ここがループから抜けたら「全出力取得済み」を意味する。
         //
-        // High-4 指摘の防護: Detached Task は親 Task の cancel が伝播しない
-        // ので、`Task.isCancelled` だけでは抜けられない。`O_NONBLOCK` で
-        // EAGAIN を返させて短い sleep で poll、cancel に追従できる構造にする。
+        // Detached Task は親 Task の cancel が伝播しないので、
+        // `Task.isCancelled` だけでは抜けられない。`O_NONBLOCK` で EAGAIN を
+        // 返させて短い sleep で poll、cancel に追従できる構造にする。
         let readerTask = Task<Void, Never>.detached {
             let bufSize = 4096
             var buf = [UInt8](repeating: 0, count: bufSize)
             // 前 chunk の末尾で「不完全な UTF-8 sequence」を持ち越すための
-            // carry buffer (codex 追加 Medium 指摘)。日本語 (3 byte) や絵文字
-            // (4 byte) は 1 文字が複数 byte で構成されるため、4KB 境界で
-            // sequence が分断されると `String(bytes:..., encoding: .utf8)` が
-            // nil を返して chunk 全体が落ちる。各 chunk 末尾で incomplete
-            // sequence を切り出して次 chunk に連結することで欠落を防ぐ。
+            // carry buffer。日本語 (3 byte) や絵文字 (4 byte) は 1 文字が
+            // 複数 byte で構成されるため、4KB 境界で sequence が分断される
+            // と `String(bytes:..., encoding: .utf8)` が nil を返して chunk
+            // 全体が落ちる。各 chunk 末尾で incomplete sequence を切り出し
+            // て次 chunk に連結することで欠落を防ぐ。
             var carry: [UInt8] = []
             while true {
                 let n = buf.withUnsafeMutableBufferPointer { ptr -> Int in
@@ -526,15 +521,14 @@ enum ShellHelper {
         let childPid = pid
         // waitpid 結果を表す内部 enum。`success(code)` が正規ルート、
         // `failed(errno)` は EINTR 以外の異常 (ECHILD = 子が既に reap 済み /
-        // 手動で reap された等) を表す。codex 追加 Medium 指摘で「異常時に
-        // exit 0 として握り潰している」のを直すため、明示的に分岐させる。
+        // 手動で reap された等) を表す。失敗を exit 0 として握り潰すと診断
+        // 不能になるので、呼び出し側へ伝播させるために明示的に分岐させる。
         enum WaitOutcome {
             case success(Int32)
             case failed(Int32)
         }
-        // **WNOHANG poll loop** (codex 4th round High 指摘の根治): 子の reap と
-        // SIGKILL 判定を同じループで実行することで、「reap 後の SIGKILL 誤爆」
-        // 経路を構造的に排除する。
+        // **WNOHANG poll loop**: 子の reap と SIGKILL 判定を同じループで
+        // 実行することで、「reap 後の SIGKILL 誤爆」経路を構造的に排除する。
         // - `WNOHANG` で waitpid を非ブロッキング化、50ms ごとに poll
         // - poll の合間に「kill 開始から grace 秒経過 + 未 reap」を確認、
         //   true なら SIGKILL を **同じ反復内で即** 発射 (= pid 再利用前)
@@ -599,7 +593,7 @@ enum ShellHelper {
             // Task.cancel が伝播した。子プロセス group を綺麗に殺す。
             // `lifecycle.tryStartCancelKill` が「reap 済みでも killing 中でも
             // ない」ときだけ true を返すので、timeout と onCancel が同時発火
-            // しても重複 kill は起きない (codex 3rd round Medium race の塞ぎ)。
+            // しても重複 kill は起きない。
             // pid 未取得 (= spawn 前にキャンセル) のときは no-op。
             guard lifecycle.tryStartCancelKill() else { return }
             killProcessGroup()
@@ -607,8 +601,8 @@ enum ShellHelper {
         // 子終了後は reader が EOF を引いて自然終了するのを待つ。
         // 万一 read が長時間返らないケース (= 何らかの異常) を考慮し、最大 5
         // 秒だけ join を待ってから諦める。これで `await readerTask.value` で
-        // 永久にブロックされて関数 return できないリスクを排除する (High-4 の
-        // 防御)。 bufer に取り損ねた末尾が出ても影響は限定的 (子は既に死亡済み)。
+        // 永久にブロックされて関数 return できないリスクを排除する。
+        // bufer に取り損ねた末尾が出ても影響は限定的 (子は既に死亡済み)。
         let readerJoinDeadlineNs: UInt64 = 5_000_000_000
         let joinResult = await withTaskGroup(of: Bool.self, returning: Bool.self) { group in
             group.addTask { await readerTask.value; return true }
@@ -638,8 +632,7 @@ enum ShellHelper {
 
         // waitpid 異常を呼び出し側へ伝播。ECHILD 等で握り潰すと「失敗を成功
         // として返す」ので診断不能になる。`waitFailed` 型は run_command 側で
-        // 「launch error / wait error」を区別したエラー文言を出すために使う
-        // (codex 3rd round Low 指摘の修正)。
+        // 「launch error / wait error」を区別したエラー文言を出すために使う。
         switch waitOutcome {
         case let .success(code):
             return ShellResult(
@@ -652,11 +645,11 @@ enum ShellHelper {
         }
     }
 
-    /// `runShell` の default timeout は 30 分。hung コマンド (auth 待ち / 永遠
-    /// にロック取得を試みる git / 詰まった gradle wrapper など) を全 caller
-    /// 共通で打ち切る安全弁 (Low-11 指摘)。明示的に長く要るケース (= 大規模
-    /// リポジトリの clone 等) では呼び出し側で `timeoutSeconds` を上書きする。
-    /// `nil` を渡すと完全無制限になるが、極力使わない。
+    /// `runShell` の default timeout は 30 分。hung コマンド (auth 待ち /
+    /// 永遠にロック取得を試みる git / 詰まった gradle wrapper など) を全
+    /// caller 共通で打ち切る安全弁。明示的に長く要るケース (= 大規模
+    /// リポジトリの clone 等) では呼び出し側で `timeoutSeconds` を上書き
+    /// する。`nil` を渡すと完全無制限になるが、極力使わない。
     static let runShellDefaultTimeoutSec = 1800
 
     /// バイト列の末尾にある「不完全な UTF-8 多バイトシーケンス」の長さを返す。
