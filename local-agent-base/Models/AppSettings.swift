@@ -93,6 +93,23 @@ struct AppSettings: Codable {
     /// 同時に壊してしまう。
     var defaultSessionMode: SessionMode
 
+    /// 1 セッション (= ChatSession 単位) で許可する `web_search` ツールの呼び出し
+    /// 回数上限。Gemini API は 1 リクエストあたり grounding 課金が発生する有償
+    /// サービスなので、LLM がループで暴走したときの実費被害を抑える上限として
+    /// 機能する。0 以下に設定すると web_search は事実上無効化される。
+    /// 環境変数 `GEMINI_API_KEY` が未設定なら、この上限とは別にツール側で
+    /// 「キー未設定」エラーを返してそもそも API を叩かない。
+    var webSearchMaxCallsPerSession: Int
+
+    /// `web_search` で叩く Gemini モデル ID。`generateContent` エンドポイントの
+    /// パスに埋め込まれる。default は公式の grounding 対応モデル一覧に載って
+    /// いる `gemini-2.5-flash`。新しいモデルを試したい時に書き換えられるが、
+    /// preview モデル (`*-preview`) は grounding の free 枠対象外で 429 が
+    /// 早期に返るケースが観測されているので注意。grounding 未対応モデルを
+    /// 指定すると `groundingChunks` が空のまま返ってきて、ツール側で
+    /// UNGROUNDED 警告付き出力にフォールバックする (= 安全側に倒れる)。
+    var webSearchModel: String
+
     /// ベンチマーク run のタグ。`stream_round` JSONL に `bench_slug` として乗る。
     /// 値を user message に混ぜると `user_bytes` 等の計測値を汚すので、別経路で
     /// 渡してログにだけ出す設計。`bench/` 配下のプロンプトを実行する前に
@@ -107,6 +124,25 @@ struct AppSettings: Codable {
     static let defaultEnableCodeAutoRAG = true
     static let defaultToolBenchmarkMode: ToolBenchmarkMode = .full
     static let defaultDefaultSessionMode: SessionMode = .explore
+    static let defaultWebSearchMaxCallsPerSession = 50
+    /// `gemini-2.5-flash` を default に採用。理由:
+    /// - 公式の grounding 対応モデル一覧に掲載されている安定版
+    ///   (https://ai.google.dev/gemini-api/docs/grounding)
+    /// - preview モデル (`*-preview`) は AI Studio のレート制限表示上は RPD が
+    ///   大きく見えても、grounding 経由で叩くと free tier だと 429
+    ///   RESOURCE_EXHAUSTED が早期に返るケースが実機で確認されている。
+    ///   free 枠の grounding 対象から外れている可能性が高く、billing 設定
+    ///   なしの運用には向かない
+    /// - 万一 grounding が外された / 動かなくなった場合も、UNGROUNDED 警告
+    ///   付き出力にフォールバックするので安全側に倒れる
+    ///
+    /// NOTE: Gemini API のレート制限値 (RPM / TPM / RPD) と grounding の課金
+    /// 構造 (free 枠 / 超過時単価) は Google が予告なく変更しうる。最新値は
+    /// AI Studio の「レート制限」ページと公式 pricing ドキュメントで確認する
+    /// こと。実用的に web_search を回したい場合は AI Studio で billing を
+    /// 有効化して Tier 1+ にするのが無難 (free tier だとモデル全体の RPD が
+    /// 厳しく、grounding 専用の free 枠も実質使えない構造)。
+    static let defaultWebSearchModel = "gemini-2.5-flash"
     static let defaultBenchSlug: String? = nil
 
     static var `default`: AppSettings {
@@ -121,6 +157,8 @@ struct AppSettings: Codable {
             enableCodeAutoRAG: defaultEnableCodeAutoRAG,
             toolBenchmarkMode: defaultToolBenchmarkMode,
             defaultSessionMode: defaultDefaultSessionMode,
+            webSearchMaxCallsPerSession: defaultWebSearchMaxCallsPerSession,
+            webSearchModel: defaultWebSearchModel,
             benchSlug: defaultBenchSlug
         )
     }
@@ -136,6 +174,8 @@ struct AppSettings: Codable {
         enableCodeAutoRAG: Bool,
         toolBenchmarkMode: ToolBenchmarkMode,
         defaultSessionMode: SessionMode,
+        webSearchMaxCallsPerSession: Int,
+        webSearchModel: String,
         benchSlug: String?
     ) {
         self.baseDirectory = baseDirectory
@@ -148,6 +188,8 @@ struct AppSettings: Codable {
         self.enableCodeAutoRAG = enableCodeAutoRAG
         self.toolBenchmarkMode = toolBenchmarkMode
         self.defaultSessionMode = defaultSessionMode
+        self.webSearchMaxCallsPerSession = webSearchMaxCallsPerSession
+        self.webSearchModel = webSearchModel
         self.benchSlug = benchSlug
     }
 
@@ -180,6 +222,19 @@ struct AppSettings: Codable {
             .flatMap { $0 } ?? Self.defaultToolBenchmarkMode
         defaultSessionMode = (try? c.decodeIfPresent(SessionMode.self, forKey: .defaultSessionMode))
             .flatMap { $0 } ?? Self.defaultDefaultSessionMode
+        webSearchMaxCallsPerSession = (try? c.decodeIfPresent(Int.self, forKey: .webSearchMaxCallsPerSession))
+            .flatMap { $0 } ?? Self.defaultWebSearchMaxCallsPerSession
+        // 空文字 / 空白だけでなく path injection 候補文字も decode 時点で弾いて
+        // default に救済する。`BuiltinWebSearchTool.isValidModelName` の runtime
+        // 検証と同じ判定を共有することで、不正値が memory に載らない。
+        let rawWebSearchModel = (try? c.decodeIfPresent(String.self, forKey: .webSearchModel))
+            .flatMap { $0 }?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let candidate = rawWebSearchModel, BuiltinWebSearchTool.isValidModelName(candidate) {
+            webSearchModel = candidate
+        } else {
+            webSearchModel = Self.defaultWebSearchModel
+        }
         // 空文字も nil 扱いに正規化 (settings.yaml で空文字を書いた場合の救済)。
         let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
             .flatMap { $0 }
@@ -197,6 +252,8 @@ struct AppSettings: Codable {
         case enableCodeAutoRAG = "enable_code_auto_rag"
         case toolBenchmarkMode = "tool_benchmark_mode"
         case defaultSessionMode = "default_session_mode"
+        case webSearchMaxCallsPerSession = "web_search_max_calls_per_session"
+        case webSearchModel = "web_search_model"
         case benchSlug = "bench_slug"
     }
 }

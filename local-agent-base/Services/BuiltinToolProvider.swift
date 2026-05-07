@@ -48,11 +48,13 @@ enum BuiltinToolProvider {
         return result
     }
 
-    /// 探索対象が無くても常に提供されるツール群 (システム情報系)。ローカル LLM は
-    /// 知識カットオフで現在日時を知らないので、`current_datetime` は target 未選択
-    /// チャットでも呼び出せるようにしておく。
+    /// 探索対象が無くても常に提供されるツール群。ローカル LLM の知識カットオフを
+    /// 補うために target 未選択チャットでも呼び出せる必要があるツール、つまり
+    /// 「ローカルパスに依存しない外部情報源」をここに置く。
+    /// - `current_datetime`: 現在日時 (training data lag 補正)
+    /// - `web_search`: live web 検索 (Gemini grounding 経由 / target 不要)
     static var alwaysOnTools: [MCPTool] {
-        [currentDatetimeTool]
+        [currentDatetimeTool, BuiltinWebSearchTool.tool]
     }
 
     static func alwaysOnToolDefinitions() -> [[String: Any]] {
@@ -261,6 +263,10 @@ enum BuiltinToolProvider {
         if fileToolNames.contains(toolName) { return .explore }
         // gh / git は `BuiltinShellTools` 側でサブコマンド allowlist が破壊操作を弾く。
         if toolName == "gh" || toolName == "git" { return .explore }
+        // web_search は外部 API 呼び出しだがローカル副作用は無いので explore から
+        // 許可する。コスト面の暴走防止は `web_search_max_calls_per_session` で
+        // セッション内回数を制限する経路に分離してある。
+        if toolName == BuiltinWebSearchTool.toolName { return .explore }
         // 局所書き込み: `.edit` 以上で許可。
         if ["Write", "Edit", "git_commit", "git_create_branch"].contains(toolName) {
             return .edit
@@ -299,6 +305,7 @@ enum BuiltinToolProvider {
         fileToolNames.contains(name)
             || BuiltinShellTools.handles(name)
             || BuiltinWriteTools.handles(name)
+            || BuiltinWebSearchTool.handles(name)
             || name == semanticSearchTool.name
             || name == currentDatetimeTool.name
     }
@@ -329,6 +336,8 @@ enum BuiltinToolProvider {
             raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
         } else if BuiltinWriteTools.handles(name) {
             raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
+        } else if BuiltinWebSearchTool.handles(name) {
+            raw = await BuiltinWebSearchTool.callTool(arguments: arguments)
         } else if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
             // Default 8 → 5: 観測 (`tool_call` JSONL 集計) で semantic_search が
