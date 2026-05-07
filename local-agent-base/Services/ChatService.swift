@@ -2001,51 +2001,67 @@ class ChatService: ObservableObject {
         toolCallHistory[turnID] = historyForTurn
     }
 
-    /// ファイルシステム / git 状態を変化させうるツールの名前。これらが走った
-    /// 後は dedup 履歴を一旦無効化して、同 args の `read_file` や `git` 系の
-    /// 再呼び出しを「重複」として誤抑止しないようにする。`didMutateState` で
-    /// 成功時のみ clear するか、保守的に失敗時も clear するかをツール毎に判定
-    /// する (例えば `git_commit` の失敗は pre-commit hook 経由で副作用がある
-    /// ことがあるので一律 clear)。MCP 側にも書き込みツールはありうるが、
-    /// こちらから動作を保証できないので builtin の既知集合だけホワイトリスト
-    /// 化する。
-    private static let mutatingToolNames: Set<String> = [
-        "Write",
-        "Edit",
-        "git_commit",
-        "git_create_branch",
-        "git_push",
-        "gh_pr_create",
+    /// ツール固有の属性 OptionSet。各 trait は **直交した** 軸を表す。
+    /// 旧実装は `mutatingToolNames` / `serializedToolNames` / `approvalToolNames`
+    /// の 3 つの近似集合で表現していたが、新ツール追加時に「3 集合のうちどこに
+    /// 何を入れるか」を毎回頭で取り直す必要があり、包含関係も明文化されて
+    /// いなかった。OptionSet 化で「`.mutating` で dedup 無効化、`.serial` で
+    /// 並列実行禁止、`.requiresApproval` で approval スロット注入」と単一
+    /// ソースで宣言できる。新ツールは `toolTraits` に 1 行追加するだけ。
+    struct ToolTrait: OptionSet {
+        let rawValue: Int
+        /// ファイルシステム / git 状態を変化させうる。dedup 履歴 invalidation
+        /// 対象 (`didMutateState` 経路で読まれる)。
+        static let mutating = ToolTrait(rawValue: 1 << 0)
+        /// 並列実行禁止。順序依存副作用 + approval スロット競合のいずれかで
+        /// serial lane 行きにする必要がある。
+        static let serial = ToolTrait(rawValue: 1 << 1)
+        /// 起動前にインライン承認 UI を出す (`WriteApprovalService` 経由)。
+        /// `_session_id` の自動注入対象。
+        static let requiresApproval = ToolTrait(rawValue: 1 << 2)
+    }
+
+    /// ツール名 → trait。**新ツール追加時はここに 1 行**。
+    /// `mutating` は同時に `serial` でもある (mutation は順序依存 + approval
+    /// スロット競合で並列化不可) が、明示的に両方書いて読みやすさを優先する。
+    /// `web_fetch` は `serial + requiresApproval` で `mutating` ではない
+    /// (外部読み取りなのでローカル状態は変えない) ことが OptionSet で自然に
+    /// 表現できる。
+    private nonisolated static let toolTraits: [String: ToolTrait] = [
+        "Write": [.mutating, .serial],
+        "Edit": [.mutating, .serial],
+        "git_commit": [.mutating, .serial, .requiresApproval],
+        "git_create_branch": [.mutating, .serial, .requiresApproval],
+        "git_push": [.mutating, .serial, .requiresApproval],
+        "gh_pr_create": [.mutating, .serial, .requiresApproval],
         // `run_command` は内容次第で何でも変えうる (rm, mv, build artifact 生成,
         // CI トリガー等)。dedup 履歴の invalidation を保守側に倒す。
-        "run_command"
+        "run_command": [.mutating, .serial, .requiresApproval],
+        // `web_fetch` は外部 URL を読むだけで mutating ではない。ただし
+        // approval 必須なので `WriteApprovalService.pending` の単一スロット
+        // 競合を避けるため serial。
+        "web_fetch": [.serial, .requiresApproval]
     ]
 
-    /// 並列実行を禁止するツール名集合。`mutatingToolNames` の superset。
-    /// 含まれるべきもの:
-    /// - mutating tools (順序依存の副作用 + approval スロット競合)
-    /// - approval 必須だが state mutation しないツール (`web_fetch` は外部 URL を
-    ///   読むだけだが `WriteApprovalService.pending` の単一スロットを使うので
-    ///   並列化すると承認 UI が壊れる)
-    /// `mutatingToolNames` を直接使って parallel/serial split していた旧実装は、
-    /// `web_fetch` のような non-mutating だが要承認なツールを表現できなかった。
-    /// dedup history invalidation は引き続き `mutatingToolNames` だけを参照する
-    /// ので、`web_fetch` 成功で `read_file` の重複抑止が崩れることは無い。
-    private static let serializedToolNames: Set<String> = mutatingToolNames.union(["web_fetch"])
+    /// `dedup history invalidation` 対象のツール名集合 (= `.mutating` を持つ)。
+    /// `didMutateState` から参照する。
+    private nonisolated static let mutatingToolNames: Set<String> = Set(
+        toolTraits.compactMap { $0.value.contains(.mutating) ? $0.key : nil }
+    )
 
-    /// Tools that surface an inline approval panel before any side effect /
-    /// external action. Used to inject `_session_id` so the approval can be
-    /// attributed to the right chat session. `nonisolated` because
+    /// 並列実行を禁止するツール名集合 (= `.serial` を持つ)。
+    /// `executeToolCalls` の parallel / serial split で参照する。
+    private nonisolated static let serializedToolNames: Set<String> = Set(
+        toolTraits.compactMap { $0.value.contains(.serial) ? $0.key : nil }
+    )
+
+    /// 承認 UI を出すツール名集合 (= `.requiresApproval` を持つ)。
+    /// `_session_id` の自動注入経路で参照する。`nonisolated` because
     /// `executeToolCalls` reads it from an `@Sendable` task closure that runs
     /// off the MainActor.
-    private nonisolated static let approvalToolNames: Set<String> = [
-        "git_commit",
-        "git_create_branch",
-        "git_push",
-        "gh_pr_create",
-        "run_command",
-        "web_fetch"
-    ]
+    private nonisolated static let approvalToolNames: Set<String> = Set(
+        toolTraits.compactMap { $0.value.contains(.requiresApproval) ? $0.key : nil }
+    )
 
     /// あるツール呼び出しが「実際にディスク / git 状態を変化させたか」判定する。
     /// 単純に `isMutating && !isError` だと `git_commit` の落とし穴に嵌る:
