@@ -110,6 +110,15 @@ struct AppSettings: Codable {
     /// UNGROUNDED 警告付き出力にフォールバックする (= 安全側に倒れる)。
     var webSearchModel: String
 
+    /// `web_fetch` ツールが `sandbox-exec` を介さずに curl を起動するのを許可
+    /// するかどうか。default は `false` (= sandbox-exec が無い / 失敗するなら
+    /// web_fetch 自体を unavailable にする fail-closed 方針)。
+    /// `true` にするのは「sandbox-exec が将来 macOS から完全削除されたが
+    /// それでも web_fetch を使いたい」上級者向けエスケープハッチ。プロセス
+    /// 単位の sandboxing が外れる代わりに、Swift 側の URL 検証 / SSRF block /
+    /// curl の引数ガード / 出力サニタイズだけが防御層になる。
+    var webFetchAllowUnsandboxed: Bool
+
     /// ベンチマーク run のタグ。`stream_round` JSONL に `bench_slug` として乗る。
     /// 値を user message に混ぜると `user_bytes` 等の計測値を汚すので、別経路で
     /// 渡してログにだけ出す設計。`bench/` 配下のプロンプトを実行する前に
@@ -143,6 +152,7 @@ struct AppSettings: Codable {
     /// 有効化して Tier 1+ にするのが無難 (free tier だとモデル全体の RPD が
     /// 厳しく、grounding 専用の free 枠も実質使えない構造)。
     static let defaultWebSearchModel = "gemini-2.5-flash"
+    static let defaultWebFetchAllowUnsandboxed = false
     static let defaultBenchSlug: String? = nil
 
     static var `default`: AppSettings {
@@ -159,6 +169,7 @@ struct AppSettings: Codable {
             defaultSessionMode: defaultDefaultSessionMode,
             webSearchMaxCallsPerSession: defaultWebSearchMaxCallsPerSession,
             webSearchModel: defaultWebSearchModel,
+            webFetchAllowUnsandboxed: defaultWebFetchAllowUnsandboxed,
             benchSlug: defaultBenchSlug
         )
     }
@@ -176,6 +187,7 @@ struct AppSettings: Codable {
         defaultSessionMode: SessionMode,
         webSearchMaxCallsPerSession: Int,
         webSearchModel: String,
+        webFetchAllowUnsandboxed: Bool,
         benchSlug: String?
     ) {
         self.baseDirectory = baseDirectory
@@ -190,6 +202,7 @@ struct AppSettings: Codable {
         self.defaultSessionMode = defaultSessionMode
         self.webSearchMaxCallsPerSession = webSearchMaxCallsPerSession
         self.webSearchModel = webSearchModel
+        self.webFetchAllowUnsandboxed = webFetchAllowUnsandboxed
         self.benchSlug = benchSlug
     }
 
@@ -235,6 +248,8 @@ struct AppSettings: Codable {
         } else {
             webSearchModel = Self.defaultWebSearchModel
         }
+        webFetchAllowUnsandboxed = (try? c.decodeIfPresent(Bool.self, forKey: .webFetchAllowUnsandboxed))
+            .flatMap { $0 } ?? Self.defaultWebFetchAllowUnsandboxed
         // 空文字も nil 扱いに正規化 (settings.yaml で空文字を書いた場合の救済)。
         let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
             .flatMap { $0 }
@@ -254,6 +269,7 @@ struct AppSettings: Codable {
         case defaultSessionMode = "default_session_mode"
         case webSearchMaxCallsPerSession = "web_search_max_calls_per_session"
         case webSearchModel = "web_search_model"
+        case webFetchAllowUnsandboxed = "web_fetch_allow_unsandboxed"
         case benchSlug = "bench_slug"
     }
 }

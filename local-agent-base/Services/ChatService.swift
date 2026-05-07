@@ -335,16 +335,21 @@ class ChatService: ObservableObject {
         case .command:
             return "Available capabilities: full read + write toolset, plus remote "
                 + "operations (git_push, gh_pr_create), live web lookups via web_search "
-                + "(Gemini-grounded Google Search; rate-limited per session), and "
+                + "(Gemini-grounded Google Search; rate-limited per session), web_fetch "
+                + "(approval-required URL fetch with sandbox + SSRF block + size cap), and "
                 + "arbitrary shell command execution (run_command). Every shell command "
-                + "surfaces an inline approval panel before running — pick `timeout_seconds` "
-                + "to fit the command's nature (default 300, builds typically 600-1800). "
+                + "and every web_fetch invocation surfaces an inline approval panel before "
+                + "running — pick `timeout_seconds` to fit the command's nature "
+                + "(default 300, builds typically 600-1800). "
                 + "Use run_command only when no more specific tool fits — prefer "
                 + "Write/Edit/git_* for file and git operations."
         case .autoCommand:
             return "Available capabilities: same as command mode (full read + write + "
-                + "shell + web_search), but `run_command` invocations that you mark as safe "
-                + "will execute without asking the user. Write / Edit are auto-approved as "
+                + "shell + web_search + web_fetch), but `run_command` invocations that you "
+                + "mark as safe will execute without asking the user. "
+                + "web_fetch STILL requires approval in this mode (every URL fetch the user "
+                + "must confirm) because it fans out to arbitrary remote hosts. "
+                + "Write / Edit are auto-approved as "
                 + "in other modes. `git_commit` / `git_create_branch` STILL require "
                 + "approval in this mode because git hooks (`pre-commit`, "
                 + "`commit-msg`, `post-checkout`) can run arbitrary code. "
@@ -1817,19 +1822,23 @@ class ChatService: ObservableObject {
             )
         }
 
-        // Split into a parallel lane (read-only / non-mutating) and a serial
-        // lane (mutating). Two reasons:
-        //   1. Approval-required tools (`git_commit`, `git_push`, ...) await
-        //      a single shared `WriteApprovalService.pending` slot. Running
-        //      them in parallel would let the second request overwrite the
-        //      first's `pending` while the first's continuation is still
+        // Split into a parallel lane (concurrency-safe) and a serial lane
+        // (must run one-at-a-time). Two reasons:
+        //   1. Approval-required tools (`git_commit`, `git_push`, `web_fetch`,
+        //      ...) await a single shared `WriteApprovalService.pending` slot.
+        //      Running them in parallel would let the second request overwrite
+        //      the first's `pending` while the first's continuation is still
         //      suspended.
         //   2. Mutating ops have order-dependent side effects (e.g.
         //      create_branch → push → pr_create) that the LLM emits in
         //      source order; preserving that order is the whole point of
         //      issuing them as separate tool calls.
-        let parallelCalls = toExecute.filter { !Self.mutatingToolNames.contains($0.name) }
-        let mutatingCalls = toExecute.filter { Self.mutatingToolNames.contains($0.name) }
+        // `serializedToolNames` is used here because it covers both kinds.
+        // `mutatingToolNames` (a strict subset) is reserved for dedup history
+        // invalidation — `web_fetch` should NOT invalidate dedup since it
+        // doesn't change local state.
+        let parallelCalls = toExecute.filter { !Self.serializedToolNames.contains($0.name) }
+        let serialCalls = toExecute.filter { Self.serializedToolNames.contains($0.name) }
 
         let runOne: @Sendable (ToolInvocation) async -> ToolOutcome = { call in
             let argsData = call.arguments.data(using: .utf8) ?? Data()
@@ -1979,10 +1988,12 @@ class ChatService: ObservableObject {
             }
         }
 
-        // Serial lane: each mutating call awaits the previous to complete so
-        // approval prompts queue up in source order and side effects layer
-        // predictably. The LLM emitted them in this order on purpose.
-        for call in mutatingCalls {
+        // Serial lane: each call awaits the previous to complete so approval
+        // prompts queue up in source order and side effects layer predictably.
+        // The LLM emitted them in this order on purpose. Includes both
+        // mutating tools and approval-required-but-non-mutating tools
+        // (e.g. `web_fetch`).
+        for call in serialCalls {
             let outcome = await runOne(call)
             applyOutcome(outcome)
         }
@@ -2010,16 +2021,30 @@ class ChatService: ObservableObject {
         "run_command"
     ]
 
-    /// Mutating tools that surface an inline approval panel before any side
-    /// effect. Used to inject `_session_id` so the approval can be attributed
-    /// to the right chat session. `nonisolated` because `executeToolCalls`
-    /// reads it from an `@Sendable` task closure that runs off the MainActor.
+    /// 並列実行を禁止するツール名集合。`mutatingToolNames` の superset。
+    /// 含まれるべきもの:
+    /// - mutating tools (順序依存の副作用 + approval スロット競合)
+    /// - approval 必須だが state mutation しないツール (`web_fetch` は外部 URL を
+    ///   読むだけだが `WriteApprovalService.pending` の単一スロットを使うので
+    ///   並列化すると承認 UI が壊れる)
+    /// `mutatingToolNames` を直接使って parallel/serial split していた旧実装は、
+    /// `web_fetch` のような non-mutating だが要承認なツールを表現できなかった。
+    /// dedup history invalidation は引き続き `mutatingToolNames` だけを参照する
+    /// ので、`web_fetch` 成功で `read_file` の重複抑止が崩れることは無い。
+    private static let serializedToolNames: Set<String> = mutatingToolNames.union(["web_fetch"])
+
+    /// Tools that surface an inline approval panel before any side effect /
+    /// external action. Used to inject `_session_id` so the approval can be
+    /// attributed to the right chat session. `nonisolated` because
+    /// `executeToolCalls` reads it from an `@Sendable` task closure that runs
+    /// off the MainActor.
     private nonisolated static let approvalToolNames: Set<String> = [
         "git_commit",
         "git_create_branch",
         "git_push",
         "gh_pr_create",
-        "run_command"
+        "run_command",
+        "web_fetch"
     ]
 
     /// あるツール呼び出しが「実際にディスク / git 状態を変化させたか」判定する。

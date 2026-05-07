@@ -36,12 +36,15 @@ enum BuiltinToolProvider {
     /// Static tool list. `semanticSearchTool` は条件付きで `dynamicTools(...)` 経由で
     /// 出し入れする。
     static var tools: [MCPTool] {
-        fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools
+        fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools + [BuiltinWebFetchTool.tool]
     }
 
     /// `semantic_search` を含めるかどうかは ChatService から有効状態を見て切り替える。
+    /// `web_fetch` は `.command` / `.autoCommand` でしか使えないが、tools[] への
+    /// 出し入れは ChatService 側の mode フィルタ (`allowedBuiltinNames`) に任せる。
     static func dynamicTools(includingSemanticSearch: Bool) -> [MCPTool] {
         var result = fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools
+        result.append(BuiltinWebFetchTool.tool)
         if includingSemanticSearch {
             result.append(semanticSearchTool)
         }
@@ -271,8 +274,10 @@ enum BuiltinToolProvider {
         if ["Write", "Edit", "git_commit", "git_create_branch"].contains(toolName) {
             return .edit
         }
-        // 外部公開を伴う操作 / 任意 shell 実行: `.command` 限定。
-        if ["git_push", "gh_pr_create", "run_command"].contains(toolName) {
+        // 外部公開を伴う操作 / 任意 shell 実行 / 任意 URL 取得: `.command` 限定。
+        // `web_fetch` は副作用無いが、外部ネットワークへの egress + 承認 UI を
+        // 必要とするため、explore 系よりもう一段強いモードに置く。
+        if ["git_push", "gh_pr_create", "run_command", BuiltinWebFetchTool.toolName].contains(toolName) {
             return .command
         }
         return nil
@@ -306,6 +311,7 @@ enum BuiltinToolProvider {
             || BuiltinShellTools.handles(name)
             || BuiltinWriteTools.handles(name)
             || BuiltinWebSearchTool.handles(name)
+            || BuiltinWebFetchTool.handles(name)
             || name == semanticSearchTool.name
             || name == currentDatetimeTool.name
     }
@@ -338,6 +344,8 @@ enum BuiltinToolProvider {
             raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
         } else if BuiltinWebSearchTool.handles(name) {
             raw = await BuiltinWebSearchTool.callTool(arguments: arguments)
+        } else if BuiltinWebFetchTool.handles(name) {
+            raw = await BuiltinWebFetchTool.callTool(arguments: arguments)
         } else if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
             // Default 8 → 5: 観測 (`tool_call` JSONL 集計) で semantic_search が

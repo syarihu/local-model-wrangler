@@ -370,8 +370,9 @@ enum BuiltinWebSearchTool {
     /// - chat テンプレ token (`<|...|>`) は可視文字 `*` で fence 化し、Qwen3 /
     ///   ChatML 系で `<|im_start|>` 等が会話境界として解釈されないようにする
     /// 完全な信頼境界にはならないが、prompt injection / 視覚 spoofing の表面積を
-    /// 大幅に減らす。
-    private static func sanitizeForLLM(_ raw: String) -> String {
+    /// 大幅に減らす。`BuiltinWebFetchTool` も同じ判定で外部 Web 由来文字列を
+    /// 無害化するため、access level は internal (= 同モジュール公開)。
+    static func sanitizeForLLM(_ raw: String) -> String {
         var cleaned = String(raw.unicodeScalars.filter { scalar in
             // 改行・タブだけは保持してフォーマットを壊さない
             if scalar == "\n" || scalar == "\t" || scalar == "\r" { return true }
