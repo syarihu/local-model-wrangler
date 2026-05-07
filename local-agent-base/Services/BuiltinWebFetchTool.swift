@@ -76,7 +76,9 @@ enum BuiltinWebFetchTool {
     /// Content-Length 依存で chunked / 嘘ヘッダだと突破されるので、これが本命。
     private static let maxBodyBytes = 5 * 1024 * 1024
     /// curl 側 backstop。`--max-filesize` は Content-Length が出ているレスポンス
-    /// だけ即時 abort できるので、補助的に同じ閾値を渡す。
+    /// だけ即時 abort できるので、補助的に同じ閾値を渡す。引数 string は **bytes
+    /// literal** (suffix 無し)。`--max-filesize 5000000` は 5,000,000 bytes であって
+    /// 5,000,000 KB ではない。curl は `K` / `M` suffix も受け付けるが本実装では使わない。
     private static let curlMaxFilesize = maxBodyBytes
     /// LLM に返す本文の最大文字数。8KB ASCII 換算。
     private static let maxOutputBodyChars = 8 * 1024
@@ -201,38 +203,53 @@ enum BuiltinWebFetchTool {
 
     // MARK: - Fetch loop
 
-    private static func fetchWithRedirects(
+    /// 初回 fetch に必要な前提を全て揃えた状態を表す中間 type。
+    /// `prepareInitialFetch` でこれを生成し、redirect ループは前提を信用して
+    /// 各 hop の SSRF 検証と curl 起動だけに集中する。
+    private struct PreparedFetch {
+        let approvalCtx: ApprovalContext
+        let sandboxState: WebFetchSandbox.State
+        let initial: SSRFResult
+    }
+
+    /// 「成功した PreparedFetch / LLM 向けエラー文字列」のどちらかを表す型。
+    /// `Result` を使うと `Failure: Error` 制約で String を直接持てないので、
+    /// 用途特化の internal enum で表現する。
+    private enum PrepareOutcome {
+        case ready(PreparedFetch)
+        case error(String)
+    }
+
+    /// approval context 取り出し → sandbox 利用可否 → 初回 SSRF 解決 → 承認 UI
+    /// までを一連の処理として責任分離する。各段階の失敗は早期 return で
+    /// 統一されたエラー文面 (LLM が再試行誘導されないよう deny は明示) に
+    /// 落ちる。成功時は `PreparedFetch` を返して redirect ループに引き渡す。
+    private static func prepareInitialFetch(
         initial: FetchTarget,
         arguments: [String: Any]
-    ) async -> String {
+    ) async -> PrepareOutcome {
         guard let approvalCtx = approvalContext(arguments: arguments) else {
-            return "Error: web_fetch には approval context (_session_id / _turn_id) が必要です。 "
-                + "ChatService 経由でのみ呼び出せます。"
+            return .error("Error: web_fetch には approval context (_session_id / _turn_id) が必要です。 "
+                + "ChatService 経由でのみ呼び出せます。")
         }
 
         // sandbox-exec の利用可否を early に判定。利用不可 + opt-in 無しなら
         // 即 fail-closed。承認 UI に進む前に弾くことで「承認したのに sandbox
         // 不在で動かなかった」混乱を避ける。
-        let sandboxState = await resolveSandboxState()
-        switch sandboxState {
-        case .unavailableAndNotAllowed:
-            return "Error: /usr/sbin/sandbox-exec が利用できないため web_fetch を拒否します。 "
+        let sandboxState = await WebFetchSandbox.resolveState()
+        if sandboxState == .unavailableAndNotAllowed {
+            return .error("Error: /usr/sbin/sandbox-exec が利用できないため web_fetch を拒否します。 "
                 + "settings.yaml の `web_fetch_allow_unsandboxed: true` を明示設定すれば "
-                + "Swift 側ガードのみで動作させることもできますが、推奨しません。"
-        default:
-            break
+                + "Swift 側ガードのみで動作させることもできますが、推奨しません。")
         }
 
-        // 初回 hop の DNS 解決 + SSRF 検証 (承認 UI に IP を出すため)。
         let resolveResult: SSRFResult
         do {
-            let addrs = try SSRFGuard.resolve(host: initial.host, port: initial.port)
-            _ = try SSRFGuard.validateAllPublic(host: initial.host, addresses: addrs)
-            resolveResult = SSRFResult(target: initial, addresses: addrs)
+            resolveResult = try validateAndResolve(target: initial)
         } catch let error as SSRFGuard.ResolveError {
-            return "Error: \(error.errorDescription ?? "DNS / SSRF 検証失敗")"
+            return .error("Error: \(error.errorDescription ?? "DNS / SSRF 検証失敗")")
         } catch {
-            return "Error: DNS / SSRF 検証中の予期しないエラー: \(error.localizedDescription)"
+            return .error("Error: DNS / SSRF 検証中の予期しないエラー: \(error.localizedDescription)")
         }
 
         // 承認 UI 表示 → ユーザー応答待ち。
@@ -242,55 +259,100 @@ enum BuiltinWebFetchTool {
             sandboxState: sandboxState
         )
         if !approved {
-            return "Error: user denied web_fetch. Do not retry the same URL — "
+            return .error("Error: user denied web_fetch. Do not retry the same URL — "
                 + "ask the user before issuing another web_fetch call, or use a different URL "
-                + "the user has already approved."
+                + "the user has already approved.")
         }
 
-        // Redirect loop. 各 hop で URL を再検証して `--resolve` を再付与する。
-        var current: SSRFResult = resolveResult
-        var hopCount = 0
+        return .ready(PreparedFetch(
+            approvalCtx: approvalCtx,
+            sandboxState: sandboxState,
+            initial: resolveResult
+        ))
+    }
+
+    /// `URL を host:port で解決 → 全 IP を SSRF 検証` の典型 2 段呼び出しを
+    /// 1 関数にまとめる。fetchWithRedirects 内で初回 hop と redirect 各 hop の
+    /// 両方で同じシーケンスを使うので、duplication を解消する。
+    private static func validateAndResolve(target: FetchTarget) throws -> SSRFResult {
+        let addrs = try SSRFGuard.resolve(host: target.host, port: target.port)
+        _ = try SSRFGuard.validateAllPublic(host: target.host, addresses: addrs)
+        return SSRFResult(target: target, addresses: addrs)
+    }
+
+    /// fetchWithRedirects のメイン body。`prepareInitialFetch` を呼んで承認まで
+    /// 通したら、redirect ループを max_hops 回まで回す。各 hop は curl 起動 +
+    /// 200 系なら成功 / 3xx なら Location 解決 + SSRF 再検証 + 続行 / 4xx 以上
+    /// は failure を返す。
+    private static func fetchWithRedirects(
+        initial: FetchTarget,
+        arguments: [String: Any]
+    ) async -> String {
+        let prepared: PreparedFetch
+        switch await prepareInitialFetch(initial: initial, arguments: arguments) {
+        case let .error(message):
+            return message
+        case let .ready(value):
+            prepared = value
+        }
+
+        var current = prepared.initial
         var redirectChain: [String] = []
-        while hopCount < maxRedirectHops {
-            hopCount += 1
-            let response = await runCurl(
-                target: current,
-                sandboxState: sandboxState
-            )
+        for _ in 0 ..< maxRedirectHops {
+            let response = await runCurl(target: current, sandboxState: prepared.sandboxState)
             switch response {
             case let .failure(message):
                 return "Error: \(message) [url=\(redactedURL(current.target))]"
             case let .ok(http):
                 if isRedirectStatus(http.status), let location = http.headerValue(for: "Location") {
                     redirectChain.append(http.statusLine)
-                    let nextRaw = resolveRedirectURL(base: current.target, location: location)
-                    let nextValidated = parseAndValidate(nextRaw)
-                    switch nextValidated {
-                    case let .failure(message):
-                        return "Error: redirect 先 URL の検証失敗: \(message) [from=\(current.target.host)]"
-                    case let .success(nextTarget):
-                        do {
-                            let nextAddrs = try SSRFGuard.resolve(host: nextTarget.host, port: nextTarget.port)
-                            _ = try SSRFGuard.validateAllPublic(host: nextTarget.host, addresses: nextAddrs)
-                            current = SSRFResult(target: nextTarget, addresses: nextAddrs)
-                            continue
-                        } catch let error as SSRFGuard.ResolveError {
-                            return "Error: redirect 先の SSRF 検証失敗: " + (error.errorDescription ?? "")
-                        } catch {
-                            return "Error: redirect 先解決の予期しないエラー: \(error.localizedDescription)"
-                        }
+                    switch advanceRedirect(from: current.target, rawLocation: location) {
+                    case let .error(message):
+                        return message
+                    case let .next(value):
+                        current = value
+                        continue
                     }
                 }
                 return formatSuccess(
                     finalTarget: current.target,
                     redirectChain: redirectChain,
                     response: http,
-                    sandboxState: sandboxState
+                    sandboxState: prepared.sandboxState
                 )
             }
         }
         return "Error: redirect が max_hops=\(maxRedirectHops) に達しました。chain: "
             + redirectChain.joined(separator: " -> ")
+    }
+
+    /// 1 hop 分の redirect 解決の結果。`PrepareOutcome` と同じく
+    /// 「次 hop 用の SSRFResult / LLM 向けエラー文字列」のどちらか。
+    private enum RedirectAdvance {
+        case next(SSRFResult)
+        case error(String)
+    }
+
+    /// 1 hop 分の redirect 解決。Location ヘッダ → URL 検証 → SSRF 検証を
+    /// まとめる。失敗時は LLM 向けの error メッセージを返す。
+    private static func advanceRedirect(
+        from previous: FetchTarget,
+        rawLocation: String
+    ) -> RedirectAdvance {
+        let nextRaw = resolveRedirectURL(base: previous, location: rawLocation)
+        switch parseAndValidate(nextRaw) {
+        case let .failure(message):
+            return .error("Error: redirect 先 URL の検証失敗: \(message) [from=\(previous.host)]")
+        case let .success(nextTarget):
+            do {
+                let result = try validateAndResolve(target: nextTarget)
+                return .next(result)
+            } catch let error as SSRFGuard.ResolveError {
+                return .error("Error: redirect 先の SSRF 検証失敗: " + (error.errorDescription ?? ""))
+            } catch {
+                return .error("Error: redirect 先解決の予期しないエラー: \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: - Approval
@@ -312,7 +374,7 @@ enum BuiltinWebFetchTool {
     private static func requestApproval(
         ctx: ApprovalContext,
         initial: SSRFResult,
-        sandboxState: SandboxState
+        sandboxState: WebFetchSandbox.State
     ) async -> Bool {
         let target = initial.target
         let ipList = initial.addresses.map(\.raw).joined(separator: ", ")
@@ -339,119 +401,11 @@ enum BuiltinWebFetchTool {
         )
     }
 
-    // MARK: - Sandbox state
+    // MARK: - Sandbox state (moved to WebFetchSandbox.swift)
 
-    private enum SandboxState {
-        case sandboxed // sandbox-exec を使う
-        case unsandboxedAllowed // ユーザーが明示同意済み
-        case unavailableAndNotAllowed // unavailable + 明示同意なし → 拒否
-
-        var uiLabel: String {
-            switch self {
-            case .sandboxed: return "sandbox-exec で隔離"
-            case .unsandboxedAllowed: return "**unsandboxed** (明示設定により sandbox 無効化中)"
-            case .unavailableAndNotAllowed: return "unavailable"
-            }
-        }
-    }
-
-    private static let sandboxExecPath = "/usr/sbin/sandbox-exec"
-    private static let curlPath = "/usr/bin/curl"
-
-    @MainActor
-    private static func readAllowUnsandboxed() -> Bool {
-        AppSettingsService.shared.settings.webFetchAllowUnsandboxed
-    }
-
-    private static func resolveSandboxState() async -> SandboxState {
-        let probeOK = await sandboxExecProbeIsHealthy()
-        if probeOK {
-            return .sandboxed
-        }
-        let allowUnsandboxed = await readAllowUnsandboxed()
-        return allowUnsandboxed ? .unsandboxedAllowed : .unavailableAndNotAllowed
-    }
-
-    /// sandbox-exec の **起動可能性** を確認する probe。
-    ///
-    /// 検証スコープ (本番と同じ profile + curl --version で確認できる範囲):
-    ///   1. `sandbox-exec` 自体が起動する (SIP / permission / 存在性)
-    ///   2. 本番 `sandboxProfile` (deny default ベース) が現行 macOS で構文 /
-    ///      許可集合上 valid (= sandbox_apply が成功する)
-    ///   3. 同 profile 配下で `/usr/bin/curl` のプロセス起動が許可される
-    ///      (`(allow process-exec)` / `(allow file-read*)` 等が profile に揃って
-    ///      いる)
-    ///
-    /// 検証スコープ外 (実 fetch で必要だが probe で踏まないもの):
-    ///   - `(allow network-outbound)` / `(allow mach-lookup)` の実効性
-    ///     (`curl --version` は network egress / DNS lookup を行わない)
-    ///   - 実 URL に対する TLS handshake / DNS resolve / connect 経路
-    ///   - sandbox profile が新規追加した rule に対する OS 側の挙動更新
-    ///
-    /// → probe が healthy でも実 fetch が profile rule 不足で失敗するケースは
-    /// 残りうる (= 可用性の問題、機密性は影響なし)。Integration test や
-    /// 実運用フィードバックで profile を継続的に詰める前提。
-    /// 結果は per-process でキャッシュ (sandbox-exec の状態は app 起動中に
-    /// 変わらないので 1 回だけで十分)。
-    private static let sandboxProbeCache = SandboxProbeCache()
-
-    private static func sandboxExecProbeIsHealthy() async -> Bool {
-        if let cached = sandboxProbeCache.value() {
-            return cached
-        }
-        guard FileManager.default.isExecutableFile(atPath: sandboxExecPath) else {
-            sandboxProbeCache.set(false)
-            return false
-        }
-        do {
-            // 本番 sandboxProfile + curl --version を起動。`--version` は
-            // ネットワーク不要 + 即時終了するので probe コストは最小。
-            let result = try await ShellHelper.runRaw(
-                executable: sandboxExecPath,
-                arguments: ["-p", sandboxProfile, curlPath, "--version"],
-                environment: ["PATH": "/usr/bin:/usr/sbin:/bin:/sbin"],
-                replaceEnvironment: true,
-                timeoutSeconds: 3
-            )
-            let healthy = result.exitCode == 0
-            sandboxProbeCache.set(healthy)
-            return healthy
-        } catch {
-            sandboxProbeCache.set(false)
-            return false
-        }
-    }
-
-    private final class SandboxProbeCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var cached: Bool?
-        func value() -> Bool? {
-            lock.lock(); defer { lock.unlock() }
-            return cached
-        }
-
-        func set(_ value: Bool) {
-            lock.lock(); defer { lock.unlock() }
-            cached = value
-        }
-    }
-
-    /// 最小限の sandbox プロファイル。curl が動くだけの権限を許可し、
-    /// 書き込み (file-write*) / IPC / fork は基本拒否する。
-    private static let sandboxProfile = """
-    (version 1)
-    (deny default)
-    (allow process-exec)
-    (allow process-fork)
-    (allow file-read*)
-    (allow file-write-data (subpath "/dev/null"))
-    (allow network-outbound)
-    (allow network-bind (local ip "*:0"))
-    (allow mach-lookup)
-    (allow ipc-posix-shm)
-    (allow sysctl-read)
-    (allow signal (target self))
-    """
+    // 旧 `WebFetchSandbox.State` enum / `sandboxProfile` / probe ロジックは
+    // `WebFetchSandbox` に移動。本ファイルは `WebFetchSandbox.State` と
+    // `.resolveState()` 経由で sandbox 利用可否を取得する。
 
     // MARK: - Curl invocation
 
@@ -480,8 +434,21 @@ enum BuiltinWebFetchTool {
         case failure(String)
     }
 
-    private static func runCurl(target: SSRFResult, sandboxState: SandboxState) async -> CurlOutcome {
-        let url = "\(target.target.scheme)://\(target.target.host):\(target.target.port)\(target.target.path)"
+    private static func runCurl(target: SSRFResult, sandboxState: WebFetchSandbox.State) async -> CurlOutcome {
+        // URL 再構成: default port (80/443) は省略する。`https://host:443/path`
+        // のように port を明示すると、一部 server (HTTP/2 ALPN 後の Host header
+        // 検証など) は `Host: host:443` を 400 で返すケースがあるので、curl が
+        // 自動付与する Host ヘッダの形に合わせて explicit port は default 一致時
+        // だけ落とす。`--resolve` での IP pin は host:port の port を引き続き使う
+        // ので、SSRF 防御は維持される。
+        let url: String = {
+            let isDefaultPort = (target.target.scheme == "https" && target.target.port == 443)
+                || (target.target.scheme == "http" && target.target.port == 80)
+            if isDefaultPort {
+                return "\(target.target.scheme)://\(target.target.host)\(target.target.path)"
+            }
+            return "\(target.target.scheme)://\(target.target.host):\(target.target.port)\(target.target.path)"
+        }()
         // curl 引数組み立て。`--` を URL 直前に必ず入れる。
         var curlArgs: [String] = [
             "-q", // .curlrc を読まない
@@ -516,10 +483,10 @@ enum BuiltinWebFetchTool {
         let arguments: [String]
         switch sandboxState {
         case .sandboxed:
-            executable = sandboxExecPath
-            arguments = ["-p", sandboxProfile, curlPath] + curlArgs
+            executable = WebFetchSandbox.sandboxExecPath
+            arguments = ["-p", WebFetchSandbox.sandboxProfile, WebFetchSandbox.curlPath] + curlArgs
         case .unsandboxedAllowed:
-            executable = curlPath
+            executable = WebFetchSandbox.curlPath
             arguments = curlArgs
         case .unavailableAndNotAllowed:
             return .failure("sandbox-exec が無効化されているため fetch を実行できません")
@@ -537,7 +504,13 @@ enum BuiltinWebFetchTool {
         // kill。`Data.count` は decode 失敗 / 非 UTF-8 でも正確な値を返すので、
         // 旧 `chunk.utf8.count` 経路の「UTF-8 化できた文字数」とは別物 (= 真の
         // 生バイト数)。
-        let byteCounter = ByteCounter()
+        // 親プロセス側で**生バイト数**を数えて cap 超過したら kill。`Data.count` は
+        // decode 失敗 / 非 UTF-8 でも正確な値を返すので、旧 `chunk.utf8.count` 経路の
+        // 「UTF-8 化できた文字数」とは別物 (= 真の生バイト数)。
+        let byteCounter = Locked<Int>(0)
+        // mainTask への参照を onOutput closure から触れるよう一段間接化する。
+        // `var mainTask: Task?` を closure capture できないので、Locked で box する。
+        let mainTaskRef = Locked<Task<ShellHelper.ShellRawResult, Error>?>(nil)
         let mainTask = Task<ShellHelper.ShellRawResult, Error> {
             try await ShellHelper.runRaw(
                 executable: executable,
@@ -546,20 +519,21 @@ enum BuiltinWebFetchTool {
                 replaceEnvironment: true,
                 timeoutSeconds: totalTimeoutSec + 2,
                 onOutput: { chunk in
-                    byteCounter.add(chunk.count)
+                    let total = byteCounter.mutate { current -> Int in
+                        current += chunk.count
+                        return current
+                    }
+                    // size cap 超過を chunk callback でその場検知して即 cancel。
+                    // 旧 polling watchdog は cap 検知に最大 100ms の遅延があったが、
+                    // event-driven で chunk 処理直後に判定するので curl をすぐ kill
+                    // できる。`Task.cancel()` は冪等なので再入も安全。
+                    if total > maxBodyBytes {
+                        mainTaskRef.value?.cancel()
+                    }
                 }
             )
         }
-        let watchdog = Task<Void, Never> {
-            while !Task.isCancelled, !mainTask.isCancelled {
-                if byteCounter.value > maxBodyBytes {
-                    mainTask.cancel()
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-        }
-        defer { watchdog.cancel() }
+        mainTaskRef.set(mainTask)
 
         do {
             let result = try await mainTask.value
@@ -569,28 +543,12 @@ enum BuiltinWebFetchTool {
         }
     }
 
-    /// 親プロセス側で読みバイト数を数える。`Sendable` なので `onOutput` クロージャ
-    /// から安全に増分できる。
-    private final class ByteCounter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var count = 0
-        func add(_ delta: Int) {
-            lock.lock(); defer { lock.unlock() }
-            count += delta
-        }
-
-        var value: Int {
-            lock.lock(); defer { lock.unlock() }
-            return count
-        }
-    }
-
     // MARK: - HTTP response parsing
 
     private static func parseHTTPResponse(
         rawData: Data,
         exitCode: Int32,
-        byteCounter: ByteCounter
+        byteCounter: Locked<Int>
     ) -> CurlOutcome {
         if exitCode != 0, rawData.isEmpty {
             return .failure("curl exit \(exitCode) (no output)")
@@ -706,21 +664,21 @@ enum BuiltinWebFetchTool {
         finalTarget: FetchTarget,
         redirectChain: [String],
         response: HTTPResponse,
-        sandboxState: SandboxState
+        sandboxState: WebFetchSandbox.State
     ) -> String {
         let contentType = response.headerValue(for: "Content-Type") ?? "(unknown)"
-        let mimeOK = isMimeAllowed(contentType: contentType)
+        let mimeOK = HTMLTextExtractor.isMimeAllowed(contentType: contentType, allowedPrefixes: allowedMimePrefixes)
         let bodyText: String
         let extractionNote: String
         if !mimeOK {
             bodyText = ""
             extractionNote = "Body skipped because Content-Type is not in the text allowlist. Do not retry — pick a different URL."
         } else {
-            let headerCharset = parseCharset(from: contentType)
-            let decoded = decodeBody(data: response.body, headerCharset: headerCharset)
+            let headerCharset = HTMLTextExtractor.parseCharset(from: contentType)
+            let decoded = HTMLTextExtractor.decodeBody(data: response.body, headerCharset: headerCharset)
             switch decoded {
             case let .success(text):
-                let stripped = isHTMLContentType(contentType) ? extractTextFromHTML(text) : text
+                let stripped = HTMLTextExtractor.isHTMLContentType(contentType) ? HTMLTextExtractor.extractText(html: text) : text
                 let sanitized = BuiltinWebSearchTool.sanitizeForLLM(stripped)
                 if sanitized.count > maxOutputBodyChars {
                     bodyText = String(sanitized.prefix(maxOutputBodyChars))
@@ -784,253 +742,11 @@ enum BuiltinWebFetchTool {
         return "\(target.scheme)://\(target.host)\(portPart)\(path)"
     }
 
-    // MARK: - MIME / charset
+    // MARK: - HTML extraction (moved to HTMLTextExtractor.swift)
 
-    private static func isMimeAllowed(contentType: String) -> Bool {
-        let lower = contentType.lowercased()
-        return allowedMimePrefixes.contains { lower.hasPrefix($0) }
-    }
-
-    private static func isHTMLContentType(_ contentType: String) -> Bool {
-        let lower = contentType.lowercased()
-        return lower.hasPrefix("text/html") || lower.hasPrefix("application/xhtml+xml")
-    }
-
-    private static func parseCharset(from contentType: String) -> String? {
-        // "text/html; charset=Shift_JIS" 風の文字列から charset 値を抽出。
-        let parts = contentType.split(separator: ";")
-        for part in parts {
-            let kv = part.split(separator: "=", maxSplits: 1)
-            if kv.count == 2 {
-                let key = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
-                if key == "charset" {
-                    return kv[1].trimmingCharacters(in: .whitespaces)
-                        .replacingOccurrences(of: "\"", with: "")
-                }
-            }
-        }
-        return nil
-    }
-
-    private enum DecodeResult {
-        case success(String)
-        case failure(String)
-    }
-
-    private static func decodeBody(data: Data, headerCharset: String?) -> DecodeResult {
-        // 優先順位:
-        //   1. Content-Type の charset 指定
-        //   2. HTML <meta charset="..."> の sniff (HTML らしき先頭 1KB だけ見る)
-        //   3. UTF-8
-        //   4. Shift_JIS / EUC-JP / ISO-2022-JP / ISO-Latin1 fallback
-        // ISO-Latin1 はどんなバイト列も decode できるので最後の保険として常に成功する。
-        var encodings: [String.Encoding] = []
-        if let headerCharset, let enc = encodingForCharset(headerCharset) {
-            encodings.append(enc)
-        }
-        if let metaCharset = sniffHTMLMetaCharset(data: data),
-           let enc = encodingForCharset(metaCharset),
-           !encodings.contains(enc) {
-            encodings.append(enc)
-        }
-        for fallback in [String.Encoding.utf8, .shiftJIS, .japaneseEUC, .iso2022JP, .isoLatin1] {
-            if !encodings.contains(fallback) {
-                encodings.append(fallback)
-            }
-        }
-        for enc in encodings {
-            if let decoded = String(data: data, encoding: enc) {
-                return .success(decoded)
-            }
-        }
-        return .failure("known encodings (\(encodings.count)) all failed")
-    }
-
-    /// HTML 本文先頭から charset 宣言を sniff する。先頭 1024 バイトだけを
-    /// ISO-Latin1 (lossless) で読んで <meta> タグを順に走査し、文書中で
-    /// 最初に出現した有効な charset 宣言を返す。HTML 仕様の "charset
-    /// declaration must be in the first 1024 bytes" を踏まえる。
-    ///
-    /// 対応形式:
-    /// - `<meta charset="utf-8">` (HTML5 standalone 宣言)
-    /// - `<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS">`
-    ///   (HTML4 / 互換用、属性順序逆転や引用符のバリエーション含む)
-    ///
-    /// 設計: タグごとに `content=` / `http-equiv=` 属性の有無で形式を判別し、
-    /// **形式に対応した regex でだけ charset を抽出**する。広い regex で
-    /// `content="...; charset=..."` の中身を拾ってしまうと「HTML5 standalone
-    /// と HTML4 http-equiv の責務分離」が崩れて優先順位が壊れるため、
-    /// 形式判別を先に行う必要がある。
-    private static func sniffHTMLMetaCharset(data: Data) -> String? {
-        let head = data.prefix(1024)
-        guard let text = String(data: head, encoding: .isoLatin1) else { return nil }
-
-        // <meta ...> タグの開始 + 属性 (`>` まで) を順に拾う。
-        guard let metaTagRegex = try? NSRegularExpression(
-            pattern: "<meta\\s+([^>]*)>",
-            options: [.caseInsensitive]
-        ) else { return nil }
-        // standalone charset (HTML5): タグ属性の中に `charset=...` がある。
-        // 先頭 / 空白の後ろに来る `charset` だけ拾い、`content=...; charset=...`
-        // の中身は拾わないようにする ((?:^|\\s) で限定)。
-        let standaloneRegex = try? NSRegularExpression(
-            pattern: "(?:^|\\s)charset\\s*=\\s*[\"']?([\\w\\-]+)",
-            options: [.caseInsensitive]
-        )
-        // content= 属性内の `charset=...` (HTML4 http-equiv): `content="..."` の
-        // 値の中に埋め込まれた `charset=...` を抽出。
-        let contentCharsetRegex = try? NSRegularExpression(
-            pattern: "content\\s*=\\s*[\"']?[^\"'>]*charset\\s*=\\s*([\\w\\-]+)",
-            options: [.caseInsensitive]
-        )
-        // 属性名の存在判定は **属性境界 (`^` または空白) を経由した名前比較** に
-        // する。素朴な substring contains だと `data-content=` を `content=` と
-        // 誤判定したり、`http-equiv-something=` を `http-equiv` と誤判定して
-        // standalone 経路を不当に遮断する事故が起きる (4 回目以降の指摘)。
-        let contentAttrRegex = try? NSRegularExpression(
-            pattern: "(?:^|\\s)content\\s*=",
-            options: [.caseInsensitive]
-        )
-        let httpEquivAttrRegex = try? NSRegularExpression(
-            pattern: "(?:^|\\s)http-equiv\\s*=",
-            options: [.caseInsensitive]
-        )
-
-        let nsRange = NSRange(text.startIndex ..< text.endIndex, in: text)
-        let matches = metaTagRegex.matches(in: text, options: [], range: nsRange)
-        for match in matches {
-            guard let attrRange = Range(match.range(at: 1), in: text) else { continue }
-            let attrs = String(text[attrRange])
-            let attrsRange = NSRange(attrs.startIndex ..< attrs.endIndex, in: attrs)
-
-            let hasContent = contentAttrRegex?
-                .firstMatch(in: attrs, options: [], range: attrsRange) != nil
-            let hasHTTPEquiv = httpEquivAttrRegex?
-                .firstMatch(in: attrs, options: [], range: attrsRange) != nil
-
-            // HTML4 http-equiv 形式: `http-equiv=content-type` + `content=...charset=...`。
-            // 属性順序逆転 (content= が先) でも拾える。content-type の値部分検出は
-            // hasHTTPEquiv で守られているので substring 比較で問題ない (誤検知の
-            // 入口になる別属性は hasHTTPEquiv の境界判定で先に落ちる)。
-            if hasHTTPEquiv, attrs.lowercased().contains("content-type"),
-               let regex = contentCharsetRegex,
-               let charsetMatch = regex.firstMatch(in: attrs, options: [], range: attrsRange),
-               let cap = Range(charsetMatch.range(at: 1), in: attrs)
-            {
-                return String(attrs[cap])
-            }
-
-            // HTML5 standalone 形式: `<meta charset="utf-8">`。content= や http-equiv=
-            // が含まれるタグは別形式 (例: `<meta name="..." content="...">`) なので
-            // standalone charset 経路から除外する。data-content= / http-equiv-foo=
-            // のような名前境界を持たない別属性は上の境界 regex で false 扱いに
-            // なるので、`<meta data-foo="x" charset="utf-8">` は standalone 経路で
-            // 正しく拾える。
-            if !hasContent, !hasHTTPEquiv,
-               let regex = standaloneRegex,
-               let charsetMatch = regex.firstMatch(in: attrs, options: [], range: attrsRange),
-               let cap = Range(charsetMatch.range(at: 1), in: attrs)
-            {
-                return String(attrs[cap])
-            }
-        }
-        return nil
-    }
-
-    private static func encodingForCharset(_ charset: String) -> String.Encoding? {
-        let normalized = charset.lowercased().replacingOccurrences(of: "_", with: "-")
-        switch normalized {
-        case "utf-8", "utf8": return .utf8
-        case "iso-8859-1", "latin-1", "latin1": return .isoLatin1
-        case "shift-jis", "shift_jis", "shiftjis", "sjis", "x-sjis": return .shiftJIS
-        case "euc-jp", "eucjp", "x-euc-jp": return .japaneseEUC
-        case "iso-2022-jp": return .iso2022JP
-        case "windows-1252", "cp1252": return .windowsCP1252
-        case "us-ascii", "ascii": return .ascii
-        case "utf-16", "utf-16le", "utf-16be": return .utf16
-        default: return nil
-        }
-    }
-
-    // MARK: - HTML extraction
-
-    /// HTML を best-effort で plain text に変換する。`script` / `style` /
-    /// `noscript` ブロックを丸ごと除去 → 残りのタグを strip → entity decode →
-    /// 連続空白を畳む。完璧ではないが、`web_search` で得た citation を読む用途
-    /// には十分なレベル。
-    private static func extractTextFromHTML(_ html: String) -> String {
-        var text = html
-        // ブロック単位の除去。case-insensitive かつ複数行マッチ。
-        let blockTags = ["script", "style", "noscript"]
-        for tag in blockTags {
-            // `<tag ...>...</tag>` を greedy にマッチ。HTML が malformed で
-            // 閉じタグが無い場合は何もマッチしないだけなので副作用は無い。
-            let pattern = "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)\\s*>"
-            text = text.replacingOccurrences(
-                of: pattern,
-                with: " ",
-                options: [.regularExpression, .caseInsensitive]
-            )
-        }
-        // 残りのタグを除去。HTML コメントも `<!-- ... -->` で消す。
-        text = text.replacingOccurrences(
-            of: "<!--[\\s\\S]*?-->",
-            with: " ",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(
-            of: "<[^>]+>",
-            with: " ",
-            options: .regularExpression
-        )
-        // entity decode (主要なものだけ)。
-        let entities: [(String, String)] = [
-            ("&amp;", "&"),
-            ("&lt;", "<"),
-            ("&gt;", ">"),
-            ("&quot;", "\""),
-            ("&#39;", "'"),
-            ("&apos;", "'"),
-            ("&nbsp;", " ")
-        ]
-        for (entity, char) in entities {
-            text = text.replacingOccurrences(of: entity, with: char, options: .caseInsensitive)
-        }
-        // 数値文字参照: `&#nnn;` / `&#xHH;`
-        text = decodeNumericEntities(text)
-        // 連続空白 (改行含む) を畳む。
-        text = text.replacingOccurrences(
-            of: "[\\s\\u00A0]+",
-            with: " ",
-            options: .regularExpression
-        )
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func decodeNumericEntities(_ text: String) -> String {
-        let regex = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);", options: [])
-        guard let regex else { return text }
-        let nsRange = NSRange(text.startIndex ..< text.endIndex, in: text)
-        var result = ""
-        var lastEnd = text.startIndex
-        regex.enumerateMatches(in: text, options: [], range: nsRange) { match, _, _ in
-            guard let match, let fullRange = Range(match.range, in: text),
-                  let codeRange = Range(match.range(at: 1), in: text)
-            else { return }
-            result += text[lastEnd ..< fullRange.lowerBound]
-            let code = String(text[codeRange])
-            let scalarValue: UInt32?
-            if code.hasPrefix("x") || code.hasPrefix("X") {
-                scalarValue = UInt32(code.dropFirst(), radix: 16)
-            } else {
-                scalarValue = UInt32(code, radix: 10)
-            }
-            if let value = scalarValue, let scalar = Unicode.Scalar(value) {
-                result.append(Character(scalar))
-            }
-            lastEnd = fullRange.upperBound
-        }
-        result += text[lastEnd ..< text.endIndex]
-        return result
-    }
+    // 旧実装の `isMimeAllowed` / `isHTMLContentType` / `parseCharset` /
+    // `decodeBody` / `sniffHTMLMetaCharset` / `encodingForCharset` /
+    // `extractTextFromHTML` / `decodeNumericEntities` は HTMLTextExtractor に
+    // 移動した。`web_fetch` 以外でも (将来 mail / clipboard / web_search
+    // snippet 等で) HTML 抽出を再利用できるよう責務分離している。
 }
