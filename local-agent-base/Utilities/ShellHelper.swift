@@ -18,29 +18,35 @@ private final class UTF8ChunkDecoder: @unchecked Sendable {
     private var carry: [UInt8] = []
 
     /// 来た chunk を carry に追加し、末尾の不完全シーケンスを除いた decodable
-    /// 部分を文字列化して返す。decode に失敗したら nil。
+    /// 部分を文字列化して返す。decode 失敗時は U+FFFD で置換した lossy 結果を
+    /// 返し、carry は **必ず** prefix 分を drop する。
+    ///
+    /// 旧実装は decode 失敗時に nil を返しつつ carry を縮めず、その結果:
+    ///   - 1 バイト壊れた瞬間に以後の stdout が丸ごと欠落
+    ///   - 次 chunk が来るたびに carry が伸び続けてメモリ膨張
+    /// という退行を抱えていた。`String(decoding:as:)` は invalid UTF-8 を
+    /// U+FFFD に置換しつつ常に成功するので、carry を確実に drain しながら
+    /// 「decoded text」を返せる。
     func processChunk(_ chunk: Data) -> String? {
         lock.lock(); defer { lock.unlock() }
         carry.append(contentsOf: chunk)
         let incompleteLen = Self.incompleteUTF8SuffixLength(carry)
         let decodableEnd = carry.count - incompleteLen
-        guard decodableEnd > 0,
-              let text = String(bytes: carry[0 ..< decodableEnd], encoding: .utf8)
-        else {
-            return nil
-        }
+        guard decodableEnd > 0 else { return nil }
+        let prefix = carry[0 ..< decodableEnd]
+        let text = String(decoding: prefix, as: UTF8.self)
         carry = Array(carry[decodableEnd ..< carry.count])
-        return text
+        return text.isEmpty ? nil : text
     }
 
     /// EOF 時に呼ぶ。carry に残ったバイトを最善努力で decode して返す。
-    /// 不完全シーケンスはここで invalid として扱われる (= nil 返却)。
+    /// 不完全シーケンスは U+FFFD に置換される (`String(decoding:as:)` は失敗しない)。
     func flushFinal() -> String? {
         lock.lock(); defer { lock.unlock() }
         guard !carry.isEmpty else { return nil }
-        let text = String(bytes: carry, encoding: .utf8)
+        let text = String(decoding: carry, as: UTF8.self)
         carry.removeAll()
-        return text
+        return text.isEmpty ? nil : text
     }
 
     /// バイト列の末尾にある「不完全な UTF-8 多バイトシーケンス」の長さを返す。
@@ -280,6 +286,11 @@ enum ShellHelper {
         // - 最終 stdout は decoded chunk を accumulate した String で返す
         //   (= `runRaw` の raw Data を最後にまとめて decode する場合と違い、
         //    invalid UTF-8 sequence を含む chunk をスキップする旧挙動を維持)
+        //
+        // 実装ノート: `accumulateRawOutput: false` で runRaw 側の raw Data
+        // 累積を抑える。run() は decoded String 1 系統で十分なので、長時間
+        // ビルドログ (gradlew / npm) で stdout が数十 MB になっても raw +
+        // string の **2 重 buffering** が発生しない。
         let utf8Decoder = UTF8ChunkDecoder()
         let stringBuffer = Locked<String>("")
         let raw = try await runRaw(
@@ -290,6 +301,7 @@ enum ShellHelper {
             replaceEnvironment: false,
             standardInput: standardInput,
             timeoutSeconds: timeoutSeconds,
+            accumulateRawOutput: false,
             onOutput: { chunk in
                 if let text = utf8Decoder.processChunk(chunk), !text.isEmpty {
                     stringBuffer.mutate { $0 += text }
@@ -323,6 +335,12 @@ enum ShellHelper {
     /// - `replaceEnvironment: true` で `ProcessInfo.processInfo.environment` の
     ///   継承を**完全に断つ** (web_fetch の `--proxy` / netrc 迂回防止に必須)
     /// - `onOutput` が `Data` chunk を受け取る (生バイト数を真に数えるため)
+    /// - `accumulateRawOutput: false` で raw Data 累積を抑制できる (run() のように
+    ///   chunk callback だけで足りるケースで二重 buffering を避ける)
+    /// - `maxStdoutBytes` で蓄積上限 (cap) を指定でき、超過バイトは buffer に
+    ///   append しない (chunk callback には引き続き渡す)。`cap == 0` を渡すと
+    ///   全 chunk が skip されるが、それは `accumulateRawOutput: false` の方を
+    ///   使うべき (意図が明確で hot path も短くなる)。
     ///
     /// 既存の `run()` API は変えない。code duplication は意図的だが、process
     /// group / lifecycle / cancellation / EINTR の繊細な経路を冒さないために
@@ -335,6 +353,8 @@ enum ShellHelper {
         replaceEnvironment: Bool = false,
         standardInput: Data? = nil,
         timeoutSeconds: Int? = nil,
+        accumulateRawOutput: Bool = true,
+        maxStdoutBytes: Int? = nil,
         onOutput: (@Sendable (Data) -> Void)? = nil
     ) async throws -> ShellRawResult {
         signal(SIGPIPE, SIG_IGN)
@@ -520,6 +540,13 @@ enum ShellHelper {
 
         // raw Data accumulator: UTF-8 decode を**しない**。chunk callback も
         // Data のまま渡す。生バイト数で size cap 判定する web_fetch の前提。
+        //
+        // `accumulateRawOutput: false` の場合は outputBuffer への append を
+        // 完全に skip し、`maxStdoutBytes` が設定されている場合は cap 到達後の
+        // append だけ skip する (chunk callback には引き続き全 chunk を渡すので
+        // event-driven cancel は維持される)。
+        let shouldAccumulate = accumulateRawOutput
+        let cap = maxStdoutBytes
         let readerTask = Task<Void, Never>.detached {
             let bufSize = 4096
             var buf = [UInt8](repeating: 0, count: bufSize)
@@ -529,7 +556,21 @@ enum ShellHelper {
                 }
                 if bytesRead > 0 {
                     let chunk = Data(buf[0 ..< bytesRead])
-                    outputBuffer.mutate { $0.append(chunk) }
+                    if shouldAccumulate {
+                        if let cap {
+                            outputBuffer.mutate { current in
+                                if current.count >= cap { return }
+                                let room = cap - current.count
+                                if chunk.count <= room {
+                                    current.append(chunk)
+                                } else {
+                                    current.append(chunk.prefix(room))
+                                }
+                            }
+                        } else {
+                            outputBuffer.mutate { $0.append(chunk) }
+                        }
+                    }
                     onOutput?(chunk)
                     continue
                 }
