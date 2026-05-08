@@ -2021,27 +2021,54 @@ class ChatService: ObservableObject {
         static let requiresApproval = ToolTrait(rawValue: 1 << 2)
     }
 
-    /// ツール名 → trait。**新ツール追加時はここに 1 行**。
-    /// `mutating` は同時に `serial` でもある (mutation は順序依存 + approval
-    /// スロット競合で並列化不可) が、明示的に両方書いて読みやすさを優先する。
-    /// `web_fetch` は `serial + requiresApproval` で `mutating` ではない
-    /// (外部読み取りなのでローカル状態は変えない) ことが OptionSet で自然に
-    /// 表現できる。
-    private nonisolated static let toolTraits: [String: ToolTrait] = [
-        "Write": [.mutating, .serial],
-        "Edit": [.mutating, .serial],
-        "git_commit": [.mutating, .serial, .requiresApproval],
-        "git_create_branch": [.mutating, .serial, .requiresApproval],
-        "git_push": [.mutating, .serial, .requiresApproval],
-        "gh_pr_create": [.mutating, .serial, .requiresApproval],
-        // `run_command` は内容次第で何でも変えうる (rm, mv, build artifact 生成,
-        // CI トリガー等)。dedup 履歴の invalidation を保守側に倒す。
-        "run_command": [.mutating, .serial, .requiresApproval],
-        // `web_fetch` は外部 URL を読むだけで mutating ではない。ただし
-        // approval 必須なので `WriteApprovalService.pending` の単一スロット
-        // 競合を避けるため serial。
-        "web_fetch": [.serial, .requiresApproval]
-    ]
+    /// trait を持つビルトインツール名の列挙。**新ツール追加時はここに 1 case**
+    /// + 下の `traits` switch に 1 行を追加する。enum にすることで、文字列
+    /// literal の typo (例: `"Wirte"`) がコンパイルエラーで弾かれる。
+    /// `rawValue` は LLM から飛んでくる tool name と一致する必要がある。
+    enum BuiltinToolName: String, CaseIterable {
+        case write = "Write"
+        case edit = "Edit"
+        case gitCommit = "git_commit"
+        case gitCreateBranch = "git_create_branch"
+        case gitPush = "git_push"
+        case ghPRCreate = "gh_pr_create"
+        case runCommand = "run_command"
+        case webFetch = "web_fetch"
+
+        var traits: ToolTrait {
+            // `mutating` は同時に `serial` でもある (mutation は順序依存 +
+            // approval スロット競合で並列化不可) が、明示的に両方書いて
+            // 読みやすさを優先する。`web_fetch` は `serial + requiresApproval`
+            // で `mutating` ではない (外部読み取りなのでローカル状態は変えない)
+            // ことが OptionSet で自然に表現できる。
+            switch self {
+            case .write, .edit:
+                return [.mutating, .serial]
+            case .gitCommit, .gitCreateBranch, .gitPush, .ghPRCreate:
+                return [.mutating, .serial, .requiresApproval]
+            case .runCommand:
+                // 内容次第で何でも変えうる (rm, mv, build artifact 生成,
+                // CI トリガー等)。dedup 履歴の invalidation を保守側に倒す。
+                return [.mutating, .serial, .requiresApproval]
+            case .webFetch:
+                // 外部 URL を読むだけで mutating ではない。ただし
+                // approval 必須なので `WriteApprovalService.pending` の
+                // 単一スロット競合を避けるため serial。
+                return [.serial, .requiresApproval]
+            }
+        }
+    }
+
+    /// ツール名 → trait。`BuiltinToolName` の `CaseIterable` から自動生成する
+    /// ことで、enum に case を足し忘れたら集合に入らない、入れたら自動的に
+    /// 全 derived set に反映される、という 1 ソース性を保つ。
+    private nonisolated static let toolTraits: [String: ToolTrait] = {
+        var map: [String: ToolTrait] = [:]
+        for tool in BuiltinToolName.allCases {
+            map[tool.rawValue] = tool.traits
+        }
+        return map
+    }()
 
     /// `dedup history invalidation` 対象のツール名集合 (= `.mutating` を持つ)。
     /// `didMutateState` から参照する。
