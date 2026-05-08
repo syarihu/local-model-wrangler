@@ -511,6 +511,11 @@ enum BuiltinWebFetchTool {
         // mainTask への参照を onOutput closure から触れるよう一段間接化する。
         // `var mainTask: Task?` を closure capture できないので、Locked で box する。
         let mainTaskRef = Locked<Task<ShellHelper.ShellRawResult, Error>?>(nil)
+        // ShellHelper 側 buffer cap: HTTP ヘッダ込みで本 cap (`maxBodyBytes`) +
+        // 64KB 程度の余裕を渡す。これによって、cancel が curl に届くまでの
+        // 数〜数十 ms に流入する余剰チャンクが outputBuffer に append され続ける
+        // のを止める (旧実装は cap 超過後も `Data.append` で全部受けていた)。
+        let stdoutCap = maxBodyBytes + 64 * 1024
         let mainTask = Task<ShellHelper.ShellRawResult, Error> {
             try await ShellHelper.runRaw(
                 executable: executable,
@@ -518,6 +523,7 @@ enum BuiltinWebFetchTool {
                 environment: minimalEnv,
                 replaceEnvironment: true,
                 timeoutSeconds: totalTimeoutSec + 2,
+                maxStdoutBytes: stdoutCap,
                 onOutput: { chunk in
                     let total = byteCounter.mutate { current -> Int in
                         current += chunk.count
@@ -539,6 +545,15 @@ enum BuiltinWebFetchTool {
             let result = try await mainTask.value
             return parseHTTPResponse(rawData: result.stdout, exitCode: result.exitCode, byteCounter: byteCounter)
         } catch {
+            // cap 超過で自分が cancel したのか、外部 cancel (timeout / approval /
+            // 親 Task cancel) なのかを byteCounter のスナップショットで切り分け、
+            // LLM が「retry すれば通るかも」と誤解しないようメッセージを変える。
+            if byteCounter.value > maxBodyBytes {
+                return .failure(
+                    "size cap exceeded (>\(maxBodyBytes / 1024)KB raw). "
+                        + "Do not retry — the resource is larger than web_fetch supports."
+                )
+            }
             return .failure("curl 実行エラー: \(error.localizedDescription)")
         }
     }
