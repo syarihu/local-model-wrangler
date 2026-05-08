@@ -82,14 +82,56 @@ enum WebFetchSandbox {
     /// 実運用フィードバックで profile を継続的に詰める前提。
     /// 結果は per-process でキャッシュ (sandbox-exec の状態は app 起動中に
     /// 変わらないので 1 回だけで十分)。
-    private static let probeCache = Locked<Bool?>(nil)
+    ///
+    /// **race 対策**: 起動直後に複数 Task が並列に `resolveState()` に入る場合、
+    /// 旧実装は両者が `sandbox-exec` を起動して last-writer-wins で結果を上書き
+    /// していた (= 健常環境でも一時的に false 観測する経路が存在した)。
+    /// 進行中の Task を box に持って、後発の caller は同じ Task を `await` する
+    /// 形にして idempotent にする。
+    private enum ProbeState {
+        case unstarted
+        case running(Task<Bool, Never>)
+        case resolved(Bool)
+    }
+
+    private static let probeState = Locked<ProbeState>(.unstarted)
 
     private static func probeIsHealthy() async -> Bool {
-        if let cached = probeCache.value {
-            return cached
+        // critical section 内で「自分が probe を起こすか」「他 Task の Task を
+        // 待つか」「resolved を読むか」を atomic に判定する。
+        let action = probeState.mutate { (state: inout ProbeState) -> ProbeState in
+            switch state {
+            case .resolved, .running:
+                return state
+            case .unstarted:
+                let task = Task<Bool, Never>.detached {
+                    await runProbe()
+                }
+                state = .running(task)
+                return state
+            }
         }
+        switch action {
+        case let .resolved(value):
+            return value
+        case let .running(task):
+            // 起動者・便乗者問わず、同じ Task の value を await して同じ
+            // result を取り出す。複数 caller が並列に到達した場合、全員が
+            // 同一の result で `.resolved(result)` を上書きするだけなので
+            // 冪等で副作用なし。
+            let result = await task.value
+            probeState.mutate { state in state = .resolved(result) }
+            return result
+        case .unstarted:
+            // mutate 直後に必ず .running か .resolved になっているはず。
+            // 不変式違反の保険として false 寄せ (= fail-closed)。
+            return false
+        }
+    }
+
+    /// 実際に sandbox-exec を起動する probe 本体。
+    private static func runProbe() async -> Bool {
         guard FileManager.default.isExecutableFile(atPath: sandboxExecPath) else {
-            probeCache.set(false)
             return false
         }
         do {
@@ -100,11 +142,8 @@ enum WebFetchSandbox {
                 replaceEnvironment: true,
                 timeoutSeconds: 3
             )
-            let healthy = result.exitCode == 0
-            probeCache.set(healthy)
-            return healthy
+            return result.exitCode == 0
         } catch {
-            probeCache.set(false)
             return false
         }
     }
