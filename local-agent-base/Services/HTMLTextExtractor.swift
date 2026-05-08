@@ -82,11 +82,11 @@ enum HTMLTextExtractor {
     /// - HTML エンティティ (`&amp;` 等) と数値参照 (`&#nnn;` / `&#xHH;`) を decode
     /// - 連続空白を 1 つに畳む
     /// `extractText` 入力の最大 scalar 数。`web_fetch` の curl 側 5MB cap と
-     /// 揃える。raw HTML が cap を超える場合は冒頭だけ処理して残りは捨てる
-     /// (truncated 表示は呼び出し側の責務)。`web_fetch` 経路では既に curl 側で
-     /// 同等のガードが効いているが、HTMLTextExtractor を別経路で再利用したとき
-     /// に DoS にならないよう extractText 単独でも cap を持つ。
-     /// 外部から書き換えられる必要はないので private に閉じる。
+    /// 揃える。raw HTML が cap を超える場合は冒頭だけ処理して残りは捨てる
+    /// (truncated 表示は呼び出し側の責務)。`web_fetch` 経路では既に curl 側で
+    /// 同等のガードが効いているが、HTMLTextExtractor を別経路で再利用したとき
+    /// に DoS にならないよう extractText 単独でも cap を持つ。
+    /// 外部から書き換えられる必要はないので private に閉じる。
     private static let maxInputScalars = 5 * 1024 * 1024
 
     static func extractText(html: String) -> String {
@@ -297,8 +297,8 @@ enum HTMLTextExtractor {
     // MARK: - State machine helpers for extractText
 
     /// ブロックタグ table。`<` 込みの長さ計算で使う scalar 配列を予め作っておく
-     /// ことで、`String → Character → Unicode.Scalar` の経路を踏まずに per-scalar
-     /// 比較できる。tag 名追加時はここに 1 行足すだけで全 helper に反映される。
+    /// ことで、`String → Character → Unicode.Scalar` の経路を踏まずに per-scalar
+    /// 比較できる。tag 名追加時はここに 1 行足すだけで全 helper に反映される。
     private static let blockTagTable: [(name: String, scalars: [Unicode.Scalar])] = {
         let names = ["script", "style", "noscript"]
         return names.map { name in
@@ -343,13 +343,13 @@ enum HTMLTextExtractor {
     }
 
     /// ブロックタグの中身を skip して **同名** 終了タグ `</tag>` の後ろの
-     /// インデックスを返す。`from` はブロックタグ名直後の位置。
-     ///
-     /// 閉じ tag は **必ず開始 tag と同名** (case-insensitive) であることを照合する。
-     /// 旧実装は「最初の `</...>`」で抜けていたが、`<script>document.write('</a>foo</script>')</script>`
-     /// のように script body 内で別 tag の閉じ表現が出現するケースで本物の
-     /// `</script>` まで届かず、続く部分が plain text として LLM へ流れる
-     /// LLM プロンプトインジェクションの入口になりうる。同名照合で塞ぐ。
+    /// インデックスを返す。`from` はブロックタグ名直後の位置。
+    ///
+    /// 閉じ tag は **必ず開始 tag と同名** (case-insensitive) であることを照合する。
+    /// 旧実装は「最初の `</...>`」で抜けていたが、`<script>document.write('</a>foo</script>')</script>`
+    /// のように script body 内で別 tag の閉じ表現が出現するケースで本物の
+    /// `</script>` まで届かず、続く部分が plain text として LLM へ流れる
+    /// LLM プロンプトインジェクションの入口になりうる。同名照合で塞ぐ。
     private static func skipUntilClosingTag(_ view: [Unicode.Scalar], after from: Int, tagName: [Unicode.Scalar]) -> Int {
         let count = view.count
         let tagLen = tagName.count
@@ -393,15 +393,15 @@ enum HTMLTextExtractor {
     }
 
     /// **quote-aware** にタグの closing `>` までを skip して、`>` の次の
-     /// インデックスを返す。属性値の `"..."` / `'...'` 中の `>` は無視する
-     /// (HTML5 attribute value parsing 準拠)。
-     ///
-     /// 旧実装は素朴な `view[index] != ">"` ループだったため、
-     /// `<a href="x>y">link</a>` のような quoted attribute 中の `>` で早期
-     /// 終了し、後続の plain text を不正に拾う問題があった。さらに raw-text
-     /// block (`<script data-x="</script>">...</script>`) では「開始タグの
-     /// 属性値内の偽 `</script>`」を本物の閉じタグと誤認する LLM injection
-     /// 経路にも繋がっていた。両方を 1 つの helper の quote-aware 化で塞ぐ。
+    /// インデックスを返す。属性値の `"..."` / `'...'` 中の `>` は無視する
+    /// (HTML5 attribute value parsing 準拠)。
+    ///
+    /// 旧実装は素朴な `view[index] != ">"` ループだったため、
+    /// `<a href="x>y">link</a>` のような quoted attribute 中の `>` で早期
+    /// 終了し、後続の plain text を不正に拾う問題があった。さらに raw-text
+    /// block (`<script data-x="</script>">...</script>`) では「開始タグの
+    /// 属性値内の偽 `</script>`」を本物の閉じタグと誤認する LLM injection
+    /// 経路にも繋がっていた。両方を 1 つの helper の quote-aware 化で塞ぐ。
     private static func skipUntilClose(_ view: [Unicode.Scalar], from: Int) -> Int {
         let count = view.count
         var index = from
