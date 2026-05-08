@@ -81,19 +81,45 @@ enum HTMLTextExtractor {
     /// - 残りのタグは `>` まで skip して空白に置換
     /// - HTML エンティティ (`&amp;` 等) と数値参照 (`&#nnn;` / `&#xHH;`) を decode
     /// - 連続空白を 1 つに畳む
+    /// `extractText` 入力の最大 scalar 数。`web_fetch` の curl 側 5MB cap と
+     /// 揃える。raw HTML が cap を超える場合は冒頭だけ処理して残りは捨てる
+     /// (truncated 表示は呼び出し側の責務)。`web_fetch` 経路では既に curl 側で
+     /// 同等のガードが効いているが、HTMLTextExtractor を別経路で再利用したとき
+     /// に DoS にならないよう extractText 単独でも cap を持つ。
+     /// 外部から書き換えられる必要はないので private に閉じる。
+    private static let maxInputScalars = 5 * 1024 * 1024
+
     static func extractText(html: String) -> String {
-        var output = ""
-        output.reserveCapacity(html.count / 2)
-        let view = Array(html.unicodeScalars)
+        let scalars = html.unicodeScalars
+        // cap を超えた入力は先頭 maxInputScalars だけを処理対象にする。
+        // `Array(scalars)` 展開前に切るのでメモリピークも cap 相当に抑える。
+        let endIndex: String.UnicodeScalarView.Index = {
+            if let limit = scalars.index(scalars.startIndex, offsetBy: maxInputScalars, limitedBy: scalars.endIndex) {
+                return limit
+            }
+            return scalars.endIndex
+        }()
+        let view = Array(scalars[scalars.startIndex ..< endIndex])
         let count = view.count
+        // truncate 後の scalar 数を基準に予約。truncate 前の `html.count` を
+        // 使うと cap 超過入力で過大予約になる。
+        var output = ""
+        output.reserveCapacity(count / 2)
         var index = 0
         while index < count {
             let scalar = view[index]
             if scalar == "<" {
                 // タグ / コメント開始。次の文字を見て分岐。
-                if let blockTagLen = matchBlockTag(view, at: index) {
-                    // <script> / <style> / <noscript> 開始。閉じタグまで skip。
-                    index = skipUntilClosingTag(view, after: index + blockTagLen, blockTagLen: blockTagLen)
+                if let match = matchBlockTag(view, at: index) {
+                    // <script> / <style> / <noscript> 開始。
+                    // **重要**: 開始タグ自身の closing `>` を **quote-aware** に
+                    // 越えてから raw-text block の閉じタグ探索に入る。これを
+                    // 怠ると `<script data-x="</script>">alert(1)</script>` の
+                    // ような「開始タグの属性値内に偽 `</script>`」を本物の閉じ
+                    // タグと誤認して block skip が早期終了し、後続の `alert(1)`
+                    // が plain text として LLM に流れる injection 経路ができる。
+                    let afterStart = skipUntilClose(view, from: index + match.consumed)
+                    index = skipUntilClosingTag(view, after: afterStart, tagName: match.tagName)
                     output.append(" ")
                     continue
                 }
@@ -103,7 +129,7 @@ enum HTMLTextExtractor {
                     output.append(" ")
                     continue
                 }
-                // 普通のタグ。`>` まで skip。
+                // 普通のタグ。`>` まで quote-aware に skip。
                 index = skipUntilClose(view, from: index + 1)
                 output.append(" ")
                 continue
@@ -270,74 +296,133 @@ enum HTMLTextExtractor {
 
     // MARK: - State machine helpers for extractText
 
+    /// ブロックタグ table。`<` 込みの長さ計算で使う scalar 配列を予め作っておく
+     /// ことで、`String → Character → Unicode.Scalar` の経路を踏まずに per-scalar
+     /// 比較できる。tag 名追加時はここに 1 行足すだけで全 helper に反映される。
+    private static let blockTagTable: [(name: String, scalars: [Unicode.Scalar])] = {
+        let names = ["script", "style", "noscript"]
+        return names.map { name in
+            (name: name, scalars: Array(name.unicodeScalars))
+        }
+    }()
+
+    private struct BlockTagMatch {
+        /// `<scriptX...` の `X` 位置までの consumed 量 (= `<` + tag 名)。
+        let consumed: Int
+        /// 同名閉じ tag 照合用の lowercase tag 名。
+        let tagName: [Unicode.Scalar]
+    }
+
     /// `index` 位置から始まるブロックタグ (`<script` / `<style` / `<noscript`) を検出。
-    /// 一致したらそのタグ名の長さ (= `<` 含む文字数。case-insensitive) を返す。
-    private static func matchBlockTag(_ view: [Unicode.Scalar], at index: Int) -> Int? {
-        let blockTags = ["script", "style", "noscript"]
-        for tag in blockTags {
+    /// 一致したら consumed 量と tag 名を返す。case-insensitive。
+    private static func matchBlockTag(_ view: [Unicode.Scalar], at index: Int) -> BlockTagMatch? {
+        for (_, tagScalars) in blockTagTable {
             // `<` の次のバイトから tag 名 + 区切り (空白 / `>` / `/`) をマッチ。
-            let needed = tag.count + 1 // `<` を含めた長さ
+            let needed = tagScalars.count + 1 // `<` を含めた長さ
             if index + needed > view.count { continue }
             // `<` 自体は呼び出し側で確認済み。tag 名を case-insensitive で比較。
             var matched = true
-            for (offset, char) in tag.enumerated() {
-                let scalar = view[index + 1 + offset]
-                let lowerScalar = lowerASCII(scalar)
-                if lowerScalar != char.unicodeScalars.first { matched = false; break }
+            for offset in 0 ..< tagScalars.count {
+                let lowerScalar = lowerASCII(view[index + 1 + offset])
+                if lowerScalar != tagScalars[offset] { matched = false; break }
             }
             if !matched { continue }
-            // tag 名直後が tag 区切りであることを確認。
+            // tag 名直後が tag 区切りであることを確認。`/` は self-closing
+            // のため start tag では許可するが、end tag 側 (skipUntilClosingTag)
+            // は HTML5 の挙動に合わせて `/` を境界から外す (旧 regex
+            // `</script\s*>` 互換、`</script/foo>` を閉じ tag 扱いしない)。
             let afterIndex = index + needed
             if afterIndex >= view.count { continue }
             let after = view[afterIndex]
-            if after == ">" || CharacterSet.whitespaces.contains(after)
-                || after == "/" || after == "\n" || after == "\r" {
-                return needed
+            if after == ">" || after == "/" || after == "\n" || after == "\r"
+                || CharacterSet.whitespaces.contains(after) {
+                return BlockTagMatch(consumed: needed, tagName: tagScalars)
             }
         }
         return nil
     }
 
-    /// ブロックタグの中身を skip して終了タグ `</tag>` の後ろのインデックスを返す。
-    /// `from` はブロックタグ名直後の位置。検索キーは tag 長から逆算した `</`。
-    private static func skipUntilClosingTag(_ view: [Unicode.Scalar], after from: Int, blockTagLen _: Int) -> Int {
-        // blockTagLen は `<` 込みの tag 長 (例: `<script` で 7)。閉じ tag は
-        // `</script>` のように同名で追ってくる。tag 名は from から `<` を逆算
-        // して再構築するのは煩雑なので、ここでは「次の `</` を探して、その後ろを
-        // tag 名と照合する」方式にする。
+    /// ブロックタグの中身を skip して **同名** 終了タグ `</tag>` の後ろの
+     /// インデックスを返す。`from` はブロックタグ名直後の位置。
+     ///
+     /// 閉じ tag は **必ず開始 tag と同名** (case-insensitive) であることを照合する。
+     /// 旧実装は「最初の `</...>`」で抜けていたが、`<script>document.write('</a>foo</script>')</script>`
+     /// のように script body 内で別 tag の閉じ表現が出現するケースで本物の
+     /// `</script>` まで届かず、続く部分が plain text として LLM へ流れる
+     /// LLM プロンプトインジェクションの入口になりうる。同名照合で塞ぐ。
+    private static func skipUntilClosingTag(_ view: [Unicode.Scalar], after from: Int, tagName: [Unicode.Scalar]) -> Int {
+        let count = view.count
+        let tagLen = tagName.count
         var index = from
-        while index < view.count {
-            if view[index] == "<", index + 1 < view.count, view[index + 1] == "/" {
-                // 閉じ tag 候補。`</tag>` の終端 `>` までスキップ。
-                let closeStart = index
-                while index < view.count, view[index] != ">" {
-                    index += 1
+        while index < count {
+            // `</` を探す。
+            if view[index] == "<", index + 1 < count, view[index + 1] == "/" {
+                let nameStart = index + 2
+                if nameStart + tagLen <= count {
+                    var matched = true
+                    for offset in 0 ..< tagLen
+                        where lowerASCII(view[nameStart + offset]) != tagName[offset] {
+                        matched = false
+                        break
+                    }
+                    // end tag 直後が tag 区切り (`>` / 空白 / 改行) であることを
+                    // 確認する。HTML5 仕様で end tag に `/` 直後は parse error
+                    // 扱い (`</script/foo>` は閉じ tag とみなさない)。旧 regex
+                    // `</script\s*>` も `/` を許可していなかったので、それに揃える。
+                    if matched, nameStart + tagLen < count {
+                        let after = view[nameStart + tagLen]
+                        let isBoundary = after == ">" || after == "\n" || after == "\r"
+                            || CharacterSet.whitespaces.contains(after)
+                        if isBoundary {
+                            // 終端 `>` まで skip。`</script   >` のような空白挟みも吸収。
+                            var cursor = nameStart + tagLen
+                            while cursor < count, view[cursor] != ">" {
+                                cursor += 1
+                            }
+                            if cursor < count {
+                                cursor += 1 // `>` の次へ
+                            }
+                            return cursor
+                        }
+                    }
                 }
-                if index < view.count {
-                    index += 1 // `>` の次へ
-                }
-                // ブロックタグの中身に偽の `</...>` が混ざっていることはほぼ無い
-                // (script / style / noscript は閉じ tag を 1 つ持つだけのことが多い)
-                // ので、最初の `</...>` で抜ける単純化を採用。完璧ではないが
-                // best-effort。
-                _ = closeStart
-                return index
             }
             index += 1
         }
-        return index
+        return count
     }
 
-    /// 通常タグ用: `>` までを skip して、`>` の次のインデックスを返す。
+    /// **quote-aware** にタグの closing `>` までを skip して、`>` の次の
+     /// インデックスを返す。属性値の `"..."` / `'...'` 中の `>` は無視する
+     /// (HTML5 attribute value parsing 準拠)。
+     ///
+     /// 旧実装は素朴な `view[index] != ">"` ループだったため、
+     /// `<a href="x>y">link</a>` のような quoted attribute 中の `>` で早期
+     /// 終了し、後続の plain text を不正に拾う問題があった。さらに raw-text
+     /// block (`<script data-x="</script>">...</script>`) では「開始タグの
+     /// 属性値内の偽 `</script>`」を本物の閉じタグと誤認する LLM injection
+     /// 経路にも繋がっていた。両方を 1 つの helper の quote-aware 化で塞ぐ。
     private static func skipUntilClose(_ view: [Unicode.Scalar], from: Int) -> Int {
+        let count = view.count
         var index = from
-        while index < view.count, view[index] != ">" {
+        var quote: Unicode.Scalar?
+        while index < count {
+            let scalar = view[index]
+            if let active = quote {
+                // quoted 内: 同じ quote 文字で閉じる。`>` は ignore。
+                if scalar == active {
+                    quote = nil
+                }
+            } else {
+                if scalar == "\"" || scalar == "'" {
+                    quote = scalar
+                } else if scalar == ">" {
+                    return index + 1
+                }
+            }
             index += 1
         }
-        if index < view.count {
-            index += 1
-        }
-        return index
+        return count
     }
 
     /// 任意のマーカー (e.g. `-->`) 出現後のインデックスを返す。マーカーが見つから
