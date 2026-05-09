@@ -220,13 +220,29 @@ final class BoundedTextKitHostView: NSView {
 
         let newHeight: CGFloat
         if storageLength > Self.cheapMeasureLimit {
-            // 長文: 実 layout を走らせず maxHeight 即返し。textView 自身は
-            // 大きめの frame を確保してスクロール可能にする (実 height は不問、
-            // allowsNonContiguousLayout で見えてる範囲だけ lazy 計算される)。
+            // 長文: 実 layout を走らせず `maxHeight` を即返す。`intrinsicContentSize`
+            // は `min(measuredHeight, maxHeight)` でクリップされるので intrinsic 側は
+            // 上限ぴったりに収まる。
+            //
+            // documentView (`textView.frame.height`) は scroll range として機能する
+            // ので、過小に見積もると末尾まで scroll で到達できなくなる。「文字数 =
+            // pt」では改行多めの極端なケース (例: 短い行が大量にある diff) で実 layout
+            // 高さを大きく下回る。安全側に倒すため、改行数 × generous lineHeight (22pt)
+            // をベースに、word-wrap 分の余裕として storage length の半分を加算する。
+            // `allowsNonContiguousLayout` で実 layout は viewport 周辺だけ走るので、
+            // 多めに見積もっても layout コストは増えない。
             newHeight = maxHeight
-            // textView の高さは storage 長さに比例する近似 (1 文字 ~ 1pt)。
-            // 厳密値ではないが scrollView がスクロール可能になる程度に大きければよい。
-            let approximateHeight = max(maxHeight, CGFloat(storageLength))
+            var newlineCount = 0
+            if let utf8 = textView.textStorage?.string.utf8 {
+                for byte in utf8 where byte == 0x0A {
+                    newlineCount += 1
+                }
+            }
+            let estimatedLineHeight: CGFloat = 22
+            let approximateHeight = max(
+                maxHeight,
+                CGFloat(newlineCount + 1) * estimatedLineHeight + CGFloat(storageLength) * 0.5
+            )
             let newFrame = NSRect(x: 0, y: 0, width: max(lastWidth, 0), height: approximateHeight)
             if textView.frame != newFrame {
                 textView.frame = newFrame
