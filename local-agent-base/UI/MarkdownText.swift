@@ -94,7 +94,7 @@ struct MarkdownText: View {
         return VStack(alignment: .leading, spacing: 0) {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
-                    ForEach(0..<columnCount, id: \.self) { col in
+                    ForEach(0 ..< columnCount, id: \.self) { col in
                         tableCell(
                             text: col < headers.count ? headers[col] : "",
                             alignment: alignment(at: col, in: alignments),
@@ -105,7 +105,7 @@ struct MarkdownText: View {
                 Divider().gridCellColumns(columnCount)
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                     GridRow {
-                        ForEach(0..<columnCount, id: \.self) { col in
+                        ForEach(0 ..< columnCount, id: \.self) { col in
                             tableCell(
                                 text: col < row.count ? row[col] : "",
                                 alignment: alignment(at: col, in: alignments),
@@ -326,8 +326,7 @@ struct MarkdownText: View {
                line.contains("|"),
                let alignments = parseTableSeparator(lines[idx + 1]),
                let headerCells = parseTableRow(line),
-               headerCells.count == alignments.count
-            {
+               headerCells.count == alignments.count {
                 flushText()
                 var rows: [[String]] = []
                 var rowIdx = idx + 2
