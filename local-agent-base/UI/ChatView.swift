@@ -18,6 +18,11 @@ struct ChatView: View {
     /// ベンチマーク実行中はユーザーの手動入力をロックして、ベンチが回している
     /// `chat.send(...)` ループに手動メッセージが割り込まないようにする。
     @ObservedObject var benchRunner: BenchRunnerService = .shared
+    /// Cmd+= / Cmd+- / Cmd+0 でチャットの表示をスケーリング。永続化と
+    /// `NSEvent` キー監視の install/remove はサービス内部で
+    /// `SettingsWindowState.selectedTab` と `NSWindow.willClose` を購読して
+    /// 自律的に駆動するので、view 側は購読 (`@ObservedObject`) のみで済む。
+    @ObservedObject var fontScale: ChatFontScaleService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
@@ -50,6 +55,15 @@ struct ChatView: View {
     @State private var pendingAutoCommandConfirmation: Bool = false
 
     var body: some View {
+        // 表示倍率は **semantic zoom** で配る (旧実装の `chatScaled` は
+        // `scaleEffect` + `GeometryReader` で AppKit subtree に幾何 transform を
+        // 流していたが、`NSTextView` の self-sizing と組み合わせると AppKit の
+        // display cycle 整合性チェックで abort する経路があった)。
+        // 子 view は `@Environment(\.chatZoom)` で scale を受け取り、`.chatFont`
+        // や NSAttributedString 構築時のフォントサイズに直接乗算する。
+        // モニタ install / remove は `ChatFontScaleService` が
+        // `SettingsWindowState.selectedTab` と `NSWindow.willClose` を購読して
+        // 自律管理するので、view 側 lifecycle に依存しない。
         HSplitView {
             sessionListPane
                 .frame(minWidth: 200, idealWidth: 240, maxWidth: 320)
@@ -59,6 +73,7 @@ struct ChatView: View {
                 .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
         }
+        .environment(\.chatZoom, ChatZoomMetrics(scale: CGFloat(fontScale.scale)))
         .onAppear {
             if chatService.currentSessionID == nil, chatService.sessions.isEmpty {
                 _ = chatService.newSession()
@@ -173,25 +188,38 @@ struct ChatView: View {
             if let model = configService.selectedModel(), processManager.status == .running {
                 Image(systemName: "circle.fill")
                     .foregroundColor(.green)
-                    .font(.caption)
+                    .chatFont(.caption)
                 Text("\(model.name) · \(serverEndpoint())")
-                    .font(.caption)
+                    .chatFont(.caption)
                     .foregroundColor(.secondary)
             } else {
                 Image(systemName: "circle")
                     .foregroundColor(.secondary)
-                    .font(.caption)
+                    .chatFont(.caption)
                 Text("サーバー停止中（サーバー管理タブから起動してください）")
-                    .font(.caption)
+                    .chatFont(.caption)
                     .foregroundColor(.secondary)
             }
             Spacer()
 
             if let error = chatService.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                    .chatFont(.caption)
                     .foregroundColor(.red)
                     .lineLimit(1)
+            }
+
+            // 既定値 (.large = 100%) のときは表示しない。Cmd+/-/0 で変更したときだけ
+            // 現在倍率を見せて、設定が反映されてるか即座に確認できるようにする。
+            if !fontScale.isAtDefault {
+                HStack(spacing: 4) {
+                    Image(systemName: "textformat.size")
+                        .chatFont(.caption2)
+                    Text(fontScale.displayPercent)
+                        .chatFont(.caption2, monospacedDigit: true)
+                }
+                .foregroundColor(.secondary)
+                .help("Cmd+= 拡大 / Cmd+- 縮小 / Cmd+0 リセット")
             }
         }
         .padding(.horizontal, 12)
@@ -232,7 +260,7 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 Image(systemName: session.mode.iconSystemName)
                     .foregroundColor(.secondary)
-                    .font(.caption)
+                    .chatFont(.caption)
                 Picker("モード", selection: modeBinding) {
                     ForEach(SessionMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
@@ -258,7 +286,7 @@ struct ChatView: View {
                         chatService.currentSessionID = newID
                     } label: {
                         Label("この mode で新規", systemImage: "plus.bubble")
-                            .font(.caption)
+                            .chatFont(.caption)
                     }
                     .buttonStyle(.borderless)
                     .disabled(hasPendingApprovalHere)
@@ -271,7 +299,7 @@ struct ChatView: View {
             }
             if locked {
                 Text("発言開始後はモード・対象を変更できません。新規セッションを開いて切り替えてください。")
-                    .font(.caption2)
+                    .chatFont(.caption2)
                     .foregroundColor(.secondary)
                     .padding(.leading, 22) // icon 分インデント
             }
@@ -282,9 +310,9 @@ struct ChatView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
-                        .font(.caption2)
+                        .chatFont(.caption2)
                     Text("自動実行モード: **LLM が安全と判断した** コマンドは確認なしで実行されます (LLM の判断は誤る可能性があります)。git_commit / git_create_branch / git_push / gh_pr_create と、コード側 deny-list (sudo / rm -rf 破壊的 / curl|sh / dd / mkfs / system path への chmod -R 等) は引き続き承認 UI を表示します。")
-                        .font(.caption2)
+                        .chatFont(.caption2)
                         .foregroundColor(.primary)
                         .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
@@ -327,7 +355,7 @@ struct ChatView: View {
         return HStack(spacing: 8) {
             Image(systemName: "folder")
                 .foregroundColor(.secondary)
-                .font(.caption)
+                .chatFont(.caption)
 
             Menu {
                 if !session.targetIDs.isEmpty {
@@ -388,10 +416,10 @@ struct ChatView: View {
                         .fontWeight(session.targetIDs.isEmpty ? .regular : .medium)
                         .foregroundColor(session.targetIDs.isEmpty ? .secondary : .primary)
                     Image(systemName: "chevron.down")
-                        .font(.caption2)
+                        .chatFont(.caption2)
                         .foregroundColor(.secondary)
                 }
-                .font(.caption)
+                .chatFont(.caption)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -405,7 +433,7 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "gearshape")
                     .foregroundColor(.secondary)
-                    .font(.caption)
+                    .chatFont(.caption)
             }
             .buttonStyle(.borderless)
             .help(lockReason ?? "対象を管理")
@@ -650,9 +678,9 @@ struct ChatView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down")
-                    .font(.caption.weight(.semibold))
+                    .chatFont(.caption, weight: .semibold)
                 Text("最新へ")
-                    .font(.caption.weight(.medium))
+                    .chatFont(.caption, weight: .medium)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -720,7 +748,7 @@ struct ChatView: View {
                 }
             } label: {
                 Image(systemName: chatService.isStreaming ? "stop.fill" : "arrow.up.circle.fill")
-                    .font(.title2)
+                    .chatFont(.title2)
                     .foregroundColor(chatService.isStreaming ? .red : .accentColor)
             }
             .buttonStyle(.borderless)
@@ -885,16 +913,16 @@ struct ChatView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Text("/\(cmd.slashName)")
-                                    .font(.system(.caption, design: .monospaced).bold())
+                                    .chatFont(.caption, design: .monospaced, weight: .bold)
                                     .foregroundColor(.primary)
                                 if let hint = cmd.argumentHint, !hint.isEmpty {
                                     Text(hint)
-                                        .font(.system(.caption2, design: .monospaced))
+                                        .chatFont(.caption2, design: .monospaced)
                                         .foregroundColor(.secondary)
                                 }
                                 if cmd.scopeLabel == "project" {
                                     Text("project")
-                                        .font(.caption2)
+                                        .chatFont(.caption2)
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 1)
                                         .background(Color.accentColor.opacity(0.15))
@@ -904,7 +932,7 @@ struct ChatView: View {
                                 Spacer()
                                 if let desc = cmd.description, !desc.isEmpty {
                                     Text(desc)
-                                        .font(.caption)
+                                        .chatFont(.caption)
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
@@ -1042,9 +1070,9 @@ private struct TurnChromeView: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.circle")
                 .foregroundColor(.orange)
-                .font(.caption)
+                .chatFont(.caption)
             Text("ツール呼び出しが上限 (\(maxToolRounds) 回) に達しました")
-                .font(.caption)
+                .chatFont(.caption)
                 .foregroundColor(.secondary)
             Spacer()
             Button {
@@ -1071,7 +1099,7 @@ private struct LiveTurnTimerView: View {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 Text("実行中… \(formatTurnElapsed(context.date.timeIntervalSince(startedAt)))")
-                    .font(.caption)
+                    .chatFont(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
             }
@@ -1094,9 +1122,9 @@ private struct FinalTurnFooterView: View {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.seal.fill")
                     .foregroundColor(.green)
-                    .font(.caption2)
+                    .chatFont(.caption2)
                 Text("合計 \(formatTurnElapsed(elapsed))")
-                    .font(.caption)
+                    .chatFont(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
             }
@@ -1242,7 +1270,7 @@ private struct ExplorationTargetsManageSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("探索対象の管理")
-                    .font(.title3.bold())
+                    .chatFont(.title3, weight: .bold)
                 Spacer()
                 Button("閉じる") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
@@ -1257,7 +1285,7 @@ private struct ExplorationTargetsManageSheet: View {
                     if service.targets.isEmpty {
                         Text("まだ対象がありません")
                             .foregroundColor(.secondary)
-                            .font(.caption)
+                            .chatFont(.caption)
                     } else {
                         ForEach(service.targets) { target in
                             HStack(alignment: .top) {
@@ -1265,7 +1293,7 @@ private struct ExplorationTargetsManageSheet: View {
                                     Text(target.name)
                                         .fontWeight(.medium)
                                     Text(target.path)
-                                        .font(.system(.caption, design: .monospaced))
+                                        .chatFont(.caption, design: .monospaced)
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -1290,7 +1318,7 @@ private struct ExplorationTargetsManageSheet: View {
                         HStack {
                             TextField("", text: $newPath)
                                 .textFieldStyle(.roundedBorder)
-                                .font(.system(.body, design: .monospaced))
+                                .chatFont(.body, design: .monospaced)
                             Button("選択…") {
                                 chooseFolder()
                             }
@@ -1317,7 +1345,7 @@ private struct ExplorationTargetsManageSheet: View {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.red)
-                            .font(.caption)
+                            .chatFont(.caption)
                     }
                 }
             }
@@ -1378,16 +1406,16 @@ private struct ToolCallsBlockView: View {
                         } else {
                             Image(systemName: "wrench.and.screwdriver.fill")
                                 .foregroundColor(.secondary)
-                                .font(.caption)
+                                .chatFont(.caption)
                         }
                         Text(summaryText)
-                            .font(.caption)
+                            .chatFont(.caption)
                             .foregroundColor(.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer()
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
+                            .chatFont(.caption2)
                             .foregroundColor(.secondary)
                     }
                     .padding(8)
@@ -1442,6 +1470,7 @@ private struct ToolCallsBlockView: View {
 private struct ToolCallView: View {
     let call: ToolInvocation
     @State private var expanded: Bool
+    @Environment(\.chatZoom) private var chatZoom
 
     /// Write 系のツールは差分プレビューを即見せたいので、デフォルトで開いた
     /// 状態にする。それ以外 (read/grep/git inspection 等) は折りたたみが既定。
@@ -1469,12 +1498,12 @@ private struct ToolCallView: View {
             HStack(spacing: 6) {
                 Image(systemName: "wrench.and.screwdriver.fill")
                     .foregroundColor(.secondary)
-                    .font(.caption)
+                    .chatFont(.caption)
                 Text(call.name)
-                    .font(.caption.bold())
+                    .chatFont(.caption, weight: .bold)
                 if !call.arguments.isEmpty {
                     Text(call.arguments)
-                        .font(.system(.caption, design: .monospaced))
+                        .chatFont(.caption, design: .monospaced)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -1487,7 +1516,7 @@ private struct ToolCallView: View {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text("実行中…")
-                        .font(.caption2)
+                        .chatFont(.caption2)
                         .foregroundColor(.secondary)
                 }
             }
@@ -1506,7 +1535,7 @@ private struct ToolCallView: View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: call.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
                 .foregroundColor(call.isError ? .red : .green)
-                .font(.caption2)
+                .chatFont(.caption2)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 Button {
@@ -1524,7 +1553,7 @@ private struct ToolCallView: View {
                             Text("結果を表示 (\(lineCount(result)) 行 / \(result.count) 文字)")
                         }
                     }
-                    .font(.caption2)
+                    .chatFont(.caption2)
                     .foregroundColor(.accentColor)
                 }
                 .buttonStyle(.borderless)
@@ -1533,7 +1562,7 @@ private struct ToolCallView: View {
                 if expanded, !result.isEmpty {
                     if Self.diffColorizedTools.contains(call.name) {
                         DiffBlockView(text: result)
-                            .font(.system(.caption, design: .monospaced))
+                            .chatFont(.caption, design: .monospaced)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         // grep / read_file / MCP 結果など長文を返すツールは
@@ -1545,7 +1574,7 @@ private struct ToolCallView: View {
                         // layout してメインスレッドが固まる。上限を切ることで
                         // 1 セルの layout コストが viewport 周辺だけに留まる。
                         BoundedMonospacedTextView(
-                            attributedText: Self.plainResultAttributed(result),
+                            attributedText: Self.plainResultAttributed(result, scale: chatZoom.scale),
                             maxHeight: 400
                         )
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1568,12 +1597,15 @@ private struct ToolCallView: View {
     /// 非 diff ツール結果用の素のモノスペース属性付き文字列。`MonospacedTextView`
     /// に渡して TextKit 描画に逃がし、grep / read_file / MCP の長文結果を展開
     /// した時にメインスレッドが詰まらないようにする。
-    fileprivate static func plainResultAttributed(_ text: String) -> NSAttributedString {
-        let key = text as NSString
+    /// `scale` (= `chatZoom.scale`) を NSFont サイズに乗算してフォントスケール
+    /// 機能と整合させる。キャッシュキーには scale を含めて、倍率違いを別エントリ
+    /// 化する (倍率は 0.7〜2.0 の 14 値程度なのでメモリ膨張は許容範囲)。
+    fileprivate static func plainResultAttributed(_ text: String, scale: CGFloat) -> NSAttributedString {
+        let key = "\(scale)|\(text)" as NSString
         if let hit = plainResultCache.object(forKey: key) {
             return hit
         }
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize * scale, weight: .regular)
         let attr = NSAttributedString(
             string: text,
             attributes: [
@@ -1599,6 +1631,7 @@ private struct ToolCallView: View {
 /// オーバーライドで実現していて、Claude Code 風の見た目はそのまま維持。
 private struct DiffBlockView: View {
     let text: String
+    @Environment(\.chatZoom) private var chatZoom
 
     private enum LineKind {
         case added, removed, hunkHeader, fileHeader, other
@@ -1610,7 +1643,7 @@ private struct DiffBlockView: View {
         // diff は周囲の context 行も同時に見えてた方が読みやすいため。長大な diff は
         // 内側スクロールで読む。
         BoundedMonospacedTextView(
-            attributedText: Self.cachedAttributed(text),
+            attributedText: Self.cachedAttributed(text, scale: chatZoom.scale),
             maxHeight: 500
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1622,18 +1655,20 @@ private struct DiffBlockView: View {
         return cache
     }()
 
-    private static func cachedAttributed(_ source: String) -> NSAttributedString {
-        let key = source as NSString
+    /// `scale` (= `chatZoom.scale`) を NSFont サイズに乗算。キャッシュキーに含めて
+    /// 倍率違いを別エントリ化する。
+    private static func cachedAttributed(_ source: String, scale: CGFloat) -> NSAttributedString {
+        let key = "\(scale)|\(source)" as NSString
         if let hit = attributedCache.object(forKey: key) {
             return hit
         }
-        let built = buildAttributed(source)
+        let built = buildAttributed(source, scale: scale)
         attributedCache.setObject(built, forKey: key)
         return built
     }
 
-    private static func buildAttributed(_ source: String) -> NSAttributedString {
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+    private static func buildAttributed(_ source: String, scale: CGFloat) -> NSAttributedString {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize * scale, weight: .regular)
         let result = NSMutableAttributedString()
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
         for (idx, raw) in lines.enumerated() {
@@ -1720,7 +1755,7 @@ private struct MessageRowView: View {
             if message.role == .user {
                 Spacer(minLength: 40)
                 Text(message.displayContent ?? message.content)
-                    .font(message.displayContent != nil ? .system(.body, design: .monospaced) : .body)
+                    .chatFont(.body, design: message.displayContent != nil ? .monospaced : .default)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color.accentColor.opacity(0.15))
@@ -1857,9 +1892,9 @@ private struct AutoRetryRecoveryChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "arrow.clockwise")
-                .font(.caption2)
+                .chatFont(.caption2)
             Text("自動再開")
-                .font(.caption2)
+                .chatFont(.caption2)
         }
         .foregroundColor(.secondary)
         .padding(.horizontal, 6)
@@ -1901,9 +1936,9 @@ private struct PreassemblyChip: View {
             .joined(separator: "\n")
         HStack(spacing: 4) {
             Image(systemName: "doc.text.magnifyingglass")
-                .font(.caption2)
+                .chatFont(.caption2)
             Text("Context: \(summary) · \(contexts.count) chunk\(contexts.count > 1 ? "s" : "")")
-                .font(.caption2)
+                .chatFont(.caption2)
         }
         .foregroundColor(.accentColor)
         .padding(.horizontal, 6)
@@ -1987,7 +2022,7 @@ private struct StatsBarView: View {
 
                 Spacer()
             }
-            .font(.system(.caption, design: .monospaced))
+            .chatFont(.caption, design: .monospaced)
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .background(Color.secondary.opacity(0.05))
@@ -2015,10 +2050,10 @@ private struct IndexingBannerView: View {
                 .controlSize(.small)
             VStack(alignment: .leading, spacing: 2) {
                 Text(headline)
-                    .font(.caption.weight(.medium))
+                    .chatFont(.caption, weight: .medium)
                 if let detail = detail {
                     Text(detail)
-                        .font(.caption2)
+                        .chatFont(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
@@ -2066,10 +2101,10 @@ private struct InlineApprovalPanel: View {
                 Image(systemName: "exclamationmark.shield.fill")
                     .foregroundColor(.orange)
                 Text(pending.title)
-                    .font(.headline)
+                    .chatFont(.headline)
                 Spacer()
                 Text(pending.toolName)
-                    .font(.caption.monospaced())
+                    .chatFont(.caption, design: .monospaced)
                     .foregroundColor(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -2079,12 +2114,12 @@ private struct InlineApprovalPanel: View {
 
             if !pending.summary.isEmpty {
                 Text(pending.summary)
-                    .font(.subheadline)
+                    .chatFont(.subheadline)
                     .foregroundColor(.primary)
             }
 
             Text(pending.resolvedCommand)
-                .font(.system(.caption, design: .monospaced))
+                .chatFont(.caption, design: .monospaced)
                 .foregroundColor(.secondary)
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2095,7 +2130,7 @@ private struct InlineApprovalPanel: View {
             if !pending.detail.isEmpty {
                 ScrollView {
                     Text(pending.detail)
-                        .font(.system(.caption, design: .monospaced))
+                        .chatFont(.caption, design: .monospaced)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                         .padding(8)

@@ -15,6 +15,7 @@ import SwiftUI
 /// before the closing fence arrives.
 struct MarkdownText: View {
     let content: String
+    @Environment(\.chatZoom) private var chatZoom
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -23,6 +24,10 @@ struct MarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // 既定の本文フォントを `chatZoom` 経由でスケール。`renderInlineMarkdown`
+        // の `Text(AttributedString(markdown:))` はこの環境フォントを採用する。
+        // `renderHeading` の明示 `.font(...)` は子側で上書きされるので問題ない。
+        .chatFont(.body)
     }
 
     @ViewBuilder
@@ -44,13 +49,25 @@ struct MarkdownText: View {
     }
 
     private func renderHeading(level: Int, text: String) -> some View {
-        let font: Font = switch level {
-        case 1: .title2.bold()
-        case 2: .title3.bold()
-        default: .headline
+        // chatZoom.scale を反映した system font を直接構築。`.title2.bold()` 等の
+        // SwiftUI Font shorthand は scale を乗算する API が無いので、pt を計算
+        // して `.system(size:weight:)` を使う。pt は macOS 既定値。
+        let basePts: CGFloat
+        let weight: Font.Weight
+        switch level {
+        case 1:
+            basePts = 17 // .title2 相当
+            weight = .bold
+        case 2:
+            basePts = 15 // .title3 相当
+            weight = .bold
+        default:
+            basePts = 13 // .headline 相当
+            weight = .bold
         }
+        let scaled = Font.system(size: basePts * chatZoom.scale, weight: weight)
         return renderInlineMarkdown(text)
-            .font(font)
+            .font(scaled)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -162,7 +179,10 @@ struct MarkdownText: View {
                     // コード多めの履歴で「履歴を上にスクロール → コードブロック
                     // が realize される瞬間の `NSAttributedString` 構築」が同期で
                     // 走るのを避けるため、ここでも事前にキャッシュを温める。
-                    _ = CodeBlockView.codeAttributed(code)
+                    // prewarm は `scale = 1.0` の既定倍率で温める。倍率変更後は
+                    // 該当 scale 用の cache miss が起きるが、それは初回描画時に
+                    // 同期で生成するので動作には影響しない。
+                    _ = CodeBlockView.codeAttributed(code, scale: 1.0)
                 }
             }
         }
@@ -325,6 +345,10 @@ struct StreamingMarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // `MarkdownText` と同じく、本文 Text は環境フォントとして body サイズを
+        // 適用する。code block は `CodeBlockView` 側で `chatZoom` を読んで
+        // NSFont サイズを scale 倍するので別経路。
+        .chatFont(.body)
     }
 }
 
@@ -452,13 +476,14 @@ private struct CodeBlockView: View {
     let language: String?
     let code: String
     @State private var copied: Bool = false
+    @Environment(\.chatZoom) private var chatZoom
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 if let language, !language.isEmpty {
                     Text(language)
-                        .font(.caption2.bold())
+                        .chatFont(.caption2, weight: .bold)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
@@ -469,7 +494,7 @@ private struct CodeBlockView: View {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         Text(copied ? "コピー済" : "コピー")
                     }
-                    .font(.caption2)
+                    .chatFont(.caption2)
                     .foregroundColor(.secondary)
                 }
                 .buttonStyle(.borderless)
@@ -486,7 +511,7 @@ private struct CodeBlockView: View {
             // (= 巨大セル一斉 realize でメインスレッドが秒単位ブロック) を回避。
             // 旧来の横スクロールは捨てるが、チャット幅では折り返しの方が読みやすい。
             BoundedMonospacedTextView(
-                attributedText: Self.codeAttributed(code),
+                attributedText: Self.codeAttributed(code, scale: chatZoom.scale),
                 maxHeight: 600
             )
             .padding(10)
@@ -513,12 +538,15 @@ private struct CodeBlockView: View {
     /// `setAttributedString` を抑える。
     /// `MarkdownText.prewarm` からも呼べるよう `fileprivate` + `nonisolated` に
     /// しておく (バックグラウンドでコードブロックも事前ビルドする経路用)。
-    fileprivate nonisolated static func codeAttributed(_ source: String) -> NSAttributedString {
-        let key = source as NSString
+    /// `scale` (= `chatZoom.scale`) を NSFont サイズに乗算してフォントスケール
+    /// 機能と整合させる。キャッシュキーには scale を含めて、倍率違いを別エントリ
+    /// 化する (倍率は 0.7〜2.0 の 14 値程度なのでメモリ膨張は許容範囲)。
+    fileprivate nonisolated static func codeAttributed(_ source: String, scale: CGFloat) -> NSAttributedString {
+        let key = "\(scale)|\(source)" as NSString
         if let hit = codeCache.object(forKey: key) {
             return hit
         }
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize * scale, weight: .regular)
         let attr = NSAttributedString(
             string: source,
             attributes: [
