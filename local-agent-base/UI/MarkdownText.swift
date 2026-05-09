@@ -41,6 +41,8 @@ struct MarkdownText: View {
             listView(items: items, ordered: ordered)
         case let .heading(level, text):
             renderHeading(level: level, text: text)
+        case let .table(headers, rows, alignments):
+            tableView(headers: headers, rows: rows, alignments: alignments)
         }
     }
 
@@ -87,6 +89,74 @@ struct MarkdownText: View {
         }
     }
 
+    private func tableView(headers: [String], rows: [[String]], alignments: [TableAlignment]) -> some View {
+        let columnCount = max(headers.count, rows.map(\.count).max() ?? 0)
+        return VStack(alignment: .leading, spacing: 0) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(0..<columnCount, id: \.self) { col in
+                        tableCell(
+                            text: col < headers.count ? headers[col] : "",
+                            alignment: alignment(at: col, in: alignments),
+                            isHeader: true
+                        )
+                    }
+                }
+                Divider().gridCellColumns(columnCount)
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    GridRow {
+                        ForEach(0..<columnCount, id: \.self) { col in
+                            tableCell(
+                                text: col < row.count ? row[col] : "",
+                                alignment: alignment(at: col, in: alignments),
+                                isHeader: false
+                            )
+                        }
+                    }
+                    if rowIdx < rows.count - 1 {
+                        Divider().gridCellColumns(columnCount)
+                    }
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
+            )
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func alignment(at col: Int, in alignments: [TableAlignment]) -> TableAlignment {
+        col < alignments.count ? alignments[col] : .leading
+    }
+
+    @ViewBuilder
+    private func tableCell(text: String, alignment: TableAlignment, isHeader: Bool) -> some View {
+        let swiftUIAlignment: SwiftUI.Alignment = {
+            switch alignment {
+            case .leading: return .leading
+            case .center: return .center
+            case .trailing: return .trailing
+            }
+        }()
+        let textAlignment: TextAlignment = {
+            switch alignment {
+            case .leading: return .leading
+            case .center: return .center
+            case .trailing: return .trailing
+            }
+        }()
+        renderInlineMarkdown(text)
+            .multilineTextAlignment(textAlignment)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: swiftUIAlignment)
+            .background(isHeader ? Color.secondary.opacity(0.12) : Color.clear)
+            .fontWeight(isHeader ? .semibold : .regular)
+    }
+
     // MARK: - Block parsing
 
     enum Block {
@@ -94,6 +164,13 @@ struct MarkdownText: View {
         case codeBlock(language: String?, code: String)
         case list(items: [String], ordered: Bool)
         case heading(level: Int, text: String)
+        case table(headers: [String], rows: [[String]], alignments: [TableAlignment])
+    }
+
+    enum TableAlignment {
+        case leading
+        case center
+        case trailing
     }
 
     // MARK: - Cache
@@ -175,6 +252,15 @@ struct MarkdownText: View {
                     for item in items {
                         _ = cachedInlineAttributed(item)
                     }
+                case let .table(headers, rows, _):
+                    for cell in headers {
+                        _ = cachedInlineAttributed(cell)
+                    }
+                    for row in rows {
+                        for cell in row {
+                            _ = cachedInlineAttributed(cell)
+                        }
+                    }
                 case let .codeBlock(_, code):
                     // コード多めの履歴で「履歴を上にスクロール → コードブロック
                     // が realize される瞬間の `NSAttributedString` 構築」が同期で
@@ -231,6 +317,29 @@ struct MarkdownText: View {
                 continue
             }
 
+            // Table: header row + separator row (e.g. `|---|:--:|`) + 0+ body rows.
+            // GFM 仕様: header と delimiter の列数一致が必須。一致しないなら table
+            // ではなく通常段落として扱う (列の黙殺/穴埋めはデータ破壊なので避ける)。
+            // body 行は `padCells` で列数に揃える (足りなければ空セル、多ければ末尾切捨)
+            // — これは GFM が許容している body 側の挙動。
+            if idx + 1 < lines.count,
+               line.contains("|"),
+               let alignments = parseTableSeparator(lines[idx + 1]),
+               let headerCells = parseTableRow(line),
+               headerCells.count == alignments.count
+            {
+                flushText()
+                var rows: [[String]] = []
+                var rowIdx = idx + 2
+                while rowIdx < lines.count, let cells = parseTableRow(lines[rowIdx]) {
+                    rows.append(padCells(cells, to: alignments.count))
+                    rowIdx += 1
+                }
+                blocks.append(.table(headers: headerCells, rows: rows, alignments: alignments))
+                idx = rowIdx
+                continue
+            }
+
             if let firstItem = parseListItem(line) {
                 flushText()
                 var items: [String] = [firstItem.text]
@@ -262,6 +371,88 @@ struct MarkdownText: View {
         let rest = line.dropFirst(level)
         guard rest.first == " " else { return nil }
         return (level, String(rest.dropFirst()).trimmingCharacters(in: .whitespaces))
+    }
+
+    /// パイプ区切りテーブル行をセル配列に分解する。先頭・末尾の余剰パイプは
+    /// 取り除き、エスケープされた `\|` はリテラル `|` として残す。`|` を含まない
+    /// 行は `nil`。
+    /// バックスラッシュは直前 1 文字をエスケープする (`\\|` = リテラル `\` + 区切り `|`、
+    /// `\|` = リテラル `|`)。先頭/末尾の余剰パイプ判定も「直前の連続バックスラッシュ
+    /// 本数の偶奇」で行い、走査本体と判定基準を統一している。
+    private nonisolated static func parseTableRow(_ line: String) -> [String]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|") else { return nil }
+
+        // 先頭は単純に `|` なら除去 (行頭の `|` はバックスラッシュで escape できない位置)。
+        var work = Substring(trimmed)
+        if work.first == "|" { work = work.dropFirst() }
+        // 末尾 `|` の直前バックスラッシュ本数が偶数 (0 含む) なら delimiter なので除去。
+        if work.last == "|", !isCharEscaped(in: work, at: work.index(before: work.endIndex)) {
+            work = work.dropLast()
+        }
+
+        var cells: [String] = []
+        var current = ""
+        var iter = work.makeIterator()
+        while let ch = iter.next() {
+            if ch == "\\" {
+                if let next = iter.next() {
+                    if next == "|" {
+                        current.append("|")
+                    } else {
+                        current.append(ch)
+                        current.append(next)
+                    }
+                } else {
+                    current.append(ch)
+                }
+            } else if ch == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    /// 指定位置の文字がバックスラッシュでエスケープされているか
+    /// (= 直前の連続バックスラッシュ本数が奇数か) を返す。
+    private nonisolated static func isCharEscaped(in s: Substring, at idx: Substring.Index) -> Bool {
+        var count = 0
+        var i = idx
+        while i > s.startIndex {
+            i = s.index(before: i)
+            if s[i] == "\\" { count += 1 } else { break }
+        }
+        return count % 2 == 1
+    }
+
+    /// テーブルのセパレータ行 (e.g. `|:---|---:|:-:|`) を解析して列ごとの
+    /// alignment を返す。構文不正なら `nil` を返して通常テキスト扱いに戻す。
+    private nonisolated static func parseTableSeparator(_ line: String) -> [TableAlignment]? {
+        guard let cells = parseTableRow(line), !cells.isEmpty else { return nil }
+        var alignments: [TableAlignment] = []
+        for raw in cells {
+            let cell = raw.trimmingCharacters(in: .whitespaces)
+            guard !cell.isEmpty else { return nil }
+            let leadingColon = cell.hasPrefix(":")
+            let trailingColon = cell.hasSuffix(":")
+            let dashes = cell.dropFirst(leadingColon ? 1 : 0).dropLast(trailingColon ? 1 : 0)
+            guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
+            switch (leadingColon, trailingColon) {
+            case (true, true): alignments.append(.center)
+            case (false, true): alignments.append(.trailing)
+            default: alignments.append(.leading)
+            }
+        }
+        return alignments
+    }
+
+    private nonisolated static func padCells(_ cells: [String], to count: Int) -> [String] {
+        if cells.count >= count { return Array(cells.prefix(count)) }
+        return cells + Array(repeating: "", count: count - cells.count)
     }
 
     private nonisolated static func parseListItem(_ line: String) -> (text: String, ordered: Bool)? {
