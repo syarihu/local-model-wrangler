@@ -56,10 +56,10 @@ enum BuiltinWebFetchTool {
                     "type": "string",
                     "description": "Absolute http/https URL to fetch. "
                         + "URLs starting with `-`, containing userinfo (`user:pass@`), "
-                        + "or resolving to private/loopback/link-local addresses are rejected.",
-                ],
+                        + "or resolving to private/loopback/link-local addresses are rejected."
+                ]
             ],
-            "required": ["url"],
+            "required": ["url"]
         ]
     )
 
@@ -89,7 +89,7 @@ enum BuiltinWebFetchTool {
         "text/xml",
         "application/json",
         "application/xml",
-        "application/xhtml+xml",
+        "application/xhtml+xml"
     ]
 
     // MARK: - Entry point
@@ -467,7 +467,7 @@ enum BuiltinWebFetchTool {
             "--max-filesize", "\(curlMaxFilesize)",
             "--proto", "=http,https",
             "--user-agent", "local-agent-base/1.0 (web_fetch)",
-            "--header", "Accept: " + allowedMimePrefixes.joined(separator: ", "),
+            "--header", "Accept: " + allowedMimePrefixes.joined(separator: ", ")
         ]
         // 検証済み IP を `--resolve host:port:ip,ip,...` で渡す。curl manual
         // 上 IPv6 リテラルは `[...]` で囲む必要があるので形式を分岐。
@@ -499,7 +499,7 @@ enum BuiltinWebFetchTool {
         // LC_ALL のみで起動する (`replaceEnvironment: true`)。
         let minimalEnv: [String: String] = [
             "PATH": "/usr/bin:/usr/sbin:/bin:/sbin",
-            "LC_ALL": "C",
+            "LC_ALL": "C"
         ]
 
         // 親側 streaming で**受信バイト数 (生バイト)**を数えて cap 超過したら
@@ -751,8 +751,7 @@ enum BuiltinWebFetchTool {
         }
         let portPart: String = {
             if (target.scheme == "https" && target.port == 443)
-                || (target.scheme == "http" && target.port == 80)
-            {
+                || (target.scheme == "http" && target.port == 80) {
                 return ""
             }
             return ":\(target.port)"

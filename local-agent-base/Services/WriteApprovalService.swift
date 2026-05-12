@@ -95,7 +95,7 @@ final class WriteApprovalService: ObservableObject {
         var lines = [
             "\(userDeniedPrefix) tool=\(toolName)",
             "The user explicitly denied \(action).",
-            "Do not retry this call. Wait for the user's next instruction before taking any further action.",
+            "Do not retry this call. Wait for the user's next instruction before taking any further action."
         ]
         if let userMessage, !userMessage.isEmpty {
             let (capped, truncated) = capUserMessage(userMessage)

@@ -502,8 +502,7 @@ class ChatService: ObservableObject {
                 let block = nsText.substring(with: match.range(at: 1))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if let data = block.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data)
-                {
+                   let parsed = try? JSONSerialization.jsonObject(with: data) {
                     calls.append(contentsOf: extractCalls(from: parsed))
                 }
             }
@@ -518,8 +517,7 @@ class ChatService: ObservableObject {
                 let inner = nsText.substring(with: match.range(at: 1))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if let data = inner.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data)
-                {
+                   let parsed = try? JSONSerialization.jsonObject(with: data) {
                     calls.append(contentsOf: extractCalls(from: parsed))
                 }
             }
@@ -558,8 +556,7 @@ class ChatService: ObservableObject {
             // でもキー順が揺れると `assistant.toolCalls[].arguments` の履歴
             // bytes が turn 跨ぎで安定せず、prompt cache prefix を壊す。
             if let data = try? JSONSerialization.data(withJSONObject: argsDict, options: [.sortedKeys]),
-               let str = String(data: data, encoding: .utf8)
-            {
+               let str = String(data: data, encoding: .utf8) {
                 argsJSON = str
             }
         } else if let argsStr = argsValue as? String {
@@ -639,8 +636,7 @@ class ChatService: ObservableObject {
             // assistant に貼られてるが、その時点で outcome は nil。ここで確定値で
             // 入れ直して、UI/transcript export 側からも outcome を読めるようにする。
             if let eventID = pendingRetryEventID,
-               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID })
-            {
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
                 let outcome: AutoRetryOutcome = {
                     switch exitReason {
                     case .finalAnswer: return .finalAnswer
@@ -656,8 +652,7 @@ class ChatService: ObservableObject {
                 // 入りの metadata に置き換える。projection 時点では nil だった
                 // outcome がここで確定値で埋まる。
                 if let resolvedID = event.resolvedAssistantID,
-                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID })
-                {
+                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID }) {
                     assistant.recoveryMetadata = RecoveryMetadata(
                         eventID: event.id,
                         triggerRound: event.triggerRound,
@@ -816,8 +811,7 @@ class ChatService: ObservableObject {
                         }
                     for def in mcpDefs {
                         if let function = def["function"] as? [String: Any],
-                           let name = function["name"] as? String
-                        {
+                           let name = function["name"] as? String {
                             advertisedMCPNames.insert(name)
                         }
                     }
@@ -864,7 +858,7 @@ class ChatService: ObservableObject {
                         "Write",
                         "Edit",
                         "semantic_search",
-                        "current_datetime",
+                        "current_datetime"
                     ]
                 case .minimal:
                     return ["read_file"]
@@ -920,8 +914,7 @@ class ChatService: ObservableObject {
             //  「retry 以降の全 assistant にバッジが出続ける」現象が出たので簡素化)
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
-               autoRetryEvents[idx].resolvedAssistantID == nil
-            {
+               autoRetryEvents[idx].resolvedAssistantID == nil {
                 let event = autoRetryEvents[idx]
                 assistantMessage.recoveryMetadata = RecoveryMetadata(
                     eventID: event.id,
@@ -973,8 +966,7 @@ class ChatService: ObservableObject {
             // 抜けたケースでも retry は復帰してたかを後段で判別できる。
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
-               !autoRetryEvents[idx].retryRecovered
-            {
+               !autoRetryEvents[idx].retryRecovered {
                 let producedContent = !assistantMessage.content
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let producedToolCalls = !result.toolCalls.isEmpty
@@ -1380,7 +1372,7 @@ class ChatService: ObservableObject {
             "model": modelName,
             "messages": payloadMessages,
             "stream": true,
-            "stream_options": ["include_usage": true],
+            "stream_options": ["include_usage": true]
         ]
         if let tools = toolDefinitions, !tools.isEmpty {
             body["tools"] = tools
@@ -1559,8 +1551,7 @@ class ChatService: ObservableObject {
                 if needsClearFirstByte,
                    service.activeTurnID == turnID,
                    let session = service.session(id: sessionID),
-                   session.turnState.awaitingFirstByteSince != nil
-                {
+                   session.turnState.awaitingFirstByteSince != nil {
                     session.turnState.awaitingFirstByteSince = nil
                 }
             }
@@ -1864,7 +1855,7 @@ class ChatService: ObservableObject {
                 "git_create_branch",
                 "git_push",
                 "gh_pr_create",
-                "run_command",
+                "run_command"
             ]
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
@@ -2183,8 +2174,7 @@ class ChatService: ObservableObject {
             parsed.removeValue(forKey: "_turn_id")
             parsed.removeValue(forKey: "_target_ids")
             if let canon = try? JSONSerialization.data(withJSONObject: parsed, options: [.sortedKeys]),
-               let str = String(data: canon, encoding: .utf8)
-            {
+               let str = String(data: canon, encoding: .utf8) {
                 return "\(name)::\(str)"
             }
         }
@@ -2252,7 +2242,7 @@ class ChatService: ObservableObject {
                 "tool_calls_count": toolCallsCount,
                 "tool_call_args_bytes": toolCallArgsBytes,
                 "content_hash": contentHash,
-                "full_hash": fullHash,
+                "full_hash": fullHash
             ]
             if let toolCallsHash {
                 entry["tool_calls_hash"] = toolCallsHash
@@ -2310,12 +2300,12 @@ class ChatService: ObservableObject {
                 let payloadContent = msg.payloadContentOverride ?? msg.content
                 result.append([
                     "role": effectiveRole,
-                    "content": payloadContent,
+                    "content": payloadContent
                 ])
             case .assistant:
                 var entry: [String: Any] = [
                     "role": "assistant",
-                    "content": msg.content,
+                    "content": msg.content
                 ]
                 if let calls = msg.toolCalls, !calls.isEmpty {
                     entry["tool_calls"] = calls.map { call -> [String: Any] in
@@ -2324,8 +2314,8 @@ class ChatService: ObservableObject {
                             "type": "function",
                             "function": [
                                 "name": call.name,
-                                "arguments": call.arguments,
-                            ],
+                                "arguments": call.arguments
+                            ]
                         ]
                     }
                 }
@@ -2333,7 +2323,7 @@ class ChatService: ObservableObject {
             case .tool:
                 var entry: [String: Any] = [
                     "role": "tool",
-                    "content": msg.content,
+                    "content": msg.content
                 ]
                 if let id = msg.toolCallID { entry["tool_call_id"] = id }
                 result.append(entry)
