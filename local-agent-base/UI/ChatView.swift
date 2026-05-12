@@ -122,7 +122,8 @@ struct ChatView: View {
     @ViewBuilder
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
-           let session = chatService.session(id: sessionID) {
+           let session = chatService.session(id: sessionID)
+        {
             // `ChatSession` を class 化したので、`session.messages` 等の更新は
             // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
             // この `ObservingSession` 経由で session 自身を購読することで、
@@ -167,7 +168,9 @@ struct ChatView: View {
                         InlineApprovalPanel(
                             pending: pending,
                             onApprove: { approvalService.resolveCurrent(approved: true) },
-                            onDeny: { approvalService.resolveCurrent(approved: false) }
+                            onDeny: { message in
+                                approvalService.resolveCurrent(approved: false, message: message)
+                            }
                         )
                     } else {
                         inputArea(slashActive: !suggestions.isEmpty)
@@ -1532,9 +1535,23 @@ private struct ToolCallView: View {
     }
 
     private func resultView(_ result: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: call.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundColor(call.isError ? .red : .green)
+        // ユーザー判断による拒否 (`[USER_DENIED]`) はツール故障とは区別して
+        // 「赤 xmark」ではなく「オレンジ hand.raised」で表示する。LLM への
+        // tool_result は `Error: [USER_DENIED]` 始まりなので、isError 自体は
+        // true のまま (dedup invalidation / clearReason の分類はそのまま生きる)
+        // が、画面上の意味論だけ別レーンに寄せる。
+        let isUserDenied = call.isError && WriteApprovalService.isUserDeniedToolResult(result)
+        let iconName: String = {
+            if isUserDenied { return "hand.raised.fill" }
+            return call.isError ? "xmark.circle.fill" : "checkmark.circle.fill"
+        }()
+        let iconColor: Color = {
+            if isUserDenied { return .orange }
+            return call.isError ? .red : .green
+        }()
+        return HStack(alignment: .top, spacing: 6) {
+            Image(systemName: iconName)
+                .foregroundColor(iconColor)
                 .chatFont(.caption2)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
@@ -1610,7 +1627,7 @@ private struct ToolCallView: View {
             string: text,
             attributes: [
                 .font: font,
-                .foregroundColor: NSColor.labelColor
+                .foregroundColor: NSColor.labelColor,
             ]
         )
         plainResultCache.setObject(attr, forKey: key)
@@ -2088,12 +2105,22 @@ private struct IndexingBannerView: View {
 
 /// 入力欄を置き換える形で表示する承認 UI。Claude Code のようにモーダルでなく
 /// チャット下部に常時可視化することで、フォーカスを奪わずに承認待ちが見える。
-/// `pending` が変わるたびに body 全体が作り直されるので、内部状態 (フォーカス
-/// 等) は持たない設計にしている。
+/// `onDeny` には任意の拒否理由 (`String?`) を渡せるようにしてあり、「理由付き
+/// で却下」ボタンを押すと TextField がインライン展開する。理由なしの単純な
+/// 却下は `nil` を渡し、Service 側のフォーマッタが「(none)」と差し込む。
+///
+/// 入力中フォーカスを `@FocusState` で保持するため `pending.id` を View の
+/// `id(_:)` に渡して同一承認内では state を保ち、別の承認が来たら state を
+/// リセットする (デフォルトでは pending.id が変わると親側で View が再構築
+/// されるが、念のため明示しておく)。
 private struct InlineApprovalPanel: View {
     let pending: WriteApprovalService.PendingApproval
     let onApprove: () -> Void
-    let onDeny: () -> Void
+    let onDeny: (String?) -> Void
+
+    @State private var reasonMode: Bool = false
+    @State private var reasonText: String = ""
+    @FocusState private var reasonFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2144,13 +2171,10 @@ private struct InlineApprovalPanel: View {
                 )
             }
 
-            HStack(spacing: 8) {
-                Spacer()
-                Button("却下", role: .cancel, action: onDeny)
-                    .keyboardShortcut(.cancelAction)
-                Button("承認", action: onApprove)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+            if reasonMode {
+                reasonInputRow
+            } else {
+                actionButtonsRow
             }
         }
         .padding(12)
@@ -2161,5 +2185,54 @@ private struct InlineApprovalPanel: View {
                 .foregroundColor(Color.orange.opacity(0.4)),
             alignment: .top
         )
+        .id(pending.id)
+    }
+
+    private var actionButtonsRow: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            Button("却下", role: .cancel) { onDeny(nil) }
+                .keyboardShortcut(.cancelAction)
+            Button("理由付きで却下") {
+                reasonMode = true
+                reasonFocused = true
+            }
+            Button("承認", action: onApprove)
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var reasonInputRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("拒否理由・次のアクションを LLM に伝える (任意)")
+                .chatFont(.caption)
+                .foregroundColor(.secondary)
+            TextField(
+                "例: --amend を使ってください / このコミットは保留",
+                text: $reasonText,
+                axis: .vertical
+            )
+            .textFieldStyle(.roundedBorder)
+            .lineLimit(2 ... 4)
+            .focused($reasonFocused)
+            .onSubmit { submitReason() }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("キャンセル", role: .cancel) {
+                    reasonMode = false
+                    reasonText = ""
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("理由を添えて却下") { submitReason() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private func submitReason() {
+        let trimmed = reasonText.trimmingCharacters(in: .whitespacesAndNewlines)
+        onDeny(trimmed.isEmpty ? nil : trimmed)
     }
 }

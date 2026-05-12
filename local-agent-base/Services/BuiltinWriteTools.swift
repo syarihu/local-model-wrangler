@@ -28,14 +28,14 @@ enum BuiltinWriteTools {
                 "properties": [
                     "file_path": [
                         "type": "string",
-                        "description": "Absolute path of the file to write."
+                        "description": "Absolute path of the file to write.",
                     ],
                     "content": [
                         "type": "string",
-                        "description": "Full new contents of the file."
-                    ]
+                        "description": "Full new contents of the file.",
+                    ],
                 ],
-                "required": ["file_path", "content"]
+                "required": ["file_path", "content"],
             ]
         ),
         MCPTool(
@@ -53,23 +53,23 @@ enum BuiltinWriteTools {
                 "properties": [
                     "file_path": [
                         "type": "string",
-                        "description": "Absolute path of the file to edit."
+                        "description": "Absolute path of the file to edit.",
                     ],
                     "old_string": [
                         "type": "string",
-                        "description": "Exact text to find."
+                        "description": "Exact text to find.",
                     ],
                     "new_string": [
                         "type": "string",
-                        "description": "Replacement text."
+                        "description": "Replacement text.",
                     ],
                     "replace_all": [
                         "type": "boolean",
                         "default": false,
-                        "description": "Replace every occurrence instead of requiring exactly one match."
-                    ]
+                        "description": "Replace every occurrence instead of requiring exactly one match.",
+                    ],
                 ],
-                "required": ["file_path", "old_string", "new_string"]
+                "required": ["file_path", "old_string", "new_string"],
             ]
         ),
         MCPTool(
@@ -88,19 +88,19 @@ enum BuiltinWriteTools {
                 "properties": [
                     "cwd": [
                         "type": "string",
-                        "description": "Absolute path to the git repo to commit in."
+                        "description": "Absolute path to the git repo to commit in.",
                     ],
                     "message": [
                         "type": "string",
-                        "description": "Commit message."
+                        "description": "Commit message.",
                     ],
                     "paths": [
                         "type": "array",
                         "items": ["type": "string"],
-                        "description": "Optional file paths (relative to cwd) to stage before committing."
-                    ]
+                        "description": "Optional file paths (relative to cwd) to stage before committing.",
+                    ],
                 ],
-                "required": ["cwd", "message"]
+                "required": ["cwd", "message"],
             ]
         ),
         MCPTool(
@@ -116,18 +116,18 @@ enum BuiltinWriteTools {
                 "properties": [
                     "cwd": [
                         "type": "string",
-                        "description": "Absolute path to the git repo."
+                        "description": "Absolute path to the git repo.",
                     ],
                     "branch_name": [
                         "type": "string",
-                        "description": "Name of the new branch."
+                        "description": "Name of the new branch.",
                     ],
                     "base": [
                         "type": "string",
-                        "description": "Optional base ref (branch / commit) to fork from. Defaults to HEAD."
-                    ]
+                        "description": "Optional base ref (branch / commit) to fork from. Defaults to HEAD.",
+                    ],
                 ],
-                "required": ["cwd", "branch_name"]
+                "required": ["cwd", "branch_name"],
             ]
         ),
         MCPTool(
@@ -146,28 +146,28 @@ enum BuiltinWriteTools {
                 "properties": [
                     "cwd": [
                         "type": "string",
-                        "description": "Absolute path to the git repo."
+                        "description": "Absolute path to the git repo.",
                     ],
                     "remote": [
                         "type": "string",
-                        "description": "Remote name. Defaults to 'origin'."
+                        "description": "Remote name. Defaults to 'origin'.",
                     ],
                     "branch": [
                         "type": "string",
-                        "description": "Branch to push. Defaults to the current branch."
+                        "description": "Branch to push. Defaults to the current branch.",
                     ],
                     "set_upstream": [
                         "type": "boolean",
                         "default": true,
-                        "description": "Add --set-upstream so future `git push` calls work without args."
+                        "description": "Add --set-upstream so future `git push` calls work without args.",
                     ],
                     "force": [
                         "type": "boolean",
                         "default": false,
-                        "description": "Use --force-with-lease (still rejects updates the local copy hasn't seen)."
-                    ]
+                        "description": "Use --force-with-lease (still rejects updates the local copy hasn't seen).",
+                    ],
                 ],
-                "required": ["cwd"]
+                "required": ["cwd"],
             ]
         ),
         MCPTool(
@@ -187,31 +187,31 @@ enum BuiltinWriteTools {
                 "properties": [
                     "cwd": [
                         "type": "string",
-                        "description": "Absolute path to the git repo."
+                        "description": "Absolute path to the git repo.",
                     ],
                     "title": [
                         "type": "string",
-                        "description": "PR title."
+                        "description": "PR title.",
                     ],
                     "body": [
                         "type": "string",
-                        "description": "PR body / description (markdown)."
+                        "description": "PR body / description (markdown).",
                     ],
                     "base": [
                         "type": "string",
-                        "description": "Optional base branch. Defaults to the repo's default branch."
+                        "description": "Optional base branch. Defaults to the repo's default branch.",
                     ],
                     "head": [
                         "type": "string",
-                        "description": "Optional head branch. Defaults to the current branch."
+                        "description": "Optional head branch. Defaults to the current branch.",
                     ],
                     "draft": [
                         "type": "boolean",
                         "default": false,
-                        "description": "Open as a draft PR."
-                    ]
+                        "description": "Open as a draft PR.",
+                    ],
                 ],
-                "required": ["cwd", "title", "body"]
+                "required": ["cwd", "title", "body"],
             ]
         ),
         MCPTool(
@@ -258,16 +258,16 @@ enum BuiltinWriteTools {
                 "properties": [
                     "command": [
                         "type": "string",
-                        "description": "Shell command to run (interpreted by `zsh -lc`). Pipes, redirects, and shell substitutions are supported. Keep it minimal so the user can review it in one glance — heredocs and multi-line scripts are technically allowed but make approval harder."
+                        "description": "Shell command to run (interpreted by `zsh -lc`). Pipes, redirects, and shell substitutions are supported. Keep it minimal so the user can review it in one glance — heredocs and multi-line scripts are technically allowed but make approval harder.",
                     ],
                     "cwd": [
                         "type": "string",
-                        "description": "Absolute path of the working directory at launch. MUST be inside one of the session's selected exploration targets — calls with cwd outside scope are rejected before launch, as a sanity nudge so the approval panel shows a familiar repo path. Note this is just where the process starts: the command itself is NOT confined to that path — it can `cd`, read /etc, write to ~/Documents, etc."
+                        "description": "Absolute path of the working directory at launch. MUST be inside one of the session's selected exploration targets — calls with cwd outside scope are rejected before launch, as a sanity nudge so the approval panel shows a familiar repo path. Note this is just where the process starts: the command itself is NOT confined to that path — it can `cd`, read /etc, write to ~/Documents, etc.",
                     ],
                     "timeout_seconds": [
                         "type": "integer",
                         "default": 300,
-                        "description": "Wall-clock timeout in seconds (clamped to 30..1800). Pick based on command nature; see tool description for hints."
+                        "description": "Wall-clock timeout in seconds (clamped to 30..1800). Pick based on command nature; see tool description for hints.",
                     ],
                     "requires_approval": [
                         "type": "boolean",
@@ -288,12 +288,12 @@ enum BuiltinWriteTools {
                         anything purely diagnostic or limited to project-local artifacts. \
                         Note: certain catastrophic patterns (`sudo`, `rm -rf /`, fork bombs) \
                         always force approval regardless of this hint.
-                        """
-                    ]
+                        """,
+                    ],
                 ],
-                "required": ["command", "cwd"]
+                "required": ["command", "cwd"],
             ]
-        )
+        ),
     ]
 
     private static let toolNames: Set<String> = Set(tools.map(\.name))
@@ -384,7 +384,8 @@ enum BuiltinWriteTools {
     /// 承認 skip するかの判断に使う。
     private static func sessionMode(from arguments: [String: Any]) -> SessionMode {
         if let raw = arguments["_session_mode"] as? String,
-           let mode = SessionMode(rawValue: raw) {
+           let mode = SessionMode(rawValue: raw)
+        {
             return mode
         }
         return .command
@@ -524,7 +525,7 @@ enum BuiltinWriteTools {
         // 「revert 容易なローカル操作」ではなく **任意コード実行の入口**。
         // auto モードでも承認 skip は危険なので、deny-list 経路を経由しない
         // こちらは常に承認 UI を出す。
-        let approved = await WriteApprovalService.shared.requestApproval(
+        let approval = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
             toolName: "git_commit",
@@ -534,8 +535,12 @@ enum BuiltinWriteTools {
                 + "(git hooks may execute — review staged content carefully)",
             resolvedCommand: "git commit -m " + shellEscape(message)
         )
-        if !approved {
-            return "Error: user rejected the commit"
+        if !approval.isApproved {
+            return WriteApprovalService.formatDeniedToolResult(
+                toolName: "git_commit",
+                action: "the commit",
+                userMessage: approval.denialMessage
+            )
         }
 
         let commitResult = await runGit(args: ["commit", "-m", message], cwd: cwdURL.path)
@@ -589,7 +594,7 @@ enum BuiltinWriteTools {
         // **`.autoCommand` でも承認継続**: `git checkout -b` は `post-checkout`
         // hook を実行するので、`git_commit` と同様に任意コード実行の経路。
         // auto モードでも承認 skip は危険なので常に承認 UI を出す。
-        let approved = await WriteApprovalService.shared.requestApproval(
+        let approval = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
             toolName: "git_create_branch",
@@ -599,8 +604,12 @@ enum BuiltinWriteTools {
                 + "(post-checkout hook may execute)",
             resolvedCommand: resolvedCommand
         )
-        if !approved {
-            return "Error: user rejected the branch creation"
+        if !approval.isApproved {
+            return WriteApprovalService.formatDeniedToolResult(
+                toolName: "git_create_branch",
+                action: "the branch creation",
+                userMessage: approval.denialMessage
+            )
         }
 
         let result = await runGit(args: gitArgs, cwd: cwdURL.path)
@@ -634,7 +643,8 @@ enum BuiltinWriteTools {
         // to "HEAD" silently when the user asks to confirm what's going up.
         let resolvedBranch: String
         if let explicit = (arguments["branch"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        {
             resolvedBranch = explicit
         } else {
             let head = await runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
@@ -661,9 +671,9 @@ enum BuiltinWriteTools {
             "Set upstream: \(setUpstream)",
             "Force (--force-with-lease): \(force)",
             "",
-            "(pre-push hook may execute)"
+            "(pre-push hook may execute)",
         ]
-        let approved = await WriteApprovalService.shared.requestApproval(
+        let approval = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
             toolName: "git_push",
@@ -672,8 +682,12 @@ enum BuiltinWriteTools {
             detail: detailLines.joined(separator: "\n"),
             resolvedCommand: resolvedCommand
         )
-        if !approved {
-            return "Error: user rejected the push"
+        if !approval.isApproved {
+            return WriteApprovalService.formatDeniedToolResult(
+                toolName: "git_push",
+                action: "the push",
+                userMessage: approval.denialMessage
+            )
         }
 
         let result = await runGit(args: gitArgs, cwd: cwdURL.path)
@@ -742,10 +756,10 @@ enum BuiltinWriteTools {
             "Draft: \(draft)",
             "",
             "Body:",
-            bodyPreview
+            bodyPreview,
         ].compactMap { $0 }
 
-        let approved = await WriteApprovalService.shared.requestApproval(
+        let approval = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
             toolName: "gh_pr_create",
@@ -754,8 +768,12 @@ enum BuiltinWriteTools {
             detail: detailLines.joined(separator: "\n"),
             resolvedCommand: displayCommand
         )
-        if !approved {
-            return "Error: user rejected the PR creation"
+        if !approval.isApproved {
+            return WriteApprovalService.formatDeniedToolResult(
+                toolName: "gh_pr_create",
+                action: "creating the PR",
+                userMessage: approval.denialMessage
+            )
         }
 
         let result = await runGh(args: ghArgs, cwd: cwdURL.path, stdin: Data(body.utf8))
@@ -889,7 +907,7 @@ enum BuiltinWriteTools {
             "--label", "a/" + label,
             "--label", "b/" + label,
             oldURL.path,
-            newURL.path
+            newURL.path,
         ].map(shellEscape).joined(separator: " ")
         do {
             let result = try await ShellHelper.runShell(command: command, workingDirectory: nil)
@@ -1205,7 +1223,7 @@ enum BuiltinWriteTools {
             (
                 #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\benv(?:\s+\#(envPrefixTokenNoTerminator))*\s+(?:["']?-[A-Za-z0-9]*S["']?(?:\s+\S+|\S+)|["']?--split-string["']?(?:["']?=["']?\S+|\s+\S+))"#,
                 "`env -S` / `env --split-string` injects argv tokens (e.g. `env -S '-i sudo'`) — must be approved."
-            )
+            ),
         ]
         return raw.compactMap { pattern, reason in
             guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
@@ -1343,7 +1361,8 @@ enum BuiltinWriteTools {
             if let intVal = arguments["timeout_seconds"] as? Int { return intVal }
             if let doubleVal = arguments["timeout_seconds"] as? Double,
                doubleVal.isFinite,
-               let asInt = Int(exactly: doubleVal.rounded()) {
+               let asInt = Int(exactly: doubleVal.rounded())
+            {
                 return asInt
             }
             return runCommandDefaultTimeoutSec
@@ -1402,7 +1421,7 @@ enum BuiltinWriteTools {
             if let note = approvalReasonNote {
                 detail += "\n\nApproval reason: \(note)"
             }
-            let approved = await WriteApprovalService.shared.requestApproval(
+            let approval = await WriteApprovalService.shared.requestApproval(
                 sessionID: ctx.sessionID,
                 turnID: ctx.turnID,
                 toolName: "run_command",
@@ -1411,8 +1430,12 @@ enum BuiltinWriteTools {
                 detail: detail,
                 resolvedCommand: displayCommandSingleLine
             )
-            if !approved {
-                return "Error: user rejected the command execution"
+            if !approval.isApproved {
+                return WriteApprovalService.formatDeniedToolResult(
+                    toolName: "run_command",
+                    action: "this command execution",
+                    userMessage: approval.denialMessage
+                )
             }
         }
 
@@ -1574,7 +1597,8 @@ enum BuiltinWriteTools {
         while bytesUsed > 0 {
             let start = utf8.startIndex
             if let endIdx = utf8.index(start, offsetBy: bytesUsed, limitedBy: utf8.endIndex),
-               let stringEnd = endIdx.samePosition(in: text) {
+               let stringEnd = endIdx.samePosition(in: text)
+            {
                 return String(text[..<stringEnd])
             }
             bytesUsed -= 1
@@ -1592,7 +1616,8 @@ enum BuiltinWriteTools {
         while bytesUsed > 0 {
             let end = utf8.endIndex
             if let startIdx = utf8.index(end, offsetBy: -bytesUsed, limitedBy: utf8.startIndex),
-               let stringStart = startIdx.samePosition(in: text) {
+               let stringStart = startIdx.samePosition(in: text)
+            {
                 return String(text[stringStart...])
             }
             bytesUsed -= 1
