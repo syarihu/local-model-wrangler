@@ -218,6 +218,15 @@ private struct ModelEditForm: View {
     @State private var editLogitBias: String = ""
     @State private var editReasoning: String?
 
+    // Speculative decoding (MTP)
+    @State private var editNoMmproj: Bool?
+    @State private var editSpecDefault: Bool?
+    @State private var editSpecDraftNMax: Int?
+    @State private var editSpecDraftPMin: Double?
+    @State private var editSpecNgramModNMatch: Int?
+    @State private var editSpecNgramModNMin: Int?
+    @State private var editSpecNgramModNMax: Int?
+
     // MLX specific
     @State private var editChatTemplateArgs: String?
     @State private var editTrustRemoteCode: Bool?
@@ -415,6 +424,43 @@ private struct ModelEditForm: View {
                 }
             }
 
+            if !isMLX {
+                Section("投機的デコーディング (MTP)") {
+                    LabeledContent("no_mmproj") {
+                        TriStateBoolPicker(value: $editNoMmproj).frame(maxWidth: 220)
+                    }
+                    LabeledContent("spec_default") {
+                        TriStateBoolPicker(value: $editSpecDefault).frame(maxWidth: 220)
+                    }
+                    LabeledContent("spec_draft_n_max") {
+                        OptionalIntField(value: $editSpecDraftNMax, placeholder: "未設定")
+                            .frame(width: 110)
+                    }
+                    LabeledContent("spec_draft_p_min") {
+                        OptionalDoubleField(value: $editSpecDraftPMin, placeholder: "0.75")
+                            .frame(width: 110)
+                    }
+                    Text("spec_draft_n_max を設定すると --spec-type draft-mtp が自動で付与されます。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    LabeledContent("spec_ngram_mod_n_match") {
+                        OptionalIntField(value: $editSpecNgramModNMatch, placeholder: "未設定")
+                            .frame(width: 110)
+                    }
+                    LabeledContent("spec_ngram_mod_n_min") {
+                        OptionalIntField(value: $editSpecNgramModNMin, placeholder: "未設定")
+                            .frame(width: 110)
+                    }
+                    LabeledContent("spec_ngram_mod_n_max") {
+                        OptionalIntField(value: $editSpecNgramModNMax, placeholder: "未設定")
+                            .frame(width: 110)
+                    }
+                    Text("ngram_mod 系パラメータを 1 つでも設定すると --spec-type ngram-mod が付与されます。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
             Section("サンプラー") {
                 LabeledContent("temperature") {
                     OptionalDoubleField(value: $editTemp, placeholder: "未設定")
@@ -523,6 +569,14 @@ private struct ModelEditForm: View {
         editLogitBias = model.logitBias?.joined(separator: "\n") ?? ""
         editReasoning = model.reasoning
 
+        editNoMmproj = model.noMmproj
+        editSpecDefault = model.specDefault
+        editSpecDraftNMax = model.specDraftNMax
+        editSpecDraftPMin = model.specDraftPMin
+        editSpecNgramModNMatch = model.specNgramModNMatch
+        editSpecNgramModNMin = model.specNgramModNMin
+        editSpecNgramModNMax = model.specNgramModNMax
+
         editChatTemplateArgs = model.chatTemplateArgs
         editTrustRemoteCode = model.trustRemoteCode
         editMaxTokens = model.maxTokens
@@ -612,6 +666,13 @@ private struct ModelEditForm: View {
             .filter { !$0.isEmpty }
         model.logitBias = biasLines.isEmpty ? nil : biasLines
         model.reasoning = editReasoning
+        model.noMmproj = editNoMmproj
+        model.specDefault = editSpecDefault
+        model.specDraftNMax = editSpecDraftNMax
+        model.specDraftPMin = editSpecDraftPMin
+        model.specNgramModNMatch = editSpecNgramModNMatch
+        model.specNgramModNMin = editSpecNgramModNMin
+        model.specNgramModNMax = editSpecNgramModNMax
 
         // MLX 系も同様に保持
         model.chatTemplateArgs = editChatTemplateArgs

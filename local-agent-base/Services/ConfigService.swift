@@ -90,6 +90,13 @@ class ConfigService: ObservableObject {
                 if let v = model.logitBias, !v.isEmpty { m["logit_bias"] = v }
                 if let v = model.reasoning { m["reasoning"] = v }
                 if let v = model.maxTokens { m["max_tokens"] = v }
+                if let v = model.noMmproj { m["no_mmproj"] = v }
+                if let v = model.specDefault { m["spec_default"] = v }
+                if let v = model.specDraftNMax { m["spec_draft_n_max"] = v }
+                if let v = model.specDraftPMin { m["spec_draft_p_min"] = v }
+                if let v = model.specNgramModNMatch { m["spec_ngram_mod_n_match"] = v }
+                if let v = model.specNgramModNMin { m["spec_ngram_mod_n_min"] = v }
+                if let v = model.specNgramModNMax { m["spec_ngram_mod_n_max"] = v }
                 modelsDict[key] = m
             }
 

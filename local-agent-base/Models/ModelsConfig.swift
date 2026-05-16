@@ -43,6 +43,15 @@ struct ModelConfig: Codable, Identifiable {
     var reasoning: String?
     var maxTokens: Int?
 
+    // Speculative decoding (MTP)
+    var noMmproj: Bool?
+    var specDefault: Bool?
+    var specDraftNMax: Int?
+    var specDraftPMin: Double?
+    var specNgramModNMatch: Int?
+    var specNgramModNMin: Int?
+    var specNgramModNMax: Int?
+
     var isMLX: Bool {
         backend == "mlx"
     }
@@ -76,7 +85,14 @@ struct ModelConfig: Codable, Identifiable {
         repeatPenalty: Double? = nil,
         logitBias: [String]? = nil,
         reasoning: String? = nil,
-        maxTokens: Int? = nil
+        maxTokens: Int? = nil,
+        noMmproj: Bool? = nil,
+        specDefault: Bool? = nil,
+        specDraftNMax: Int? = nil,
+        specDraftPMin: Double? = nil,
+        specNgramModNMatch: Int? = nil,
+        specNgramModNMin: Int? = nil,
+        specNgramModNMax: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -107,6 +123,13 @@ struct ModelConfig: Codable, Identifiable {
         self.logitBias = logitBias
         self.reasoning = reasoning
         self.maxTokens = maxTokens
+        self.noMmproj = noMmproj
+        self.specDefault = specDefault
+        self.specDraftNMax = specDraftNMax
+        self.specDraftPMin = specDraftPMin
+        self.specNgramModNMatch = specNgramModNMatch
+        self.specNgramModNMin = specNgramModNMin
+        self.specNgramModNMax = specNgramModNMax
     }
 
     enum CodingKeys: String, CodingKey {
@@ -139,6 +162,13 @@ struct ModelConfig: Codable, Identifiable {
         case logitBias = "logit_bias"
         case reasoning
         case maxTokens = "max_tokens"
+        case noMmproj = "no_mmproj"
+        case specDefault = "spec_default"
+        case specDraftNMax = "spec_draft_n_max"
+        case specDraftPMin = "spec_draft_p_min"
+        case specNgramModNMatch = "spec_ngram_mod_n_match"
+        case specNgramModNMin = "spec_ngram_mod_n_min"
+        case specNgramModNMax = "spec_ngram_mod_n_max"
     }
 }
 
@@ -184,6 +214,14 @@ extension ModelConfig {
 
         reasoning = yamlDict["reasoning"] as? String
         maxTokens = yamlDict["max_tokens"] as? Int
+
+        noMmproj = yamlDict["no_mmproj"] as? Bool
+        specDefault = yamlDict["spec_default"] as? Bool
+        specDraftNMax = yamlDict["spec_draft_n_max"] as? Int
+        specDraftPMin = yamlDict.doubleValue("spec_draft_p_min")
+        specNgramModNMatch = yamlDict["spec_ngram_mod_n_match"] as? Int
+        specNgramModNMin = yamlDict["spec_ngram_mod_n_min"] as? Int
+        specNgramModNMax = yamlDict["spec_ngram_mod_n_max"] as? Int
     }
 }
 

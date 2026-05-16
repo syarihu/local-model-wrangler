@@ -204,6 +204,38 @@ struct CommandLineBuilder {
             args += ["--reasoning", reasoning]
         }
 
+        if model.noMmproj == true {
+            args.append("--no-mmproj")
+        }
+
+        if model.specDefault == true {
+            args.append("--spec-default")
+        }
+
+        if let specDraftNMax = model.specDraftNMax {
+            args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", String(specDraftNMax)]
+        }
+
+        if let specDraftPMin = model.specDraftPMin {
+            args += ["--spec-draft-p-min", String(specDraftPMin)]
+        }
+
+        let hasNgramMod = model.specNgramModNMatch != nil
+            || model.specNgramModNMin != nil
+            || model.specNgramModNMax != nil
+        if hasNgramMod {
+            args += ["--spec-type", "ngram-mod"]
+            if let v = model.specNgramModNMatch {
+                args += ["--spec-ngram-mod-n-match", String(v)]
+            }
+            if let v = model.specNgramModNMin {
+                args += ["--spec-ngram-mod-n-min", String(v)]
+            }
+            if let v = model.specNgramModNMax {
+                args += ["--spec-ngram-mod-n-max", String(v)]
+            }
+        }
+
         return args
     }
 
