@@ -1978,17 +1978,51 @@ private struct SessionRow: View {
     /// 任意のセッションを削除できると bench 専用セッションも巻き込まれて
     /// 状態観測が不安定になる。実行中だけ削除メニューを抑止する。
     @ObservedObject var benchRunner: BenchRunnerService = .shared
+    /// セッション行 2 行目に「対象プロジェクト / ブランチ」を出すために観測する。
+    /// session.targetIDs や branches 更新のたびに該当行だけ再評価される。
+    @ObservedObject var targetService: ExplorationTargetService = .shared
+    @ObservedObject var gitBranches: GitBranchService = .shared
 
     var body: some View {
-        Text(session.title)
-            .lineLimit(1)
-            .tag(session.id as UUID?)
-            .contextMenu {
-                Button("削除", role: .destructive) {
-                    chatService.deleteSession(id: session.id)
-                }
-                .disabled(benchRunner.isRunning)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(session.title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            // 2 行目には選択中プロジェクト / ブランチを出す。未選択時も同じ
+            // 行高を保ちたいので空文字ではなく半角スペースを出して描画する
+            // (`Text("")` だと SwiftUI が行高を計算せず行詰めしてしまう)。
+            Text(projectSubtitle.isEmpty ? " " : projectSubtitle)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
+        .tag(session.id as UUID?)
+        .contextMenu {
+            Button("削除", role: .destructive) {
+                chatService.deleteSession(id: session.id)
             }
+            .disabled(benchRunner.isRunning)
+        }
+    }
+
+    /// 「my-app / main」「my-app / main 他2件」のように、
+    /// 最初に選ばれている target の name + branch を要約して返す。未選択は空文字。
+    private var projectSubtitle: String {
+        let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        guard let first = selected.first else { return "" }
+        let label: String
+        if let branch = gitBranches.branches[first.id], !branch.isEmpty {
+            label = "\(first.name) / \(branch)"
+        } else {
+            label = first.name
+        }
+        if selected.count > 1 {
+            return "\(label) 他\(selected.count - 1)件"
+        }
+        return label
     }
 }
 
