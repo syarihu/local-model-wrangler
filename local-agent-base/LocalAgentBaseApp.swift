@@ -35,6 +35,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             embedding.startServer()
         }
 
+        // 補助 LLM (タイトル生成等) が有効化済みなら自動起動。`refreshStatus()` 内で
+        // バックオフ期限が確認されるので、起動失敗ループ中は `.backoffCoolingDown`
+        // のまま起動しない (codex review M4)。
+        let auxiliary = AuxiliaryLLMService.shared
+        auxiliary.refreshStatus()
+        if case .stopped = auxiliary.status {
+            auxiliary.startServer()
+        }
+
         // FSEvents 監視 + idle 再 index の janitor を常駐起動。indexed な target
         // にだけ watcher が張られ、idle 時にバッチ処理される。
         IndexJanitorService.shared.start()
@@ -60,6 +69,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // 永続ハッシュキャッシュを同期で保存。終了寸前で detached が race するのを避ける。
         EmbeddingCacheService.shared.saveSync()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
+        AuxiliaryLLMService.shared.stopServerSync(timeout: 1.5)
         statusBarManager?.stopServerSync(timeout: 3.0)
         // SSE 用の専用 URLSession を解放。他の長寿命リソースと足並みを揃えて、
         // 接続・内部キューを明示的に閉じる。

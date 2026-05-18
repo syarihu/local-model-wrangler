@@ -64,6 +64,66 @@ enum EmbeddingModelVariant: String, Codable, CaseIterable {
     }
 }
 
+/// 補助 LLM (タイトル生成・将来の slash 補完 / 要約用) のオプトイン状態。
+/// SemanticSearchState と完全同形に揃えて UI 実装を対称にする。
+enum AuxiliaryLLMState: String, Codable {
+    case undecided // まだ提案していない (デフォルト)
+    case enabled // モデル DL 済み + 有効
+    case declined // ユーザーが「使わない」を選択
+}
+
+/// 補助 LLM のモデル variant。embedding と同じく「標準 / 高品質 / 最小」の 3 枠で、
+/// 「標準」を既定にする。1B は今日 (2026-05-17) のサンプル評価で日本語タイトル生成
+/// に不適格 (system prompt 漏洩 / format 崩壊 / 拒否応答が頻発) と判明したため、
+/// 4B を中心に据えて 1B は「実験的・英語中心」枠に降格した。
+enum AuxiliaryModelVariant: String, Codable, CaseIterable {
+    /// Unsloth Dynamic 2.0 量子化の Q4 系。同サイズ帯の標準 Q4 より format 遵守と
+    /// instruction-following が強い、tile 生成タスクとの相性が良い。
+    case udQ4KXL = "UD-Q4_K_XL"
+    /// 標準 Q5_K_M。UD-Q4 より精度に余裕が欲しい用途向け。
+    case q5KM = "Q5_K_M"
+    /// 1B-Q4_K_M。実験用フォールバック。4B が CPU で遅すぎる環境向けの逃げ道で、
+    /// 日本語タイトル品質は劣化することを UI で明示する。
+    case q4kM1BExperimental = "1B-Q4_K_M-EXPERIMENTAL"
+
+    /// `/v1/chat/completions` の `model` フィールドに渡すエイリアス。
+    /// llama-server の `--alias` と一致させて、リクエスト側のモデル名と
+    /// llama-server 内部の identifier をズラさない。
+    var serverAlias: String {
+        switch self {
+        case .udQ4KXL, .q5KM: "gemma-3-4b-it"
+        case .q4kM1BExperimental: "gemma-3-1b-it"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .udQ4KXL: "Gemma 3 4B UD-Q4_K_XL（標準・推奨・2.54GB）"
+        case .q5KM: "Gemma 3 4B Q5_K_M（高品質・2.83GB）"
+        case .q4kM1BExperimental: "Gemma 3 1B Q4_K_M（実験・英語中心・720MB）"
+        }
+    }
+
+    var fileName: String {
+        switch self {
+        case .udQ4KXL: "gemma-3-4b-it-UD-Q4_K_XL.gguf"
+        case .q5KM: "gemma-3-4b-it-Q5_K_M.gguf"
+        case .q4kM1BExperimental: "gemma-3-1b-it-Q4_K_M.gguf"
+        }
+    }
+
+    var downloadURL: URL {
+        let base: String
+        switch self {
+        case .udQ4KXL, .q5KM:
+            base = "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/"
+        case .q4kM1BExperimental:
+            base = "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/"
+        }
+        return URL(string: base + fileName)!
+    }
+}
+
 struct AppSettings: Codable {
     var baseDirectory: String
     var uvPath: String
@@ -126,6 +186,24 @@ struct AppSettings: Codable {
     /// 空文字に戻す運用を想定。空文字 / nil の通常運用では JSONL に出さない。
     var benchSlug: String?
 
+    /// 補助 LLM 機能 (タイトル自動生成・将来の slash 補完 / 要約) のオプトイン状態。
+    /// SemanticSearchState と対称。
+    var auxiliaryLLMState: AuxiliaryLLMState
+
+    /// 補助 LLM のモデル variant。default は `.udQ4KXL` (Gemma 3 4B Unsloth Dynamic)。
+    var auxiliaryModelVariant: AuxiliaryModelVariant
+
+    /// 直近の補助 LLM サーバー起動失敗の理由 (UI 表示 / バックオフ判定用)。
+    /// 成功すると nil にリセットされる。永続化することで、アプリ再起動を跨いだ
+    /// 失敗状態の継続を表現できる。
+    var auxiliaryLastStartFailureReason: String?
+
+    /// 補助 LLM サーバーの自動起動を抑制するクールダウン期限。
+    /// 起動失敗が連続したときに `AuxiliaryLLMService` が設定する。この期限を過ぎる
+    /// まで `refreshStatus()` は自動 start を skip して `.backoffCoolingDown` に
+    /// 留まる。codex review (M4) の起動ループ防止策。
+    var auxiliaryStartBackoffUntil: Date?
+
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
@@ -154,6 +232,8 @@ struct AppSettings: Codable {
     static let defaultWebSearchModel = "gemini-2.5-flash"
     static let defaultWebFetchAllowUnsandboxed = false
     static let defaultBenchSlug: String? = nil
+    static let defaultAuxiliaryLLMState: AuxiliaryLLMState = .undecided
+    static let defaultAuxiliaryModelVariant: AuxiliaryModelVariant = .udQ4KXL
 
     static var `default`: AppSettings {
         AppSettings(
@@ -170,7 +250,11 @@ struct AppSettings: Codable {
             webSearchMaxCallsPerSession: defaultWebSearchMaxCallsPerSession,
             webSearchModel: defaultWebSearchModel,
             webFetchAllowUnsandboxed: defaultWebFetchAllowUnsandboxed,
-            benchSlug: defaultBenchSlug
+            benchSlug: defaultBenchSlug,
+            auxiliaryLLMState: defaultAuxiliaryLLMState,
+            auxiliaryModelVariant: defaultAuxiliaryModelVariant,
+            auxiliaryLastStartFailureReason: nil,
+            auxiliaryStartBackoffUntil: nil
         )
     }
 
@@ -188,7 +272,11 @@ struct AppSettings: Codable {
         webSearchMaxCallsPerSession: Int,
         webSearchModel: String,
         webFetchAllowUnsandboxed: Bool,
-        benchSlug: String?
+        benchSlug: String?,
+        auxiliaryLLMState: AuxiliaryLLMState,
+        auxiliaryModelVariant: AuxiliaryModelVariant,
+        auxiliaryLastStartFailureReason: String?,
+        auxiliaryStartBackoffUntil: Date?
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -204,6 +292,10 @@ struct AppSettings: Codable {
         self.webSearchModel = webSearchModel
         self.webFetchAllowUnsandboxed = webFetchAllowUnsandboxed
         self.benchSlug = benchSlug
+        self.auxiliaryLLMState = auxiliaryLLMState
+        self.auxiliaryModelVariant = auxiliaryModelVariant
+        self.auxiliaryLastStartFailureReason = auxiliaryLastStartFailureReason
+        self.auxiliaryStartBackoffUntil = auxiliaryStartBackoffUntil
     }
 
     init(from decoder: Decoder) throws {
@@ -254,6 +346,15 @@ struct AppSettings: Codable {
         let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
             .flatMap { $0 }
         benchSlug = (rawSlug?.isEmpty ?? true) ? nil : rawSlug
+        auxiliaryLLMState = (try? c.decodeIfPresent(AuxiliaryLLMState.self, forKey: .auxiliaryLLMState))
+            .flatMap { $0 } ?? Self.defaultAuxiliaryLLMState
+        auxiliaryModelVariant = (try? c.decodeIfPresent(AuxiliaryModelVariant.self, forKey: .auxiliaryModelVariant))
+            .flatMap { $0 } ?? Self.defaultAuxiliaryModelVariant
+        let rawFailureReason = (try? c.decodeIfPresent(String.self, forKey: .auxiliaryLastStartFailureReason))
+            .flatMap { $0 }
+        auxiliaryLastStartFailureReason = (rawFailureReason?.isEmpty ?? true) ? nil : rawFailureReason
+        auxiliaryStartBackoffUntil = (try? c.decodeIfPresent(Date.self, forKey: .auxiliaryStartBackoffUntil))
+            .flatMap { $0 }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -271,5 +372,9 @@ struct AppSettings: Codable {
         case webSearchModel = "web_search_model"
         case webFetchAllowUnsandboxed = "web_fetch_allow_unsandboxed"
         case benchSlug = "bench_slug"
+        case auxiliaryLLMState = "auxiliary_llm_state"
+        case auxiliaryModelVariant = "auxiliary_model_variant"
+        case auxiliaryLastStartFailureReason = "auxiliary_last_start_failure_reason"
+        case auxiliaryStartBackoffUntil = "auxiliary_start_backoff_until"
     }
 }
