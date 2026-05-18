@@ -7,6 +7,17 @@ enum ChatRole: String {
     case tool
 }
 
+/// サイドバー用タイトル自動生成のライフサイクル状態。
+/// codex review (H2) を受けて Bool から enum に拡張。詳細は `ChatSession`
+/// 側の `titleGenerationState` プロパティのドキュメント参照。
+enum TitleGenerationState: String {
+    case idle
+    case queued // 補助 LLM 起動待ち
+    case inFlight // リクエスト発行済み・応答待ち
+    case done // 生成成功
+    case failed // 生成失敗 (リトライは手動)
+}
+
 /// セッションごとの権限モード。LLM に公開するツール集合と system prompt の
 /// capability 説明をこの値で切り替える。session 開始 (= 最初の user message
 /// 投入) より前にだけ変更可能で、以後は固定する: ツール一覧の変更は
@@ -289,6 +300,21 @@ final class ChatTurnState: ObservableObject {
 final class ChatSession: ObservableObject, Identifiable {
     let id: UUID
     @Published var title: String
+    /// LLM タイトル自動生成の状態。codex review (H2) で Bool では未起動・DL 中・
+    /// クラッシュ時の取りこぼしを永久化するという指摘があり、enum に拡張した。
+    ///
+    /// 状態遷移:
+    /// - `.idle`: 初期。初回 user 発話後に補助 LLM が起動していれば `.inFlight` へ
+    ///   遷移、起動していなければ `.queued` で保留する。
+    /// - `.queued`: 補助 LLM 起動を待っているセッション。`AuxiliaryLLMService` が
+    ///   `.running` に遷移すると `ChatService.backfillQueuedTitles()` が一括で
+    ///   生成リクエストを発行して `.inFlight` へ進める。
+    /// - `.inFlight`: リクエスト発行済み・応答待ち。
+    /// - `.done`: 生成成功 (or ユーザーが手動 rename した結果と区別しない)。
+    /// - `.failed`: 生成リクエスト失敗。再試行は手動扱い (variant 切替 / リセット)。
+    ///
+    /// `@Published` は付けない: UI に直接出ない内部状態。
+    var titleGenerationState: TitleGenerationState = .idle
     let createdAt: Date
     @Published var messages: [ChatMessage]
     @Published var targetIDs: [UUID]

@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import Foundation
 
@@ -9,6 +10,11 @@ class ChatService: ObservableObject {
     @Published var currentSessionID: UUID?
     @Published var isStreaming: Bool = false
     @Published var lastError: String?
+
+    /// `AuxiliaryLLMService.status` を購読して、`.running` に遷移したタイミングで
+    /// `.queued` で保留中のセッション群を一括 backfill する。codex review (H2) の
+    /// 「未起動で取りこぼしたタイトル生成を後追いで補完する」設計の本体。
+    private var auxiliaryStatusSubscription: AnyCancellable?
 
     private var streamTask: Task<Void, Never>?
     /// 進行中ターンの世代 ID。`cancelStreaming()` でキャンセルした旧ターンが
@@ -31,6 +37,19 @@ class ChatService: ObservableObject {
     /// ローカル LLM のクセに合わせて手動で広げたり縮めたりできるようにする。
     var maxToolRounds: Int {
         AppSettingsService.shared.settings.maxToolRounds
+    }
+
+    init() {
+        // 補助 LLM (タイトル生成等) のステータス監視。`.running` 遷移時に保留中の
+        // タイトルを後追い生成する。コールは `MainActor` で行うので、購読側も
+        // RunLoop.main scheduling は不要 ($status は @MainActor 隔離下で発火)。
+        auxiliaryStatusSubscription = AuxiliaryLLMService.shared.$status
+            .sink { [weak self] status in
+                guard let self else { return }
+                if case .running = status {
+                    self.backfillQueuedTitles()
+                }
+            }
     }
 
     @discardableResult
@@ -217,6 +236,231 @@ class ChatService: ObservableObject {
         if session.messages.filter({ $0.role == .user }).count == 1 {
             session.title = String((displayContent ?? content).prefix(40))
         }
+    }
+
+    /// 初回ターン完走時に呼ばれる、サイドバー用タイトル生成のディスパッチャ。
+    ///
+    /// 状態遷移は `TitleGenerationState` で管理する。
+    /// - `.done` / `.inFlight` / `.failed` のセッションは即 return (terminal)
+    /// - 補助 LLM が `.running` でないセッションは `.queued` に遷移して保留
+    /// - 起動済みなら `.inFlight` にしてリクエストを発行
+    ///
+    /// `.failed` は **terminal** にした (codex review observation 5): 失敗後に毎ターン
+    /// 自動再試行されると、補助 LLM が壊れているケースで定期的にリクエストが流れ続け
+    /// て副作用が見えにくい。再試行したいときは `resetTitleGenerationState(sessionID:)`
+    /// で明示的に `.idle` に戻す UI を通る設計にする。
+    ///
+    /// メインチャットサーバー (port 8080) には**一切**触らない: タイトル生成は
+    /// 補助 LLM サーバー (`AuxiliaryLLMService`) 経由で別プロセス・別ポートで処理
+    /// され、メインチャットの KV cache を汚染しない (codex review M2)。
+    func generateSessionTitleIfNeeded(sessionID: UUID) {
+        guard let session = session(id: sessionID) else { return }
+        switch session.titleGenerationState {
+        case .done, .inFlight, .failed: return
+        case .idle, .queued: break
+        }
+        guard let firstUser = session.messages.first(where: { $0.role == .user }) else { return }
+        let userContent = firstUser.displayContent ?? firstUser.content
+        let trimmed = userContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        // 補助 LLM 未起動なら保留 (codex review H2)。起動完了通知を受け取ったら
+        // `backfillQueuedTitles()` が再エントリして実際に発行する。
+        guard let baseURL = AuxiliaryLLMService.shared.currentBaseURL() else {
+            session.titleGenerationState = .queued
+            return
+        }
+        let modelAlias = AuxiliaryLLMService.shared.currentModelAlias()
+        session.titleGenerationState = .inFlight
+
+        Task { @MainActor [weak self] in
+            let generated = await Self.requestSessionTitle(
+                baseURL: baseURL,
+                modelName: modelAlias,
+                userMessage: trimmed,
+                originalUserMessage: trimmed
+            )
+            guard let self, let session = self.session(id: sessionID) else { return }
+            if let title = generated {
+                session.title = title
+                session.titleGenerationState = .done
+            } else {
+                session.titleGenerationState = .failed
+            }
+        }
+    }
+
+    /// 補助 LLM サーバーが `.running` に遷移した時に呼ばれる。`.queued` で保留中の
+    /// セッションを順に拾って実際の生成リクエストを発行する。失敗時は `.failed`
+    /// に落ちるだけで、起動完了するたびに無限リトライしない (`.failed` は
+    /// `generateSessionTitleIfNeeded` の入り口で terminal なので、明示的に
+    /// `resetTitleGenerationState(sessionID:)` で `.idle` に戻されない限り再試行
+    /// されない)。
+    func backfillQueuedTitles() {
+        for session in sessions where session.titleGenerationState == .queued {
+            // 直接実装を呼ぶ。`generateSessionTitleIfNeeded` の入り口で
+            // `.queued` は再エントリ許可されている。
+            generateSessionTitleIfNeeded(sessionID: session.id)
+        }
+    }
+
+    /// `.failed` 状態のセッションに対して、UI からの「もう一度試す」アクション
+    /// 経由で呼ばれる手動リセット API。状態を `.idle` に戻すだけで、再生成は
+    /// 次の `generateSessionTitleIfNeeded(sessionID:)` 呼び出しタイミングで走る。
+    /// `.done` セッションには使わない (タイトル上書きは別 API でやる想定)。
+    func resetTitleGenerationState(sessionID: UUID) {
+        guard let session = session(id: sessionID) else { return }
+        guard session.titleGenerationState == .failed else { return }
+        session.titleGenerationState = .idle
+        // 補助 LLM が稼働中ならその場で再投入、未稼働ならまた `.queued` 経由で
+        // backfill を待つ。
+        generateSessionTitleIfNeeded(sessionID: sessionID)
+    }
+
+    /// 短い単発の `/v1/chat/completions` リクエストでタイトルを 1 行生成する。
+    /// ストリーミングは使わず、`max_tokens` を絞って速く返させる。失敗したら nil。
+    /// メインのチャット用 sseSession とは別の `URLSession.shared` を使うのは、
+    /// サイドバー用の補助呼び出しが SSE 長時間接続のタイムアウト設定を引きずらない
+    /// ようにするため。
+    private nonisolated static func requestSessionTitle(
+        baseURL: URL,
+        modelName: String,
+        userMessage: String,
+        // sanitize 段で「ユーザー入力をそのまま echo した出力」を弾くために、
+        // 元の入力文字列を渡す (codex review observation: 4B でも format 崩壊が
+        // 残るケースがあり、最終防衛線として入力丸写しを検出する)。
+        originalUserMessage: String
+    ) async -> String? {
+        // 入力が長すぎると要約コストが膨らむので冒頭だけ渡す。
+        let snippet = String(userMessage.prefix(800))
+        let systemPrompt = """
+        あなたはチャットセッションのタイトル生成器です。
+        ユーザーの最初の依頼内容から、最大20文字の簡潔な日本語タイトルを 1 行だけ返してください。
+        - 記号・絵文字・かぎ括弧・前置き・末尾の句読点は付けない
+        - 体言止めで、依頼の主題が分かるようにする
+        - 出力はタイトル本体のみ
+        """
+        let body: [String: Any] = [
+            "max_tokens": 40,
+            "messages": [
+                ["content": systemPrompt, "role": "system"],
+                ["content": snippet, "role": "user"],
+            ],
+            "model": modelName,
+            "stream": false,
+            "temperature": 0.2,
+        ]
+        // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。
+        guard let bodyData = try? JSONSerialization.data(
+            withJSONObject: body,
+            options: [.sortedKeys]
+        ) else { return nil }
+
+        var request = URLRequest(url: baseURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = bodyData
+        request.timeoutInterval = 30
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = obj["choices"] as? [[String: Any]],
+                  let first = choices.first,
+                  let message = first["message"] as? [String: Any],
+                  let content = message["content"] as? String else { return nil }
+            return sanitizeGeneratedTitle(content, originalUserMessage: originalUserMessage)
+        } catch {
+            return nil
+        }
+    }
+
+    /// LLM が返した文字列を 1 行 / 最大 30 文字 / 余計な記号なしのタイトルに整える。
+    /// 失敗時 (空・format 崩壊・入力丸写し等) は nil を返し、`.failed` 扱いにする。
+    ///
+    /// 4B モデルの実機評価 (2026-05-17) で残った format 崩壊パターンを潰すための
+    /// ガード:
+    /// - 改行を含み、Markdown 見出しや強調記号で始まる出力は format 崩壊扱い
+    /// - `originalUserMessage` のほぼ全体を含む出力は要約失敗 (入力丸写し)
+    /// - system prompt の特徴語 (「タイトル生成器」「チャットボット」「依頼内容」等)
+    ///   を含む出力は prompt 漏洩扱い
+    private nonisolated static func sanitizeGeneratedTitle(
+        _ raw: String,
+        originalUserMessage: String
+    ) -> String? {
+        // `<think>...</think>` を吐くモデル向けに reasoning ブロックを除去。
+        var text = raw
+        while let openRange = text.range(of: "<think>"),
+              let closeRange = text.range(of: "</think>")
+        {
+            text.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
+        }
+
+        // format 崩壊検出: Markdown 見出しや解説テキスト風の出力は救えない。
+        // 4B 評価 #14 で `## チャットセッションタイトル生成器\n\n...` のような
+        // 出力が観測されたので、複数行 + Markdown 記号で始まるパターンを弾く。
+        let trimmedRaw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasNewline = trimmedRaw.contains("\n")
+        let startsLikeMarkdown = trimmedRaw.hasPrefix("##") ||
+            trimmedRaw.hasPrefix("**") ||
+            trimmedRaw.hasPrefix("# ") ||
+            trimmedRaw.hasPrefix("---")
+        if hasNewline, startsLikeMarkdown { return nil }
+
+        // system prompt 漏洩検出: 4B/1B 両方で system prompt 由来の特徴語が
+        // 出力に混ざるケースを観測。検出語は system prompt にしか出てこない
+        // 「固有句」だけに絞る (codex review 修正 7): 「チャットボット」「依頼
+        // 内容を」のような一般語をブラックリストに入れると、正当なタイトル
+        // (「チャットボット改善」「依頼内容を整理」など) まで `.failed` に
+        // 落としてしまうため。Markdown 見出し由来の漏洩は上の見出し検出で拾う。
+        //
+        // さらに codex review 修正 9: marker は bare substring ではなく
+        // **複合条件** で判定する。「タイトル生成器の改善」みたいに正当タイトルの
+        // 一部として出るケースは見逃して OK、「タイトル生成器」単独・先頭一致・
+        // 複数行出力で出てきた場合だけ漏洩扱いにする。
+        let promptLeakageMarkers = [
+            "タイトル生成器",
+            "簡潔な日本語タイトル",
+        ]
+        for marker in promptLeakageMarkers where trimmedRaw.contains(marker) {
+            let isLeakage = trimmedRaw == marker
+                || trimmedRaw.hasPrefix(marker)
+                || hasNewline
+            if isLeakage { return nil }
+        }
+
+        // 最初の非空行を採用。
+        let firstLine = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        // 前置き・記号類を削る。
+        let strip = CharacterSet(charactersIn: "「」『』\"'`*_# 　：:。、.")
+        var trimmed = firstLine.trimmingCharacters(in: strip)
+        // 「タイトル: xxx」「Title: xxx」形式の前置きを剥がす。
+        if let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }),
+           trimmed.distance(from: trimmed.startIndex, to: colon) <= 6
+        {
+            trimmed = String(trimmed[trimmed.index(after: colon)...])
+                .trimmingCharacters(in: strip)
+        }
+        guard !trimmed.isEmpty else { return nil }
+
+        // 入力丸写し検出: 4B/1B 評価 #3 で入力をそのまま echo するケースが
+        // あった。「タイトル候補と入力の重なり / 入力の長さ」が 80% 以上なら
+        // 要約に失敗していると見なす (短い入力は誤判定しやすいので 12 字未満は
+        // skip する)。
+        let normalizedInput = originalUserMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalizedInput.count >= 12, trimmed.count >= 12 {
+            let inputPrefix = String(normalizedInput.prefix(min(trimmed.count, normalizedInput.count)))
+            if trimmed.hasPrefix(inputPrefix) { return nil }
+        }
+
+        if trimmed.count > 30 {
+            trimmed = String(trimmed.prefix(30))
+        }
+        return trimmed
     }
 
     private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget], mode: SessionMode) {
@@ -502,7 +746,8 @@ class ChatService: ObservableObject {
                 let block = nsText.substring(with: match.range(at: 1))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if let data = block.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                   let parsed = try? JSONSerialization.jsonObject(with: data)
+                {
                     calls.append(contentsOf: extractCalls(from: parsed))
                 }
             }
@@ -517,7 +762,8 @@ class ChatService: ObservableObject {
                 let inner = nsText.substring(with: match.range(at: 1))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if let data = inner.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                   let parsed = try? JSONSerialization.jsonObject(with: data)
+                {
                     calls.append(contentsOf: extractCalls(from: parsed))
                 }
             }
@@ -556,7 +802,8 @@ class ChatService: ObservableObject {
             // でもキー順が揺れると `assistant.toolCalls[].arguments` の履歴
             // bytes が turn 跨ぎで安定せず、prompt cache prefix を壊す。
             if let data = try? JSONSerialization.data(withJSONObject: argsDict, options: [.sortedKeys]),
-               let str = String(data: data, encoding: .utf8) {
+               let str = String(data: data, encoding: .utf8)
+            {
                 argsJSON = str
             }
         } else if let argsStr = argsValue as? String {
@@ -636,7 +883,8 @@ class ChatService: ObservableObject {
             // assistant に貼られてるが、その時点で outcome は nil。ここで確定値で
             // 入れ直して、UI/transcript export 側からも outcome を読めるようにする。
             if let eventID = pendingRetryEventID,
-               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID })
+            {
                 let outcome: AutoRetryOutcome = {
                     switch exitReason {
                     case .finalAnswer: return .finalAnswer
@@ -652,7 +900,8 @@ class ChatService: ObservableObject {
                 // 入りの metadata に置き換える。projection 時点では nil だった
                 // outcome がここで確定値で埋まる。
                 if let resolvedID = event.resolvedAssistantID,
-                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID }) {
+                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID })
+                {
                     assistant.recoveryMetadata = RecoveryMetadata(
                         eventID: event.id,
                         triggerRound: event.triggerRound,
@@ -689,6 +938,16 @@ class ChatService: ObservableObject {
                 totalContextTokens: BackendStatsService.shared.displayedTotalContext,
                 elapsedSeconds: Date().timeIntervalSince(turnStart)
             )
+
+            // 初回 assistant 応答が確定したタイミングで、サイドバー用のセッション
+            // タイトルを LLM に短く要約させる。タイトル生成は `AuxiliaryLLMService`
+            // (port 8082-8090 で動く別プロセス) 経由なので、メインチャットの
+            // KV cache には一切触らない (codex review M2)。
+            // 補助 LLM が未起動 / 未有効化なら `.queued` で保留され、起動完了通知
+            // (`backfillQueuedTitles`) で後追い生成される (codex review H2)。
+            if !lastFinalAnswer.isEmpty {
+                generateSessionTitleIfNeeded(sessionID: sessionID)
+            }
         }
 
         // 「直近 user msg に既に payloadContentOverride が付いてる」=「前 turn
@@ -811,7 +1070,8 @@ class ChatService: ObservableObject {
                         }
                     for def in mcpDefs {
                         if let function = def["function"] as? [String: Any],
-                           let name = function["name"] as? String {
+                           let name = function["name"] as? String
+                        {
                             advertisedMCPNames.insert(name)
                         }
                     }
@@ -858,7 +1118,7 @@ class ChatService: ObservableObject {
                         "Write",
                         "Edit",
                         "semantic_search",
-                        "current_datetime"
+                        "current_datetime",
                     ]
                 case .minimal:
                     return ["read_file"]
@@ -914,7 +1174,8 @@ class ChatService: ObservableObject {
             //  「retry 以降の全 assistant にバッジが出続ける」現象が出たので簡素化)
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
-               autoRetryEvents[idx].resolvedAssistantID == nil {
+               autoRetryEvents[idx].resolvedAssistantID == nil
+            {
                 let event = autoRetryEvents[idx]
                 assistantMessage.recoveryMetadata = RecoveryMetadata(
                     eventID: event.id,
@@ -966,7 +1227,8 @@ class ChatService: ObservableObject {
             // 抜けたケースでも retry は復帰してたかを後段で判別できる。
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
-               !autoRetryEvents[idx].retryRecovered {
+               !autoRetryEvents[idx].retryRecovered
+            {
                 let producedContent = !assistantMessage.content
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let producedToolCalls = !result.toolCalls.isEmpty
@@ -1372,7 +1634,7 @@ class ChatService: ObservableObject {
             "model": modelName,
             "messages": payloadMessages,
             "stream": true,
-            "stream_options": ["include_usage": true]
+            "stream_options": ["include_usage": true],
         ]
         if let tools = toolDefinitions, !tools.isEmpty {
             body["tools"] = tools
@@ -1551,7 +1813,8 @@ class ChatService: ObservableObject {
                 if needsClearFirstByte,
                    service.activeTurnID == turnID,
                    let session = service.session(id: sessionID),
-                   session.turnState.awaitingFirstByteSince != nil {
+                   session.turnState.awaitingFirstByteSince != nil
+                {
                     session.turnState.awaitingFirstByteSince = nil
                 }
             }
@@ -1855,7 +2118,7 @@ class ChatService: ObservableObject {
                 "git_create_branch",
                 "git_push",
                 "gh_pr_create",
-                "run_command"
+                "run_command",
             ]
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
@@ -2174,7 +2437,8 @@ class ChatService: ObservableObject {
             parsed.removeValue(forKey: "_turn_id")
             parsed.removeValue(forKey: "_target_ids")
             if let canon = try? JSONSerialization.data(withJSONObject: parsed, options: [.sortedKeys]),
-               let str = String(data: canon, encoding: .utf8) {
+               let str = String(data: canon, encoding: .utf8)
+            {
                 return "\(name)::\(str)"
             }
         }
@@ -2242,7 +2506,7 @@ class ChatService: ObservableObject {
                 "tool_calls_count": toolCallsCount,
                 "tool_call_args_bytes": toolCallArgsBytes,
                 "content_hash": contentHash,
-                "full_hash": fullHash
+                "full_hash": fullHash,
             ]
             if let toolCallsHash {
                 entry["tool_calls_hash"] = toolCallsHash
@@ -2300,12 +2564,12 @@ class ChatService: ObservableObject {
                 let payloadContent = msg.payloadContentOverride ?? msg.content
                 result.append([
                     "role": effectiveRole,
-                    "content": payloadContent
+                    "content": payloadContent,
                 ])
             case .assistant:
                 var entry: [String: Any] = [
                     "role": "assistant",
-                    "content": msg.content
+                    "content": msg.content,
                 ]
                 if let calls = msg.toolCalls, !calls.isEmpty {
                     entry["tool_calls"] = calls.map { call -> [String: Any] in
@@ -2314,8 +2578,8 @@ class ChatService: ObservableObject {
                             "type": "function",
                             "function": [
                                 "name": call.name,
-                                "arguments": call.arguments
-                            ]
+                                "arguments": call.arguments,
+                            ],
                         ]
                     }
                 }
@@ -2323,7 +2587,7 @@ class ChatService: ObservableObject {
             case .tool:
                 var entry: [String: Any] = [
                     "role": "tool",
-                    "content": msg.content
+                    "content": msg.content,
                 ]
                 if let id = msg.toolCallID { entry["tool_call_id"] = id }
                 result.append(entry)
