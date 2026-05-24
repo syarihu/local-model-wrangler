@@ -238,7 +238,7 @@ enum BuiltinWebFetchTool {
         // 不在で動かなかった」混乱を避ける。
         let sandboxState = await WebFetchSandbox.resolveState()
         if sandboxState == .unavailableAndNotAllowed {
-            return .error("Error: /usr/sbin/sandbox-exec が利用できないため web_fetch を拒否します。 "
+            return .error("Error: /usr/bin/sandbox-exec が利用できないため web_fetch を拒否します。 "
                 + "settings.yaml の `web_fetch_allow_unsandboxed: true` を明示設定すれば "
                 + "Swift 側ガードのみで動作させることもできますが、推奨しません。")
         }

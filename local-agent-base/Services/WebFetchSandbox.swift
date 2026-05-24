@@ -22,7 +22,7 @@ enum WebFetchSandbox {
         }
     }
 
-    static let sandboxExecPath = "/usr/sbin/sandbox-exec"
+    static let sandboxExecPath = "/usr/bin/sandbox-exec"
     static let curlPath = "/usr/bin/curl"
 
     /// 本番 sandbox プロファイル。curl が動くだけの権限を許可し、書き込み
