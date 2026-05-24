@@ -36,7 +36,7 @@ enum WebFetchSandbox {
     (allow file-read*)
     (allow file-write-data (subpath "/dev/null"))
     (allow network-outbound)
-    (allow network-bind (local ip "*:0"))
+    (allow network-bind (local ip))
     (allow mach-lookup)
     (allow ipc-posix-shm)
     (allow sysctl-read)
