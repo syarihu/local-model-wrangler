@@ -351,7 +351,7 @@ class AuxiliaryLLMService: ObservableObject {
             "--jinja",
             "--alias", alias,
             "--log-file", logFileURL.path,
-            "--metrics", // 観測性: /metrics エンドポイントを生やす
+            "--metrics" // 観測性: /metrics エンドポイントを生やす
         ]
 
         let queue = DispatchQueue(label: "auxiliary-server-pipe", attributes: .concurrent)
