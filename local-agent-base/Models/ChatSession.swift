@@ -313,8 +313,16 @@ final class ChatSession: ObservableObject, Identifiable {
     /// - `.done`: 生成成功 (or ユーザーが手動 rename した結果と区別しない)。
     /// - `.failed`: 生成リクエスト失敗。再試行は手動扱い (variant 切替 / リセット)。
     ///
-    /// `@Published` は付けない: UI に直接出ない内部状態。
-    var titleGenerationState: TitleGenerationState = .idle
+    /// `@Published` 化の理由 (codex review 2 nd pass): SessionRow が
+    /// `.queued`/`.inFlight`/`.failed` で右端アフォーダンスを描き分けるようになったため、
+    /// 状態遷移時に行が再描画される必要がある。
+    @Published var titleGenerationState: TitleGenerationState = .idle
+    /// 直近に LLM が成功させたタイトル。再生成が失敗した時、`prefix(40)` の
+    /// 機械的フォールバックに巻き戻すのではなく、ここに保持してある前回成功
+    /// タイトルへ戻すために使う (codex review 2 nd pass: 失敗時の破壊的
+    /// ロールバックを抑制)。初回成功までは nil、手動 rename には追随しない
+    /// (= LLM が選んだ最後のタイトルだけを覚える)。
+    var lastGeneratedTitle: String?
     let createdAt: Date
     @Published var messages: [ChatMessage]
     @Published var targetIDs: [UUID]

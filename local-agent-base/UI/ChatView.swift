@@ -122,7 +122,8 @@ struct ChatView: View {
     @ViewBuilder
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
-           let session = chatService.session(id: sessionID) {
+           let session = chatService.session(id: sessionID)
+        {
             // `ChatSession` を class 化したので、`session.messages` 等の更新は
             // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
             // この `ObservingSession` 経由で session 自身を購読することで、
@@ -1626,7 +1627,7 @@ private struct ToolCallView: View {
             string: text,
             attributes: [
                 .font: font,
-                .foregroundColor: NSColor.labelColor
+                .foregroundColor: NSColor.labelColor,
             ]
         )
         plainResultCache.setObject(attr, forKey: key)
@@ -1983,29 +1984,59 @@ private struct SessionRow: View {
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var gitBranches: GitBranchService = .shared
 
+    /// hover 時だけ「タイトル再生成」ボタンを出すためのフラグ。
+    @State private var isHovered: Bool = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(session.title)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            // 2 行目には選択中プロジェクト / ブランチを出す。未選択時も同じ
-            // 行高を保ちたいので空文字ではなく半角スペースを出して描画する
-            // (`Text("")` だと SwiftUI が行高を計算せず行詰めしてしまう)。
-            Text(projectSubtitle.isEmpty ? " " : projectSubtitle)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+        HStack(alignment: .center, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                // 2 行目には選択中プロジェクト / ブランチを出す。未選択時も同じ
+                // 行高を保ちたいので空文字ではなく半角スペースを出して描画する
+                // (`Text("")` だと SwiftUI が行高を計算せず行詰めしてしまう)。
+                Text(projectSubtitle.isEmpty ? " " : projectSubtitle)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            RegenerateTitleAffordance(
+                session: session,
+                chatService: chatService,
+                isHovered: isHovered,
+                canRegenerate: canRegenerateTitle
+            )
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .tag(session.id as UUID?)
         .contextMenu {
+            Button("タイトルを再生成") {
+                chatService.regenerateSessionTitle(sessionID: session.id)
+            }
+            .disabled(!canRegenerateTitle)
+            Divider()
             Button("削除", role: .destructive) {
                 chatService.deleteSession(id: session.id)
             }
             .disabled(benchRunner.isRunning)
         }
+    }
+
+    /// 「タイトル再生成」を有効化できる条件。user message が無い空セッションでは
+    /// 要約対象が無いので無効化。inFlight 中も二重起動防止で無効化する。
+    /// (補助 LLM 未起動でも有効: 押すと `.queued` に落ちて、起動完了時の backfill
+    /// で拾われる経路で実行される。)
+    private var canRegenerateTitle: Bool {
+        guard session.messages.contains(where: { $0.role == .user }) else { return false }
+        return session.titleGenerationState != .inFlight
     }
 
     /// 「my-app / main」「my-app / main 他2件」のように、
@@ -2023,6 +2054,90 @@ private struct SessionRow: View {
             return "\(label) 他\(selected.count - 1)件"
         }
         return label
+    }
+}
+
+// MARK: - Title regeneration affordance (own observation scope)
+
+/// `SessionRow` の右端に出すタイトル再生成アフォーダンスを切り出したもの。
+/// `AuxiliaryLLMService.shared.status` の観測をこの小ビューに閉じ込めることで、
+/// モデル DL 進捗 (`.downloading(progress:)` が ~100ms 間隔で publish) が
+/// サイドバー全行を巻き込んで再評価するのを防ぐ (codex review 2 nd pass: 観測の
+/// scope を局所化)。
+///
+/// `session` は SessionRow 側で `@ObservedObject` 済みのため、ここでは class
+/// reference として受け取り、再描画は親 SessionRow の re-evaluation か
+/// `auxiliary` の publish のどちらかで駆動される。
+private struct RegenerateTitleAffordance: View {
+    let session: ChatSession
+    let chatService: ChatService
+    let isHovered: Bool
+    let canRegenerate: Bool
+    @ObservedObject var auxiliary: AuxiliaryLLMService = .shared
+
+    var body: some View {
+        switch session.titleGenerationState {
+        case .inFlight:
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 16, height: 16)
+        case .queued:
+            Image(systemName: "hourglass")
+                .font(.caption2)
+                .foregroundColor(.orange)
+                .frame(width: 16, height: 16)
+                .help(queuedHelpText)
+        case .failed:
+            Button {
+                chatService.regenerateSessionTitle(sessionID: session.id)
+            } label: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.red)
+            .help("タイトル生成に失敗。クリックで再試行")
+        case .done, .idle:
+            if isHovered, canRegenerate {
+                Button {
+                    chatService.regenerateSessionTitle(sessionID: session.id)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption2)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .help(regenerateHelpText)
+            } else {
+                Color.clear.frame(width: 16, height: 16)
+            }
+        }
+    }
+
+    /// `.queued` バッジの help テキスト。補助 LLM の起動状況に応じて文言を変える。
+    private var queuedHelpText: String {
+        switch auxiliary.status {
+        case .running: "補助 LLM 応答待ち"
+        case .starting: "補助 LLM 起動中"
+        case .downloading: "補助 LLM モデルをダウンロード中"
+        case .disabled: "補助 LLM が未有効化。サーバー管理から有効化してください"
+        case .modelMissing: "補助 LLM モデルが未取得。サーバー管理から取得してください"
+        case .backoffCoolingDown: "補助 LLM が連続起動失敗で再試行待ち。サーバー管理から再試行できます"
+        case .downloadFailed, .error, .stopped: "補助 LLM が起動していません。サーバー管理から起動してください"
+        }
+    }
+
+    /// 通常時の再生成ボタンの help テキスト。補助 LLM が動いてないときは
+    /// 押した結果 `.queued` になることを事前に伝える。
+    private var regenerateHelpText: String {
+        if case .running = auxiliary.status {
+            return "タイトルを再生成"
+        }
+        return "タイトルを再生成 (補助 LLM 起動待ちで予約)"
     }
 }
 

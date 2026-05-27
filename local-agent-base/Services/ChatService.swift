@@ -271,37 +271,110 @@ class ChatService: ObservableObject {
             return
         }
         let modelAlias = AuxiliaryLLMService.shared.currentModelAlias()
+        // 同期的に `.inFlight` に上げて、Task が起動するまでの間に
+        // `regenerateSessionTitle` 等で重複ディスパッチされないようにする。
         session.titleGenerationState = .inFlight
 
         Task { @MainActor [weak self] in
-            let generated = await Self.requestSessionTitle(
+            await self?.executeTitleRequest(
+                sessionID: sessionID,
                 baseURL: baseURL,
-                modelName: modelAlias,
-                userMessage: trimmed,
-                originalUserMessage: trimmed
+                modelAlias: modelAlias,
+                userMessage: trimmed
             )
-            guard let self, let session = self.session(id: sessionID) else { return }
-            if let title = generated {
-                session.title = title
-                session.titleGenerationState = .done
-            } else {
-                session.titleGenerationState = .failed
-            }
         }
     }
 
     /// 補助 LLM サーバーが `.running` に遷移した時に呼ばれる。`.queued` で保留中の
-    /// セッションを順に拾って実際の生成リクエストを発行する。失敗時は `.failed`
-    /// に落ちるだけで、起動完了するたびに無限リトライしない (`.failed` は
+    /// セッションを **逐次** に拾って実際の生成リクエストを発行する。失敗時は
+    /// `.failed` に落ちるだけで、起動完了するたびに無限リトライしない (`.failed` は
     /// `generateSessionTitleIfNeeded` の入り口で terminal なので、明示的に
     /// `resetTitleGenerationState(sessionID:)` で `.idle` に戻されない限り再試行
     /// されない)。
+    ///
+    /// 直列化の理由 (codex review observation: backfill burst): llama-server は
+    /// 既定で `--parallel 1` 相当なので、`.queued` が複数溜まっている起動直後に
+    /// 一斉発火するとサーバー側で詰まってタイムアウト / 失敗率が上がる。順次
+    /// `await` でリクエスト完了を待ってから次へ進めることで負荷を平準化する。
     func backfillQueuedTitles() {
-        for session in sessions where session.titleGenerationState == .queued {
-            // 直接実装を呼ぶ。`generateSessionTitleIfNeeded` の入り口で
-            // `.queued` は再エントリ許可されている。
-            generateSessionTitleIfNeeded(sessionID: session.id)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let queuedIDs = self.sessions
+                .filter { $0.titleGenerationState == .queued }
+                .map(\.id)
+            for sessionID in queuedIDs {
+                // 途中で他経路 (manual regenerate 等) が状態を進めている可能性が
+                // あるので、各 iteration で `.queued` のままか再検査する。
+                guard let session = self.session(id: sessionID) else { continue }
+                guard session.titleGenerationState == .queued else { continue }
+                guard let firstUser = session.messages.first(where: { $0.role == .user }) else { continue }
+                let userContent = firstUser.displayContent ?? firstUser.content
+                let trimmed = userContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                // backfill 中にユーザーが補助 LLM を `decline()` する等でサーバーが
+                // 止まる可能性があるので毎回 base URL を再取得する。
+                guard let baseURL = AuxiliaryLLMService.shared.currentBaseURL() else { return }
+                let modelAlias = AuxiliaryLLMService.shared.currentModelAlias()
+                session.titleGenerationState = .inFlight
+                await self.executeTitleRequest(
+                    sessionID: sessionID,
+                    baseURL: baseURL,
+                    modelAlias: modelAlias,
+                    userMessage: trimmed
+                )
+            }
         }
+    }
+
+    /// 実リクエスト送信と結果反映だけを担う内部 helper。entry-state ガードは
+    /// 呼び出し側で済ませる前提で、`.inFlight` 中に await で suspend する。
+    ///
+    /// 失敗時のタイトル扱い (codex review 2 nd pass で「破壊的すぎる」と指摘された
+    /// ため改修):
+    /// - `lastGeneratedTitle` が残っていれば、それを再採用する (= 過去に LLM が
+    ///   付けた綺麗なタイトルが一時的な再生成失敗で消えるのを防ぐ)
+    /// - 一度も成功していないセッションは、初回 user message の `prefix(40)` を
+    ///   フォールバックとして当てる
+    /// 失敗自体は `.failed` 状態 + `SessionRow` 側のバッジで視覚通知される。
+    private func executeTitleRequest(
+        sessionID: UUID,
+        baseURL: URL,
+        modelAlias: String,
+        userMessage: String
+    ) async {
+        let generated = await Self.requestSessionTitle(
+            baseURL: baseURL,
+            modelName: modelAlias,
+            userMessage: userMessage,
+            originalUserMessage: userMessage
+        )
+        guard let session = session(id: sessionID) else { return }
+        if let title = generated {
+            session.title = title
+            session.lastGeneratedTitle = title
+            session.titleGenerationState = .done
+        } else {
+            if let previous = session.lastGeneratedTitle {
+                // 過去に成功したタイトルがあるならそれに戻す。
+                session.title = previous
+            } else if let firstUser = session.messages.first(where: { $0.role == .user }) {
+                // 一度も成功していないセッションだけ prefix(40) に倒す。
+                let fallback = firstUser.displayContent ?? firstUser.content
+                session.title = String(fallback.prefix(40))
+            }
+            session.titleGenerationState = .failed
+        }
+    }
+
+    /// サイドバーの「タイトル再生成」ボタンから呼ばれる手動再生成 API。状態が
+    /// `.done` / `.failed` であっても強制的に `.idle` に戻して再投入する。
+    /// `.inFlight` 中は重複起動を避けるため何もしない (応答が返れば自動で
+    /// `.done` か `.failed` に落ちるので、ユーザーはその後改めて押せる)。
+    func regenerateSessionTitle(sessionID: UUID) {
+        guard let session = session(id: sessionID) else { return }
+        guard session.titleGenerationState != .inFlight else { return }
+        session.titleGenerationState = .idle
+        generateSessionTitleIfNeeded(sessionID: sessionID)
     }
 
     /// `.failed` 状態のセッションに対して、UI からの「もう一度試す」アクション
@@ -344,11 +417,11 @@ class ChatService: ObservableObject {
             "max_tokens": 40,
             "messages": [
                 ["content": systemPrompt, "role": "system"],
-                ["content": snippet, "role": "user"]
+                ["content": snippet, "role": "user"],
             ],
             "model": modelName,
             "stream": false,
-            "temperature": 0.2
+            "temperature": 0.2,
         ]
         // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。
         guard let bodyData = try? JSONSerialization.data(
@@ -392,7 +465,8 @@ class ChatService: ObservableObject {
         // `<think>...</think>` を吐くモデル向けに reasoning ブロックを除去。
         var text = raw
         while let openRange = text.range(of: "<think>"),
-              let closeRange = text.range(of: "</think>") {
+              let closeRange = text.range(of: "</think>")
+        {
             text.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
         }
 
@@ -420,7 +494,7 @@ class ChatService: ObservableObject {
         // 複数行出力で出てきた場合だけ漏洩扱いにする。
         let promptLeakageMarkers = [
             "タイトル生成器",
-            "簡潔な日本語タイトル"
+            "簡潔な日本語タイトル",
         ]
         for marker in promptLeakageMarkers where trimmedRaw.contains(marker) {
             let isLeakage = trimmedRaw == marker
@@ -439,7 +513,8 @@ class ChatService: ObservableObject {
         var trimmed = firstLine.trimmingCharacters(in: strip)
         // 「タイトル: xxx」「Title: xxx」形式の前置きを剥がす。
         if let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }),
-           trimmed.distance(from: trimmed.startIndex, to: colon) <= 6 {
+           trimmed.distance(from: trimmed.startIndex, to: colon) <= 6
+        {
             trimmed = String(trimmed[trimmed.index(after: colon)...])
                 .trimmingCharacters(in: strip)
         }
@@ -744,7 +819,8 @@ class ChatService: ObservableObject {
                 let block = nsText.substring(with: match.range(at: 1))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if let data = block.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                   let parsed = try? JSONSerialization.jsonObject(with: data)
+                {
                     calls.append(contentsOf: extractCalls(from: parsed))
                 }
             }
@@ -759,7 +835,8 @@ class ChatService: ObservableObject {
                 let inner = nsText.substring(with: match.range(at: 1))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if let data = inner.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                   let parsed = try? JSONSerialization.jsonObject(with: data)
+                {
                     calls.append(contentsOf: extractCalls(from: parsed))
                 }
             }
@@ -798,7 +875,8 @@ class ChatService: ObservableObject {
             // でもキー順が揺れると `assistant.toolCalls[].arguments` の履歴
             // bytes が turn 跨ぎで安定せず、prompt cache prefix を壊す。
             if let data = try? JSONSerialization.data(withJSONObject: argsDict, options: [.sortedKeys]),
-               let str = String(data: data, encoding: .utf8) {
+               let str = String(data: data, encoding: .utf8)
+            {
                 argsJSON = str
             }
         } else if let argsStr = argsValue as? String {
@@ -878,7 +956,8 @@ class ChatService: ObservableObject {
             // assistant に貼られてるが、その時点で outcome は nil。ここで確定値で
             // 入れ直して、UI/transcript export 側からも outcome を読めるようにする。
             if let eventID = pendingRetryEventID,
-               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
+               let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID })
+            {
                 let outcome: AutoRetryOutcome = {
                     switch exitReason {
                     case .finalAnswer: return .finalAnswer
@@ -894,7 +973,8 @@ class ChatService: ObservableObject {
                 // 入りの metadata に置き換える。projection 時点では nil だった
                 // outcome がここで確定値で埋まる。
                 if let resolvedID = event.resolvedAssistantID,
-                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID }) {
+                   let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID })
+                {
                     assistant.recoveryMetadata = RecoveryMetadata(
                         eventID: event.id,
                         triggerRound: event.triggerRound,
@@ -1063,7 +1143,8 @@ class ChatService: ObservableObject {
                         }
                     for def in mcpDefs {
                         if let function = def["function"] as? [String: Any],
-                           let name = function["name"] as? String {
+                           let name = function["name"] as? String
+                        {
                             advertisedMCPNames.insert(name)
                         }
                     }
@@ -1110,7 +1191,7 @@ class ChatService: ObservableObject {
                         "Write",
                         "Edit",
                         "semantic_search",
-                        "current_datetime"
+                        "current_datetime",
                     ]
                 case .minimal:
                     return ["read_file"]
@@ -1166,7 +1247,8 @@ class ChatService: ObservableObject {
             //  「retry 以降の全 assistant にバッジが出続ける」現象が出たので簡素化)
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
-               autoRetryEvents[idx].resolvedAssistantID == nil {
+               autoRetryEvents[idx].resolvedAssistantID == nil
+            {
                 let event = autoRetryEvents[idx]
                 assistantMessage.recoveryMetadata = RecoveryMetadata(
                     eventID: event.id,
@@ -1218,7 +1300,8 @@ class ChatService: ObservableObject {
             // 抜けたケースでも retry は復帰してたかを後段で判別できる。
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
-               !autoRetryEvents[idx].retryRecovered {
+               !autoRetryEvents[idx].retryRecovered
+            {
                 let producedContent = !assistantMessage.content
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let producedToolCalls = !result.toolCalls.isEmpty
@@ -1624,7 +1707,7 @@ class ChatService: ObservableObject {
             "model": modelName,
             "messages": payloadMessages,
             "stream": true,
-            "stream_options": ["include_usage": true]
+            "stream_options": ["include_usage": true],
         ]
         if let tools = toolDefinitions, !tools.isEmpty {
             body["tools"] = tools
@@ -1803,7 +1886,8 @@ class ChatService: ObservableObject {
                 if needsClearFirstByte,
                    service.activeTurnID == turnID,
                    let session = service.session(id: sessionID),
-                   session.turnState.awaitingFirstByteSince != nil {
+                   session.turnState.awaitingFirstByteSince != nil
+                {
                     session.turnState.awaitingFirstByteSince = nil
                 }
             }
@@ -2107,7 +2191,7 @@ class ChatService: ObservableObject {
                 "git_create_branch",
                 "git_push",
                 "gh_pr_create",
-                "run_command"
+                "run_command",
             ]
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
@@ -2426,7 +2510,8 @@ class ChatService: ObservableObject {
             parsed.removeValue(forKey: "_turn_id")
             parsed.removeValue(forKey: "_target_ids")
             if let canon = try? JSONSerialization.data(withJSONObject: parsed, options: [.sortedKeys]),
-               let str = String(data: canon, encoding: .utf8) {
+               let str = String(data: canon, encoding: .utf8)
+            {
                 return "\(name)::\(str)"
             }
         }
@@ -2494,7 +2579,7 @@ class ChatService: ObservableObject {
                 "tool_calls_count": toolCallsCount,
                 "tool_call_args_bytes": toolCallArgsBytes,
                 "content_hash": contentHash,
-                "full_hash": fullHash
+                "full_hash": fullHash,
             ]
             if let toolCallsHash {
                 entry["tool_calls_hash"] = toolCallsHash
@@ -2552,12 +2637,12 @@ class ChatService: ObservableObject {
                 let payloadContent = msg.payloadContentOverride ?? msg.content
                 result.append([
                     "role": effectiveRole,
-                    "content": payloadContent
+                    "content": payloadContent,
                 ])
             case .assistant:
                 var entry: [String: Any] = [
                     "role": "assistant",
-                    "content": msg.content
+                    "content": msg.content,
                 ]
                 if let calls = msg.toolCalls, !calls.isEmpty {
                     entry["tool_calls"] = calls.map { call -> [String: Any] in
@@ -2566,8 +2651,8 @@ class ChatService: ObservableObject {
                             "type": "function",
                             "function": [
                                 "name": call.name,
-                                "arguments": call.arguments
-                            ]
+                                "arguments": call.arguments,
+                            ],
                         ]
                     }
                 }
@@ -2575,7 +2660,7 @@ class ChatService: ObservableObject {
             case .tool:
                 var entry: [String: Any] = [
                     "role": "tool",
-                    "content": msg.content
+                    "content": msg.content,
                 ]
                 if let id = msg.toolCallID { entry["tool_call_id"] = id }
                 result.append(entry)
