@@ -104,7 +104,8 @@ struct ServerManagementView: View {
             }
         }
         .alert(benchRunner.lastWarning != nil ? "ベンチ完了 (警告あり)" : "ベンチ完了",
-               isPresented: $showBenchResultAlert) {
+               isPresented: $showBenchResultAlert)
+        {
             if let url = benchRunner.lastResultPath {
                 Button("Finder で表示") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -448,6 +449,10 @@ struct ServerManagementView: View {
                 )
                 EmbeddingServerCard(
                     service: EmbeddingServerService.shared,
+                    appSettingsService: AppSettingsService.shared
+                )
+                AuxiliaryServerCard(
+                    service: AuxiliaryLLMService.shared,
                     appSettingsService: AppSettingsService.shared
                 )
                 ForEach(proxyRepos, id: \.0) { id, repo in
@@ -1465,7 +1470,7 @@ private struct ServerEditSheet: View {
         ("make: command not found", "xcode-select --install"),
         ("command not found: make", "xcode-select --install"),
         ("xcrun: error: invalid active developer path", "xcode-select --install"),
-        ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
+        ("not agreed to the Xcode license", "sudo xcodebuild -license accept"),
     ]
 
     /// build log を 1 度だけ `joined` してから判定する。判定結果は enum 1 つに
@@ -1844,6 +1849,328 @@ private struct EmbeddingServerCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+        }
+    }
+}
+
+// MARK: - Auxiliary LLM Server Card
+
+private struct AuxiliaryServerCard: View {
+    @ObservedObject var service: AuxiliaryLLMService
+    @ObservedObject var appSettingsService: AppSettingsService
+
+    @State private var showOptInSheet: Bool = false
+
+    private var typeColor: Color {
+        .teal
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("タイトル生成")
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            Text(subtitle)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+
+            HStack(spacing: 6) {
+                Text("aux")
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(typeColor.opacity(0.15))
+                    .foregroundColor(typeColor)
+                    .cornerRadius(4)
+
+                statusBadge
+            }
+
+            if case let .downloading(progress) = service.status {
+                ProgressView(value: progress)
+                    .controlSize(.small)
+                Text("\(Int(progress * 100))% ダウンロード中")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            actionRow
+        }
+        .padding(12)
+        .frame(minHeight: 130, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .sheet(isPresented: $showOptInSheet) {
+            AuxiliaryOptInSheet(
+                service: service,
+                appSettingsService: appSettingsService,
+                isPresented: $showOptInSheet
+            )
+        }
+    }
+
+    private var subtitle: String {
+        let alias = appSettingsService.settings.auxiliaryModelVariant.serverAlias
+        if case let .running(port) = service.status {
+            return "\(alias) · 127.0.0.1:\(port)"
+        }
+        // 非稼働時は「現在 listen 中の host:port」と誤解されないよう、未起動の旨を
+        // 明示する。実際のポートは 8082-8090 から起動時に動的選択される。
+        return "\(alias) · 未起動 (起動時に 8082-8090 から自動選択)"
+    }
+
+    private var statusBadge: some View {
+        HStack(spacing: 4) {
+            Circle().fill(statusColor).frame(width: 8, height: 8)
+            Text(statusLabel)
+        }
+        .font(.caption2)
+    }
+
+    private var statusLabel: String {
+        switch service.status {
+        case .disabled: "未有効化"
+        case .modelMissing: "モデル未取得"
+        case .downloading: "DL 中"
+        case .downloadFailed: "DL 失敗"
+        case .stopped: "停止中"
+        case .starting: "起動中"
+        case .running: "実行中"
+        case .error: "エラー"
+        case .backoffCoolingDown: "再試行待ち"
+        }
+    }
+
+    private var statusColor: Color {
+        switch service.status {
+        case .disabled, .stopped: .secondary
+        case .modelMissing: .orange
+        case .downloading: .blue
+        case .downloadFailed, .error: .red
+        case .starting: .yellow
+        case .running: .green
+        case .backoffCoolingDown: .orange
+        }
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        switch service.status {
+        case .disabled:
+            HStack {
+                Button("有効化…") {
+                    showOptInSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+            }
+        case .modelMissing:
+            HStack {
+                Button("ダウンロード") {
+                    Task { await service.downloadModel() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Spacer()
+            }
+        case .downloading:
+            HStack {
+                Button("キャンセル") {
+                    service.cancelDownload()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+            }
+        case let .downloadFailed(message):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+                Button("リトライ") {
+                    Task { await service.downloadModel() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        case .stopped:
+            HStack {
+                Button("起動") {
+                    service.startServer()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Menu {
+                    Button("無効化") { service.decline() }
+                    Divider()
+                    Button("モデルファイルを削除") { service.deleteModel() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+            }
+        case .starting:
+            HStack {
+                ProgressView().controlSize(.mini)
+                Spacer()
+            }
+        case .running:
+            HStack(spacing: 6) {
+                Button("停止") {
+                    service.stopServer()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Menu {
+                    Button("無効化") { service.decline() }
+                    Divider()
+                    Button("モデルファイルを削除") { service.deleteModel() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+            }
+        case let .error(message):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+                Button("再起動") {
+                    service.startServer()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        case let .backoffCoolingDown(until):
+            VStack(alignment: .leading, spacing: 4) {
+                // 残り時間表示を 1 分粒度で実時間に追従させる。`TimelineView` は
+                // クロックが進むたびに body だけを評価し、親 View ツリーや他の
+                // セルは再評価されないので、サイドバーの再描画を巻き込まない
+                // (codex review 3 rd pass: 開きっぱなしで残り時間が stale に
+                // なる問題への対応)。
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(
+                        "連続起動失敗のため自動起動を停止中 (\(Self.backoffCountdown(until: until, now: context.date)))"
+                    )
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .lineLimit(2)
+                }
+                if let reason = appSettingsService.settings.auxiliaryLastStartFailureReason,
+                   !reason.isEmpty
+                {
+                    Text(reason)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
+                Button("今すぐ再試行") {
+                    service.resetBackoff()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    /// backoff の残り時間を相対表記 (例: "あと約47分") で返す。絶対時刻だと
+    /// 「あと何分か」が直感的に分からないため。日跨ぎや 1 時間超のケースにも
+    /// 対応する。
+    ///
+    /// `now` は `TimelineView` の `context.date` を受け取って差分を計算するため
+    /// に外注し、static にして view life-time から切り離している。
+    private static func backoffCountdown(until: Date, now: Date) -> String {
+        let remaining = max(0, until.timeIntervalSince(now))
+        if remaining < 60 { return "あと約 1 分以内に再試行可" }
+        let totalMinutes = Int(remaining / 60)
+        if totalMinutes < 60 { return "あと約 \(totalMinutes) 分" }
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if minutes == 0 { return "あと約 \(hours) 時間" }
+        return "あと約 \(hours) 時間 \(minutes) 分"
+    }
+}
+
+// MARK: - Auxiliary LLM Opt-in Sheet
+
+private struct AuxiliaryOptInSheet: View {
+    @ObservedObject var service: AuxiliaryLLMService
+    @ObservedObject var appSettingsService: AppSettingsService
+    @Binding var isPresented: Bool
+
+    @State private var selectedVariant: AuxiliaryModelVariant = .udQ4KXL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("タイトル生成を有効化")
+                .font(.title3.bold())
+
+            Text("チャットセッションのサイドバー用タイトルをローカル LLM で自動生成します。メインチャットの KV cache に影響しないよう、専用プロセスで動作します。")
+                .font(.callout)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("補助 LLM モデル")
+                    .font(.subheadline.bold())
+                Picker("variant", selection: $selectedVariant) {
+                    ForEach(AuxiliaryModelVariant.allCases, id: \.self) { variant in
+                        Text(variant.label).tag(variant)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                Text("初回はモデルファイル(数百 MB～)をダウンロードします。CPU 専用起動でメインチャットの GPU を奪いません。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            HStack {
+                Button("使わない") {
+                    service.decline()
+                    isPresented = false
+                }
+                Spacer()
+                Button("あとで") { isPresented = false }
+                Button("有効化してダウンロード") {
+                    appSettingsService.settings.auxiliaryModelVariant = selectedVariant
+                    appSettingsService.save()
+                    Task {
+                        await service.enable()
+                    }
+                    isPresented = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 460, height: 340)
+        .onAppear {
+            selectedVariant = appSettingsService.settings.auxiliaryModelVariant
         }
     }
 }
