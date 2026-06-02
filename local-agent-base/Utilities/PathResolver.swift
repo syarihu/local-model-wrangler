@@ -51,6 +51,23 @@ enum PathResolver {
             .appendingPathComponent(settings.auxiliaryModelVariant.fileName)
     }
 
+    static func logsDirectoryURL(for settings: AppSettings) -> URL {
+        baseDirectoryURL(for: settings).appendingPathComponent("logs")
+    }
+
+    /// `run_command` のフルログ退避先 (`~/.local-agent-base/logs/commands`)。
+    /// labeled 結果には bare `log_id` だけを渡し、`read_command_log` がここから
+    /// `cmd-<log_id>.log` を解決する。
+    static func commandLogsDirectoryURL(for settings: AppSettings) -> URL {
+        logsDirectoryURL(for: settings).appendingPathComponent("commands")
+    }
+
+    /// `log_id` (UUID 文字列) から個別ログファイル URL を組む。`log_id` は
+    /// 呼び出し側で UUID 形式を検証してからここに渡すこと (path traversal 防止)。
+    static func commandLogURL(for settings: AppSettings, logID: String) -> URL {
+        commandLogsDirectoryURL(for: settings).appendingPathComponent("cmd-\(logID).log")
+    }
+
     static func modelsConfigURL(for settings: AppSettings) -> URL {
         configDirectoryURL(for: settings).appendingPathComponent("models.yaml")
     }

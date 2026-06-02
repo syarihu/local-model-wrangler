@@ -280,6 +280,12 @@ enum BuiltinToolProvider {
         if ["git_push", "gh_pr_create", "run_command", BuiltinWebFetchTool.toolName].contains(toolName) {
             return .command
         }
+        // `read_command_log` は run_command のフルログを読む read-only ツール。
+        // run_command と同じ `.command` 限定にし、approval / mutating 登録は不要
+        // (副作用なし)。
+        if toolName == "read_command_log" {
+            return .command
+        }
         return nil
     }
 

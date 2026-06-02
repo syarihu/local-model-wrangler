@@ -98,6 +98,30 @@ class AppSettingsService: ObservableObject {
         }
     }
 
+    /// `run_command` の出力調整ノブ (`run_command_tail_lines` /
+    /// `run_command_error_line_cap` / `run_command_log_retention_days`) だけを
+    /// disk から読み直して in-memory に反映する。bench 中に `yq` で閾値を A/B
+    /// しても **アプリ (= llama-server) を再起動せずに** 次回 run_command から効く
+    /// ようにするための専用フロー。`reloadBenchSlugFromDisk` と同じく他フィールドは
+    /// 触らず、失敗時 (ファイル無い / parse エラー) は黙って no-op にする。
+    /// `run_command` は高頻度ツールではないので呼び出しごとの disk 読みで十分軽い。
+    func reloadRunCommandCapsFromDisk() {
+        let url = settingsFileURL
+        guard fm.fileExists(atPath: url.path),
+              let content = try? String(contentsOf: url, encoding: .utf8),
+              let parsed = try? YAMLDecoder().decode(AppSettings.self, from: content)
+        else { return }
+        if settings.runCommandTailLines != parsed.runCommandTailLines {
+            settings.runCommandTailLines = parsed.runCommandTailLines
+        }
+        if settings.runCommandErrorLineCap != parsed.runCommandErrorLineCap {
+            settings.runCommandErrorLineCap = parsed.runCommandErrorLineCap
+        }
+        if settings.runCommandLogRetentionDays != parsed.runCommandLogRetentionDays {
+            settings.runCommandLogRetentionDays = parsed.runCommandLogRetentionDays
+        }
+    }
+
     /// `bench_slug` だけを `settings.yaml` に書き込む。`save()` で全フィールドを
     /// 再エンコードすると、ユーザーが裏で `yq` 等で編集した別フィールド (例:
     /// `tool_benchmark_mode` / `max_tool_rounds`) を in-memory snapshot で

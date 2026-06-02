@@ -240,11 +240,15 @@ enum BuiltinWriteTools {
             costs nothing if the command finishes early. \
             \
 
-            COST WARNING: output is captured as a single buffer and truncated \
-            to ~16KB (head + tail) so build logs surface both early setup \
-            messages and the final error tail. Avoid commands that stream MB \
-            of progress (e.g. `find /` without filters) — they cost tool- \
-            result budget without giving useful information. \
+            OUTPUT: returns a small labeled summary, not the raw stream — \
+            fields are exit_code, status, total_lines, log_id, error_lines \
+            (matched error/warning lines) and tail (last lines). The FULL \
+            untruncated output is saved under the returned `log_id`. If \
+            error_lines + tail don't show what you need, call \
+            read_command_log(log_id, filter:"...") or read_command_log(log_id, \
+            offset, limit) — do NOT re-run the command just to see its output. \
+            Avoid commands that stream MB of progress (e.g. `find /` without \
+            filters); they bloat the log without adding signal. \
             \
 
             Use this only when no more specific tool fits — prefer `Write` / \
@@ -293,6 +297,42 @@ enum BuiltinWriteTools {
                 ],
                 "required": ["command", "cwd"]
             ]
+        ),
+        MCPTool(
+            name: "read_command_log",
+            description: """
+            Read more of a `run_command`'s full output by its `log_id`. \
+            `run_command` returns only a small labeled summary (exit_code, \
+            error_lines, tail); the FULL untruncated output is saved under a \
+            `log_id`. Use THIS to drill into that log — do NOT re-run the \
+            command just to see its output. Pass `filter` to return only lines \
+            containing a substring (case-insensitive), or `offset`/`limit` to \
+            page through lines (1-indexed). When `filter` is set, `offset`/`limit` \
+            paginate the matched lines. Output is capped, so prefer a specific \
+            `filter` over reading the whole log.
+            """,
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "log_id": [
+                        "type": "string",
+                        "description": "The log_id (a UUID) from a prior run_command result."
+                    ],
+                    "filter": [
+                        "type": "string",
+                        "description": "Optional case-insensitive substring. Only lines containing it are returned, with line numbers. Cheaper and more precise than reading the whole log."
+                    ],
+                    "offset": [
+                        "type": "integer",
+                        "description": "Optional 1-indexed line (or match, when filter is set) to start from. Defaults to 1."
+                    ],
+                    "limit": [
+                        "type": "integer",
+                        "description": "Optional max number of lines (or matches) to return. Defaults to as many as fit the output budget."
+                    ]
+                ],
+                "required": ["log_id"]
+            ]
         )
     ]
 
@@ -326,6 +366,8 @@ enum BuiltinWriteTools {
             return await runGhPrCreate(arguments: arguments)
         case "run_command":
             return await runRunCommand(arguments: arguments)
+        case "read_command_log":
+            return await runReadCommandLog(arguments: arguments)
         default:
             return "Error: unknown write tool '\(name)'"
         }
@@ -954,6 +996,36 @@ enum BuiltinWriteTools {
     private static let runCommandMaxResultChars = 16 * 1024
     private static let runCommandHeadChars = 4 * 1024
     private static let runCommandTailChars = 12 * 1024
+    /// labeled 結果 (exit_code + error_lines + tail + marker) 全体の上限。外側
+    /// `BuiltinToolProvider.truncateResult` (16KB) より十分小さくして、末尾の
+    /// drill-in marker が切られないことを保証する。ローカル LLM の prompt 膨張を
+    /// 抑えるため、旧 16KB head+tail blob から大幅に削る。
+    private static let runCommandLabeledMaxChars = 6 * 1024
+    /// この byte 数以下の出力は label 足場を省き、`exit_code` 一行 + ほぼ生で返す
+    /// (自明コマンドを label で溺れさせない)。
+    private static let runCommandTinyOutputBytes = 1024
+    /// labeled 結果内 error_lines セクションの byte 予算。
+    private static let runCommandErrorLinesMaxBytes = 2 * 1024
+    /// labeled 結果内 tail セクションの byte 予算。
+    private static let runCommandTailMaxBytes = 3 * 1024
+    /// 表示 1 行あたりの最大文字数 (巨大な単一行で予算が吹き飛ぶのを防ぐ)。
+    /// `BuiltinToolProvider.maxLineChars` (500) と揃える。
+    private static let runCommandDisplayLineMaxChars = 500
+    /// `read_command_log` の 1 回あたり出力上限 (外側 16KB cap 未満を保証)。
+    private static let readCommandLogMaxChars = 8 * 1024
+    /// フルログ保持件数の上限 (日数 retention と併用)。
+    private static let runCommandLogCountCap = 200
+    /// 同時書き込みレース回避: この秒数より新しいログは prune 対象にしない。
+    private static let runCommandLogMinPruneAgeSec: TimeInterval = 300
+
+    /// error_lines プレフィルタの 2 階層正規表現。hard-error tier を優先表示し、
+    /// 余った予算を warning tier で埋める。`static let` で一度だけコンパイルする。
+    private static let runCommandHardErrorRegex = try! NSRegularExpression(
+        pattern: "(?i)\\b(error|errors|failed|failure|fail|exception|fatal|panic|traceback|undefined reference|segmentation fault|assert(ion)? failed)\\b"
+    )
+    private static let runCommandWarningRegex = try! NSRegularExpression(
+        pattern: "(?i)\\b(warning|warnings|warn)\\b"
+    )
     /// 承認パネル上部の resolvedCommand は 1 行に圧縮して表示する都合上、
     /// 巨大な command が来ると panel が縦に伸びすぎる。LLM が誤って 10KB の
     /// payload を投げても「最初の 400 字 + 中略」だけ見える形にする。
@@ -1468,20 +1540,364 @@ enum BuiltinWriteTools {
             return "Error: failed to launch command: \(error.localizedDescription)"
         }
 
-        let truncated = headTailTruncate(shellResult.output)
+        // フルログをファイルに退避し、labeled な小さい結果を組む。書き込みに
+        // 失敗したら従来の head+tail blob にフォールバックして degrade させる
+        // (throw せず現状動作を保つ)。
+        let cfg = await commandLogConfig()
+        let logID = writeFullLog(
+            shellResult.output,
+            logsDir: cfg.logsDir,
+            retentionDays: cfg.retentionDays
+        )
+        guard let logID else {
+            return legacyRunCommandResult(
+                output: shellResult.output,
+                exitCode: shellResult.exitCode,
+                timedOut: shellResult.timedOut,
+                timeoutSec: timeoutSec
+            )
+        }
+        return buildLabeledResult(
+            fullOutput: shellResult.output,
+            exitCode: shellResult.exitCode,
+            timedOut: shellResult.timedOut,
+            timeoutSec: timeoutSec,
+            logID: logID,
+            tailLines: cfg.tailLines,
+            errorLineCap: cfg.errorLineCap
+        )
+    }
+
+    /// run_command の出力調整ノブ + ログ退避先を MainActor 上で一括取得する。
+    /// `AppSettings` は値型 (Sendable) なので actor 境界を跨いで安全に返せる。
+    @MainActor
+    private static func commandLogConfig()
+        -> (logsDir: URL, tailLines: Int, errorLineCap: Int, retentionDays: Int) {
+        // bench 中に `yq` で閾値を変えてもアプリ再起動なしで効くよう、disk から
+        // run_command caps だけ読み直す (bench_slug と同じ流儀)。
+        AppSettingsService.shared.reloadRunCommandCapsFromDisk()
+        let s = AppSettingsService.shared.settings
+        return (
+            PathResolver.commandLogsDirectoryURL(for: s),
+            s.runCommandTailLines,
+            s.runCommandErrorLineCap,
+            s.runCommandLogRetentionDays
+        )
+    }
+
+    /// `read_command_log` 用に `log_id` からログファイル URL を MainActor で解決する。
+    @MainActor
+    private static func commandLogURL(forLogID logID: String) -> URL {
+        PathResolver.commandLogURL(for: AppSettingsService.shared.settings, logID: logID)
+    }
+
+    /// フルログを `logs/commands/cmd-<UUID>.log` に書き、`log_id` (UUID) を返す。
+    /// 書き込み前に古いログを best-effort で掃除する。ディレクトリ作成 / 書き込みに
+    /// 失敗したら nil を返し、呼び出し側は従来挙動にフォールバックする。
+    private static func writeFullLog(_ output: String, logsDir: URL, retentionDays: Int) -> String? {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        pruneOldCommandLogs(in: logsDir, retentionDays: retentionDays)
+        let logID = UUID().uuidString
+        let url = logsDir.appendingPathComponent("cmd-\(logID).log")
+        do {
+            try Data(output.utf8).write(to: url, options: .atomic)
+            return logID
+        } catch {
+            return nil
+        }
+    }
+
+    /// 古いコマンドログを日数 / 件数で掃除する。全て best-effort で、失敗は握り潰す。
+    /// 直近 `runCommandLogMinPruneAgeSec` 秒以内のファイルは並行書き込みレース回避の
+    /// ため絶対に消さない。`retentionDays == 0` のときは日数 prune を無効化する。
+    private static func pruneOldCommandLogs(in dir: URL, retentionDays: Int) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let logFiles = entries.filter {
+            $0.lastPathComponent.hasPrefix("cmd-") && $0.pathExtension == "log"
+        }
+        let now = Date()
+        let withDates: [(url: URL, mtime: Date)] = logFiles.compactMap { url in
+            guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+                  let m = vals.contentModificationDate else { return nil }
+            return (url, m)
+        }
+        let retentionInterval = TimeInterval(retentionDays) * 86_400
+        for item in withDates {
+            let age = now.timeIntervalSince(item.mtime)
+            guard age > runCommandLogMinPruneAgeSec else { continue }
+            if retentionDays > 0, age > retentionInterval {
+                try? fm.removeItem(at: item.url)
+            }
+        }
+        // 件数 cap: 新しい順に残し、超過分のうち十分古いものを削る。
+        let sorted = withDates.sorted { $0.mtime > $1.mtime }
+        if sorted.count > runCommandLogCountCap {
+            for item in sorted[runCommandLogCountCap...]
+            where now.timeIntervalSince(item.mtime) > runCommandLogMinPruneAgeSec {
+                try? fm.removeItem(at: item.url)
+            }
+        }
+    }
+
+    /// ログ書き込み失敗時のフォールバック。旧来の head+tail blob 形式をそのまま返す。
+    private static func legacyRunCommandResult(
+        output: String,
+        exitCode: Int32,
+        timedOut: Bool,
+        timeoutSec: Int
+    ) -> String {
+        let truncated = headTailTruncate(output)
         let body = truncated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "(no output)"
             : truncated
-
-        if shellResult.timedOut {
+        if timedOut {
             return "Error: command timed out after \(timeoutSec)s and was terminated "
                 + "(SIGTERM → SIGKILL). Increase `timeout_seconds` if the command "
                 + "genuinely needs longer.\n\(body)"
         }
-        if shellResult.exitCode != 0 {
-            return "Error: command exited with code \(shellResult.exitCode)\n\(body)"
+        if exitCode != 0 {
+            return "Error: command exited with code \(exitCode)\n\(body)"
         }
         return body
+    }
+
+    /// 決定的な labeled 結果を組む。exit_code / status / error_lines / tail /
+    /// log_id を固定順のラベル付きで返し、ローカル LLM が label で辿れるようにする。
+    /// 全体は `runCommandLabeledMaxChars` (6KB) 予算内に収める。
+    private static func buildLabeledResult(
+        fullOutput: String,
+        exitCode: Int32,
+        timedOut: Bool,
+        timeoutSec: Int,
+        logID: String,
+        tailLines: Int,
+        errorLineCap: Int
+    ) -> String {
+        let totalBytes = fullOutput.utf8.count
+        let status = timedOut ? "TIMEOUT" : (exitCode == 0 ? "OK" : "FAILED")
+        let trimmedWhole = fullOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 極小出力: label 足場を省いてほぼ生で返す。全文が見えているので
+        // drill-in marker も不要。
+        if totalBytes <= runCommandTinyOutputBytes {
+            var header = "exit_code: \(exitCode)"
+            if timedOut { header += " (TIMEOUT after \(timeoutSec)s)" }
+            if trimmedWhole.isEmpty {
+                return header + "\n(no output)"
+            }
+            return header + "\n" + fullOutput
+        }
+
+        let lines = fullOutput.split(separator: "\n", omittingEmptySubsequences: false)
+        let totalLines = lines.count
+
+        // tail セクション (末尾 N 行を byte 予算で切る)。
+        let tailCount = min(max(tailLines, 0), totalLines)
+        let tailSlice = tailCount > 0 ? lines.suffix(tailCount) : []
+        let tailJoined = tailSlice.joined(separator: "\n")
+        let tailText = sliceUTF8Suffix(tailJoined, byteLimit: runCommandTailMaxBytes)
+        let tailByteTruncated = tailText.utf8.count < tailJoined.utf8.count
+        let coversAll = (tailCount == totalLines) && !tailByteTruncated
+
+        // error_lines プレフィルタ。
+        let errors = collectErrorLines(
+            lines,
+            cap: errorLineCap,
+            byteBudget: runCommandErrorLinesMaxBytes
+        )
+
+        var sections: [String] = []
+        var header = """
+        exit_code: \(exitCode)
+        status: \(status)
+        total_lines: \(totalLines)
+        total_bytes: \(totalBytes)
+        truncated: \(!coversAll)
+        log_id: \(logID)
+        """
+        if timedOut {
+            header += "\n(command was terminated after \(timeoutSec)s — SIGTERM → SIGKILL; "
+                + "raise timeout_seconds if it genuinely needs longer)"
+        }
+        sections.append(header)
+
+        if !errors.displayed.isEmpty {
+            var block = "error_lines (\(errors.totalMatched) matched, "
+                + "showing \(errors.displayed.count)):\n"
+            block += errors.displayed
+                .map { "  L\($0.0): \(capLine($0.1))" }
+                .joined(separator: "\n")
+            let hidden = errors.totalMatched - errors.displayed.count
+            if hidden > 0 {
+                block += "\n  ... \(hidden) more matched lines in the full log"
+            }
+            sections.append(block)
+        }
+
+        let tailLabel = coversAll ? "output:" : "tail (last \(tailCount) lines):"
+        let tailBlock = tailLabel + "\n" + indentLines(tailText)
+        sections.append(tailBlock)
+
+        if !coversAll {
+            sections.append(
+                "--- full output saved to log_id \(logID) (\(totalLines) lines). "
+                + "If error_lines and tail are not enough, call "
+                + "read_command_log(log_id, filter:\"...\") or "
+                + "read_command_log(log_id, offset, limit) to read more. ---"
+            )
+        }
+
+        return sections.joined(separator: "\n\n")
+    }
+
+    /// 出力行から error/warning 行を 2 階層 (hard-error 優先 → warning) で抽出する。
+    /// 件数 cap と byte 予算のどちらかに達したら表示打ち切り。総マッチ数は数え続ける。
+    private static func collectErrorLines(
+        _ lines: [Substring],
+        cap: Int,
+        byteBudget: Int
+    ) -> (displayed: [(Int, String)], totalMatched: Int) {
+        guard cap > 0 else { return ([], 0) }
+        var hard: [(Int, String)] = []
+        var warn: [(Int, String)] = []
+        for (idx, line) in lines.enumerated() {
+            let s = String(line)
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            if runCommandHardErrorRegex.firstMatch(in: s, range: range) != nil {
+                hard.append((idx + 1, s))
+            } else if runCommandWarningRegex.firstMatch(in: s, range: range) != nil {
+                warn.append((idx + 1, s))
+            }
+        }
+        let totalMatched = hard.count + warn.count
+        var displayed: [(Int, String)] = []
+        var usedBytes = 0
+        for item in hard + warn {
+            if displayed.count >= cap { break }
+            let rendered = "  L\(item.0): \(capLine(item.1))\n"
+            let bytes = rendered.utf8.count
+            if usedBytes + bytes > byteBudget, !displayed.isEmpty { break }
+            displayed.append(item)
+            usedBytes += bytes
+        }
+        return (displayed, totalMatched)
+    }
+
+    /// 1 行を表示用に末尾空白除去 + 文字数 cap する。
+    private static func capLine(_ line: String) -> String {
+        let trimmed = line.replacingOccurrences(
+            of: "[ \\t\\r]+$",
+            with: "",
+            options: .regularExpression
+        )
+        if trimmed.count <= runCommandDisplayLineMaxChars { return trimmed }
+        let head = String(trimmed.prefix(runCommandDisplayLineMaxChars))
+        let extra = trimmed.count - runCommandDisplayLineMaxChars
+        return head + "…[+\(extra) chars]"
+    }
+
+    /// 複数行テキストの各行を 2 スペースインデントする (tail / output 表示用)。
+    private static func indentLines(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "  " + $0 }
+            .joined(separator: "\n")
+    }
+
+    private static func intArgument(_ value: Any?) -> Int? {
+        if let i = value as? Int { return i }
+        if let d = value as? Double, d.isFinite, let i = Int(exactly: d.rounded()) { return i }
+        return nil
+    }
+
+    /// `read_command_log`: run_command のフルログを log_id で部分読みする。
+    /// substring `filter` か `offset`/`limit` 行窓で絞り、`readCommandLogMaxChars`
+    /// (8KB) 予算で byte cap する。
+    private static func runReadCommandLog(arguments: [String: Any]) async -> String {
+        guard let logID = (arguments["log_id"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !logID.isEmpty
+        else {
+            return "Error: missing required argument 'log_id'"
+        }
+        // UUID 形式を厳密検証 — 非 UUID は拒否して path traversal を構造的に封じる。
+        guard UUID(uuidString: logID) != nil else {
+            return "Error: invalid log_id '\(logID)' (must be a UUID from a prior run_command result)."
+        }
+        let url = await commandLogURL(forLogID: logID)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else {
+            return "Error: log \(logID) not found (may have been pruned; re-run the command to regenerate)."
+        }
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            return "Error: failed to read log \(logID)."
+        }
+        let allLines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        let totalLines = allLines.count
+
+        let filter = (arguments["filter"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let offset = intArgument(arguments["offset"])
+        let limit = intArgument(arguments["limit"])
+
+        var headerLines = ["log_id: \(logID)", "total_lines: \(totalLines)"]
+        var selected: [(Int, Substring)] = []
+
+        if let filter, !filter.isEmpty {
+            let needle = filter.lowercased()
+            let matches: [(Int, Substring)] = allLines.enumerated()
+                .filter { $0.element.lowercased().contains(needle) }
+                .map { ($0.offset + 1, $0.element) }
+            let start = max((offset ?? 1) - 1, 0)
+            let count = limit ?? matches.count
+            let end = min(start + max(count, 0), matches.count)
+            selected = start < end ? Array(matches[start..<end]) : []
+            headerLines.append("filter: \"\(filter)\" — \(matches.count) matching lines")
+            if matches.isEmpty {
+                headerLines.append("(no lines matched)")
+            } else {
+                headerLines.append("showing matches \(start + 1)-\(end) of \(matches.count)")
+            }
+        } else {
+            let start = max((offset ?? 1) - 1, 0)
+            let count = limit ?? totalLines
+            let end = min(start + max(count, 0), totalLines)
+            selected = start < end ? (start..<end).map { ($0 + 1, allLines[$0]) } : []
+            if selected.isEmpty {
+                headerLines.append("(offset is past end of log)")
+            } else {
+                headerLines.append("showing lines \(start + 1)-\(end)")
+            }
+        }
+
+        // byte 予算で表示行を組む。
+        var body = ""
+        var usedBytes = 0
+        var bodyTruncated = false
+        for (lineNo, text) in selected {
+            let rendered = "L\(lineNo): \(capLine(String(text)))\n"
+            let bytes = rendered.utf8.count
+            if usedBytes + bytes > readCommandLogMaxChars, !body.isEmpty {
+                bodyTruncated = true
+                break
+            }
+            body += rendered
+            usedBytes += bytes
+        }
+        if bodyTruncated {
+            body += "... (output budget reached; narrow `filter` or use `offset`/`limit` to page) ..."
+        }
+
+        let header = headerLines.joined(separator: "\n")
+        return body.isEmpty ? header : header + "\n\n" + body
     }
 
     /// 承認パネル表示専用の文字列サニタイズ。改行・タブ・他制御文字を可視化

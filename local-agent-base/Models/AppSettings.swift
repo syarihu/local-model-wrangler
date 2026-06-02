@@ -204,6 +204,19 @@ struct AppSettings: Codable {
     /// 留まる。codex review (M4) の起動ループ防止策。
     var auxiliaryStartBackoffUntil: Date?
 
+    /// `run_command` の labeled 出力で末尾に表示する行数 (`tail`)。ローカル LLM の
+    /// プロンプト膨張を抑えるための調整ノブ。handler が呼び出しごとに live 読みする
+    /// ので、`yq` で書き換えればアプリ再起動なしで次回呼び出しから反映される。
+    var runCommandTailLines: Int
+
+    /// `run_command` の labeled 出力に inline 表示する error/warning マッチ行の最大数。
+    /// これを超えたマッチ行はフルログ (`read_command_log`) 側に回す。
+    var runCommandErrorLineCap: Int
+
+    /// `run_command` のフルログ (`logs/commands/cmd-*.log`) の保持日数。
+    /// 呼び出しごとに best-effort で古いログを掃除する閾値。
+    var runCommandLogRetentionDays: Int
+
     static let defaultBaseDirectory = "~/.local-agent-base"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
@@ -234,6 +247,9 @@ struct AppSettings: Codable {
     static let defaultBenchSlug: String? = nil
     static let defaultAuxiliaryLLMState: AuxiliaryLLMState = .undecided
     static let defaultAuxiliaryModelVariant: AuxiliaryModelVariant = .udQ4KXL
+    static let defaultRunCommandTailLines = 20
+    static let defaultRunCommandErrorLineCap = 8
+    static let defaultRunCommandLogRetentionDays = 7
 
     static var `default`: AppSettings {
         AppSettings(
@@ -254,7 +270,10 @@ struct AppSettings: Codable {
             auxiliaryLLMState: defaultAuxiliaryLLMState,
             auxiliaryModelVariant: defaultAuxiliaryModelVariant,
             auxiliaryLastStartFailureReason: nil,
-            auxiliaryStartBackoffUntil: nil
+            auxiliaryStartBackoffUntil: nil,
+            runCommandTailLines: defaultRunCommandTailLines,
+            runCommandErrorLineCap: defaultRunCommandErrorLineCap,
+            runCommandLogRetentionDays: defaultRunCommandLogRetentionDays
         )
     }
 
@@ -276,7 +295,10 @@ struct AppSettings: Codable {
         auxiliaryLLMState: AuxiliaryLLMState,
         auxiliaryModelVariant: AuxiliaryModelVariant,
         auxiliaryLastStartFailureReason: String?,
-        auxiliaryStartBackoffUntil: Date?
+        auxiliaryStartBackoffUntil: Date?,
+        runCommandTailLines: Int,
+        runCommandErrorLineCap: Int,
+        runCommandLogRetentionDays: Int
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -296,6 +318,9 @@ struct AppSettings: Codable {
         self.auxiliaryModelVariant = auxiliaryModelVariant
         self.auxiliaryLastStartFailureReason = auxiliaryLastStartFailureReason
         self.auxiliaryStartBackoffUntil = auxiliaryStartBackoffUntil
+        self.runCommandTailLines = runCommandTailLines
+        self.runCommandErrorLineCap = runCommandErrorLineCap
+        self.runCommandLogRetentionDays = runCommandLogRetentionDays
     }
 
     init(from decoder: Decoder) throws {
@@ -355,6 +380,18 @@ struct AppSettings: Codable {
         auxiliaryLastStartFailureReason = (rawFailureReason?.isEmpty ?? true) ? nil : rawFailureReason
         auxiliaryStartBackoffUntil = (try? c.decodeIfPresent(Date.self, forKey: .auxiliaryStartBackoffUntil))
             .flatMap { $0 }
+        // run_command の出力調整ノブ。暴走値 (負数 / 0 / 過大) を sane 範囲に
+        // クランプして、labeled 結果が空になったり外側 16KB cap を超えたりしない
+        // ように守る。
+        let rawTailLines = (try? c.decodeIfPresent(Int.self, forKey: .runCommandTailLines))
+            .flatMap { $0 } ?? Self.defaultRunCommandTailLines
+        runCommandTailLines = min(max(rawTailLines, 0), 500)
+        let rawErrorLineCap = (try? c.decodeIfPresent(Int.self, forKey: .runCommandErrorLineCap))
+            .flatMap { $0 } ?? Self.defaultRunCommandErrorLineCap
+        runCommandErrorLineCap = min(max(rawErrorLineCap, 0), 100)
+        let rawRetentionDays = (try? c.decodeIfPresent(Int.self, forKey: .runCommandLogRetentionDays))
+            .flatMap { $0 } ?? Self.defaultRunCommandLogRetentionDays
+        runCommandLogRetentionDays = min(max(rawRetentionDays, 0), 365)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -376,5 +413,8 @@ struct AppSettings: Codable {
         case auxiliaryModelVariant = "auxiliary_model_variant"
         case auxiliaryLastStartFailureReason = "auxiliary_last_start_failure_reason"
         case auxiliaryStartBackoffUntil = "auxiliary_start_backoff_until"
+        case runCommandTailLines = "run_command_tail_lines"
+        case runCommandErrorLineCap = "run_command_error_line_cap"
+        case runCommandLogRetentionDays = "run_command_log_retention_days"
     }
 }
