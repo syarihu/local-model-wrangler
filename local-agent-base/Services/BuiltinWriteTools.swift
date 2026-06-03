@@ -1631,7 +1631,7 @@ enum BuiltinWriteTools {
                   let m = vals.contentModificationDate else { return nil }
             return (url, m)
         }
-        let retentionInterval = TimeInterval(retentionDays) * 86_400
+        let retentionInterval = TimeInterval(retentionDays) * 86400
         for item in withDates {
             let age = now.timeIntervalSince(item.mtime)
             guard age > runCommandLogMinPruneAgeSec else { continue }
@@ -1643,7 +1643,7 @@ enum BuiltinWriteTools {
         let sorted = withDates.sorted { $0.mtime > $1.mtime }
         if sorted.count > runCommandLogCountCap {
             for item in sorted[runCommandLogCountCap...]
-            where now.timeIntervalSince(item.mtime) > runCommandLogMinPruneAgeSec {
+                where now.timeIntervalSince(item.mtime) > runCommandLogMinPruneAgeSec {
                 try? fm.removeItem(at: item.url)
             }
         }
@@ -1751,9 +1751,9 @@ enum BuiltinWriteTools {
         if !coversAll {
             sections.append(
                 "--- full output saved to log_id \(logID) (\(totalLines) lines). "
-                + "If error_lines and tail are not enough, call "
-                + "read_command_log(log_id, filter:\"...\") or "
-                + "read_command_log(log_id, offset, limit) to read more. ---"
+                    + "If error_lines and tail are not enough, call "
+                    + "read_command_log(log_id, filter:\"...\") or "
+                    + "read_command_log(log_id, offset, limit) to read more. ---"
             )
         }
 
@@ -1772,7 +1772,7 @@ enum BuiltinWriteTools {
         var warn: [(Int, String)] = []
         for (idx, line) in lines.enumerated() {
             let s = String(line)
-            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            let range = NSRange(s.startIndex ..< s.endIndex, in: s)
             if runCommandHardErrorRegex.firstMatch(in: s, range: range) != nil {
                 hard.append((idx + 1, s))
             } else if runCommandWarningRegex.firstMatch(in: s, range: range) != nil {
@@ -1859,7 +1859,7 @@ enum BuiltinWriteTools {
             let start = max((offset ?? 1) - 1, 0)
             let count = limit ?? matches.count
             let end = min(start + max(count, 0), matches.count)
-            selected = start < end ? Array(matches[start..<end]) : []
+            selected = start < end ? Array(matches[start ..< end]) : []
             headerLines.append("filter: \"\(filter)\" — \(matches.count) matching lines")
             if matches.isEmpty {
                 headerLines.append("(no lines matched)")
@@ -1870,7 +1870,7 @@ enum BuiltinWriteTools {
             let start = max((offset ?? 1) - 1, 0)
             let count = limit ?? totalLines
             let end = min(start + max(count, 0), totalLines)
-            selected = start < end ? (start..<end).map { ($0 + 1, allLines[$0]) } : []
+            selected = start < end ? (start ..< end).map { ($0 + 1, allLines[$0]) } : []
             if selected.isEmpty {
                 headerLines.append("(offset is past end of log)")
             } else {
