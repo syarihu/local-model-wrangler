@@ -1020,11 +1020,15 @@ enum BuiltinWriteTools {
 
     /// error_lines プレフィルタの 2 階層正規表現。hard-error tier を優先表示し、
     /// 余った予算を warning tier で埋める。`static let` で一度だけコンパイルする。
+    /// 行頭 `e:` / `w:` は Kotlin コンパイラ (Gradle) のエラー / 警告マーカー。
+    /// 本文に error/fail 等の英単語を含まないため、単語マッチだけだと取りこぼす
+    /// (例: `e: Foo.kt:1:1 Argument type mismatch`)。Windows ドライブレター
+    /// (`E:\\path`) との誤爆を避けるため `e:` の直後に空白を要求する。
     private static let runCommandHardErrorRegex = try! NSRegularExpression(
-        pattern: "(?i)\\b(error|errors|failed|failure|fail|exception|fatal|panic|traceback|undefined reference|segmentation fault|assert(ion)? failed)\\b"
+        pattern: "(?i)(^e:\\s|\\b(error|errors|failed|failure|fail|exception|fatal|panic|traceback|undefined reference|segmentation fault|assert(ion)? failed)\\b)"
     )
     private static let runCommandWarningRegex = try! NSRegularExpression(
-        pattern: "(?i)\\b(warning|warnings|warn)\\b"
+        pattern: "(?i)(^w:\\s|\\b(warning|warnings|warn)\\b)"
     )
     /// 承認パネル上部の resolvedCommand は 1 行に圧縮して表示する都合上、
     /// 巨大な command が来ると panel が縦に伸びすぎる。LLM が誤って 10KB の
