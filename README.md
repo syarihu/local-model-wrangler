@@ -1,5 +1,7 @@
 # Local Model Wrangler
 
+<img alt="local-model-wrangler-logo" src="docs/images/local-model-wrangler-logo.png" />
+
 ローカルLLM (llama.cpp / MLX) を起動・管理し、内蔵チャットで自分のコードベースを探索できる macOS メニューバーアプリです。
 
 ## 機能
