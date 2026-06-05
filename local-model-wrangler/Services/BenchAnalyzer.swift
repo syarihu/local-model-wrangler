@@ -1,14 +1,17 @@
 import Foundation
 
-/// `bench/analyze.sh` を Swift で再実装したもの。集計結果を文字列で返し、ファイル
-/// にも書き出す。jq + bash に依存しない分、アプリ単体で完結する利点がある (= 配布先
-/// 環境に jq がなくても動く)。出力フォーマットは analyze.sh と一致させて、CLI と
-/// ボタン経路のどちらで集計しても同じレポートが得られるようにしてある。
+/// A Swift reimplementation of `bench/analyze.sh`. Returns the aggregated
+/// result as a string and also writes it to a file. By not depending on
+/// jq + bash, it is self-contained in the app (= works even where the
+/// distribution target has no jq). The output format matches analyze.sh so
+/// that aggregating via either the CLI or the button path yields the same
+/// report.
 ///
-/// メソッドはあえて `nonisolated` (actor isolation を持たない) にしてあり、
-/// `BenchRunnerService` が `await` で呼ぶと自動的に MainActor の外へ逃げる。
-/// `agent.jsonl` が数 MB〜十数 MB に育っているケースでも、UI スレッドを止めずに
-/// ファイル I/O + 集計を裏で回せる。
+/// The methods are deliberately `nonisolated` (no actor isolation), so when
+/// `BenchRunnerService` calls them with `await` they automatically run off the
+/// MainActor. Even when `agent.jsonl` has grown to several to tens of MB, the
+/// file I/O + aggregation can run in the background without stalling the UI
+/// thread.
 enum BenchAnalyzer {
     struct RunSummary {
         let turnID: String
@@ -24,9 +27,10 @@ enum BenchAnalyzer {
         let nudgeRounds: Int
     }
 
-    /// `analyzeAndWrite` の結果。出力ファイル URL と、`expectedRuns` との不一致が
-    /// あったかどうかを返す。呼び出し側 (BenchRunnerService) は不一致時にレポート
-    /// 文面 (`WARNING: ...`) だけでなく `lastError` 経路でも UI に通知する。
+    /// The result of `analyzeAndWrite`. Returns the output file URL and whether
+    /// there was a mismatch against `expectedRuns`. The caller
+    /// (BenchRunnerService) notifies the UI on mismatch not only via the report
+    /// text (`WARNING: ...`) but also through the `lastError` path.
     struct Result {
         let outURL: URL
         let observedRuns: Int
@@ -37,11 +41,13 @@ enum BenchAnalyzer {
         }
     }
 
-    /// 集計してテキストファイルに保存。戻り値は出力ファイルの URL + 観測 run 数。
-    /// `benchRunID` を渡すとその run_id 一致のイベントだけを集計対象にする
-    /// (= 同じ slug でも過去ベンチの累積を切り落とす境界)。`expectedRuns` を
-    /// 渡すと、実 run 数との不一致を warning ヘッダとしてレポートに記録する。
-    /// `baseDirectoryURL` は呼び出し側で MainActor から resolve して渡す。
+    /// Aggregates and saves to a text file. Returns the output file URL +
+    /// observed run count. Passing `benchRunID` restricts aggregation to events
+    /// matching that run_id (= a boundary that cuts off the accumulation of
+    /// past benches even under the same slug). Passing `expectedRuns` records
+    /// any mismatch against the actual run count as a warning header in the
+    /// report. `baseDirectoryURL` is resolved by the caller on the MainActor
+    /// and passed in.
     @discardableResult
     static func analyzeAndWrite(
         slug: String,
@@ -54,10 +60,11 @@ enum BenchAnalyzer {
             .appendingPathComponent("logs", isDirectory: true)
             .appendingPathComponent("agent.jsonl")
         let runs = try analyze(slug: slug, benchRunID: benchRunID, logURL: logURL)
-        // parseEvents は cancel を検知すると `[]` を返してくるが、それを「対象
-        // 0 件」エラーに変換すると UI が「失敗」alert を出してしまう。empty
-        // 判定より先に cancel 状態を再確認して、cancel 経路は CancellationError
-        // で親 Task に素直に伝播させる。
+        // parseEvents returns `[]` when it detects cancellation, but turning
+        // that into a "0 targets" error would make the UI show a "failure"
+        // alert. Re-check the cancellation state before the empty check so the
+        // cancel path propagates cleanly to the parent Task as a
+        // CancellationError.
         try Task.checkCancellation()
         if runs.isEmpty {
             throw NSError(
@@ -115,11 +122,11 @@ enum BenchAnalyzer {
     ) -> [[String: Any]] {
         var out: [[String: Any]] = []
         let runIDString = benchRunID?.uuidString
-        // ベンチを cancel した時に巨大 jsonl の行ループ途中でも抜けられるように、
-        // 一定行ごとに `Task.isCancelled` を見る。`enumerateLines` の closure からは
-        // throw できないので boolean フラグで抜ける。1024 行間隔は I/O bound な
-        // ループ内のオーバーヘッドを意識しつつ、cancel 応答性 (= 数十 ms 単位) を
-        // 保つトレードオフ。
+        // Check `Task.isCancelled` every so many lines so a bench cancel can
+        // break out mid-loop even over a huge jsonl. `enumerateLines`' closure
+        // can't throw, so we bail via a boolean flag. The 1024-line interval is
+        // a trade-off that keeps overhead low in this I/O-bound loop while
+        // preserving cancel responsiveness (= tens-of-ms granularity).
         var lineIndex = 0
         var cancelled = false
         text.enumerateLines { line, stop in
@@ -135,8 +142,8 @@ enum BenchAnalyzer {
             else { return }
             guard (obj["kind"] as? String) == "stream_round",
                   (obj["bench_slug"] as? String) == slug else { return }
-            // run_id 指定があれば一致するもののみ。指定無しの場合は slug 単独
-            // フィルタ (= 旧来の analyze.sh 互換動作) にフォールバック。
+            // If a run_id is specified, keep only matching ones. Without one,
+            // fall back to slug-only filtering (= the legacy analyze.sh behavior).
             if let want = runIDString {
                 guard (obj["bench_run_id"] as? String) == want else { return }
             }
@@ -150,9 +157,9 @@ enum BenchAnalyzer {
 
     private static func summarize(events: [[String: Any]]) -> [RunSummary] {
         let groups = Dictionary(grouping: events) { ($0["turn_id"] as? String) ?? "" }
-        // analyze.sh は jq の `group_by(.turn_id)` でソートされた turn_id 順に並ぶ。
-        // BenchAnalyzer の出力をスクリプト版と diff 可能にするため、同じく
-        // turn_id (= UUID 文字列) の昇順で並べる。
+        // analyze.sh orders by turn_id sorted via jq's `group_by(.turn_id)`.
+        // To keep BenchAnalyzer's output diffable against the script version,
+        // sort the same way: ascending by turn_id (= UUID string).
         let sortedKeys = groups.keys.sorted()
         return sortedKeys.compactMap { key -> RunSummary? in
             guard let group = groups[key], !group.isEmpty else { return nil }
@@ -161,7 +168,7 @@ enum BenchAnalyzer {
             let sorted = ttfts.sorted()
             let count = sorted.count
             let median = count >= 1 ? sorted[count / 2] : 0
-            // p95 = ceil(0.95 * count) - 1: count<10 では実質 max 付近 (補間する母数が無い)。
+            // p95 = ceil(0.95 * count) - 1: for count<10 this lands near max (no sample size to interpolate).
             let p95: Int = count >= 1 ? sorted[((count * 95 + 99) / 100) - 1] : 0
             let maxValue = sorted.last ?? 0
             let spikes = ttfts.filter { $0 > 30000 }.count
@@ -198,8 +205,9 @@ enum BenchAnalyzer {
         lines.append("== bench_slug: \(slug) ==")
         lines.append("log: \(logURL.path)")
         if let expected = expectedRuns, expected != runs.count {
-            // run の取りこぼしは「集計が静かにずれる」事故を生むので、レポート
-            // 冒頭で目立つ警告として残す。UI 側は別経路 (lastError) でも知らせる。
+            // A dropped run causes a "silently skewed aggregate" accident, so
+            // leave a prominent warning at the top of the report. The UI also
+            // signals it via a separate path (lastError).
             lines.append("WARNING: expected \(expected) runs, observed \(runs.count) (一部 run が JSONL に書かれていない可能性)")
         }
         lines.append("")
@@ -247,10 +255,10 @@ enum BenchAnalyzer {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// jq 互換の数値文字列化。jq は整数値を `5` のように小数なしで出力するが、
-    /// Swift の `String(Double)` はデフォルト `5.0` を出すのでそのままだと
-    /// analyze.sh と diff が出る。値が整数なら整数表記、そうでなければ最大限
-    /// 簡潔な小数表記 (`%g`) を使う。
+    /// jq-compatible number stringification. jq prints integer values without
+    /// a fraction (like `5`), but Swift's `String(Double)` defaults to `5.0`,
+    /// which would diff against analyze.sh. Use integer notation when the value
+    /// is integral, otherwise the most compact decimal notation (`%g`).
     private static func formatJqNumber(_ value: Double) -> String {
         if value == value.rounded() {
             return String(Int(value))

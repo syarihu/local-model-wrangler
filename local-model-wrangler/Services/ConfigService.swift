@@ -117,7 +117,7 @@ class ConfigService: ObservableObject {
 
     @discardableResult
     func addModel(id: String, model: ModelConfig) -> Bool {
-        // 不変条件: dict キーと ModelConfig.id は常に一致させる。
+        // Invariant: the dict key and ModelConfig.id must always match.
         var m = model
         m.id = id
         let snapshot = config.models
@@ -135,8 +135,8 @@ class ConfigService: ObservableObject {
         let snapshotSelectedID = selectedModelID
         config.models.removeValue(forKey: id)
         if selectedModelID == id {
-            // selectModel 経由で UserDefaults まで一貫して書き換える。
-            // (nil を渡したケースでもキー削除されるようになっている)
+            // Go through selectModel to rewrite UserDefaults consistently.
+            // (Passing nil also removes the key.)
             selectModel(config.models.keys.sorted().first)
         }
         if !save() {
@@ -149,13 +149,13 @@ class ConfigService: ObservableObject {
         return true
     }
 
-    /// 成功時のみ新 ID を返す。保存失敗時はメモリ状態を巻き戻して `nil` を返す。
+    /// Returns the new ID only on success. On save failure, rolls back the in-memory state and returns `nil`.
     func duplicateModel(id: String) -> String? {
         guard let original = config.models[id] else { return nil }
         var newModel = original
         newModel.name = "\(original.name) (コピー)"
         let newID = "\(id)_copy_\(Int(Date().timeIntervalSince1970))"
-        // 不変条件: dict キーと ModelConfig.id は常に一致させる。
+        // Invariant: the dict key and ModelConfig.id must always match.
         newModel.id = newID
         let snapshot = config.models
         config.models[newID] = newModel

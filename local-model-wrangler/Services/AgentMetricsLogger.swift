@@ -18,11 +18,12 @@ final class AgentMetricsLogger: ObservableObject {
     /// cover several turns of conversation without bloating the SwiftUI tree.
     let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 500)
 
-    /// `BenchRunnerService` がベンチ実行中だけ立てる、その実行単位を識別する ID。
-    /// `bench_slug` は同じ slug の過去 run と区別がつかないので、`stream_round` の
-    /// JSONL に `bench_run_id` を併記して、`BenchAnalyzer` が「今回のボタン経路で
-    /// 出した run だけ」を切り出せるようにする。process-local な値で disk
-    /// hot-reload は不要 (ベンチ駆動と同じプロセス内で完結)。
+    /// ID identifying a single bench-execution unit, set by `BenchRunnerService`
+    /// only while a bench is running. Since `bench_slug` cannot be distinguished
+    /// from a past run with the same slug, we also write `bench_run_id` in the
+    /// `stream_round` JSONL so `BenchAnalyzer` can isolate "only the runs emitted
+    /// via this button path". A process-local value, so disk hot-reload is
+    /// unnecessary (it completes within the same process as the bench driver).
     var currentBenchRunID: UUID?
 
     private let fileWriteQueue = DispatchQueue(
@@ -65,8 +66,9 @@ final class AgentMetricsLogger: ObservableObject {
         let now = Date()
         let truncFlag = truncated ? " [TRUNC]" : ""
         let suppressedFlag = suppressedReason.map { " [SUPPRESSED:\($0)]" } ?? ""
-        // 抑止イベントは「機械的にスキップ」したもので「ツールが Error を返した」
-        // のとは原因が違うので、表示でも別マーカーにして混同を避ける。
+        // A suppression event is something "mechanically skipped", different in
+        // cause from "the tool returned an Error", so use a separate marker in
+        // the display to avoid confusion.
         let errFlag = (isError && suppressedReason == nil) ? " [ERR]" : ""
         let display = "\(timeFormatter.string(from: now)) [tool] \(toolName) "
             + "in=\(inputBytes)B out=\(outputBytes)B \(durationMs)ms\(truncFlag)\(errFlag)\(suppressedFlag)"
@@ -89,8 +91,9 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// コード Auto-RAG の skip 理由分類。`code_auto_rag_injected` イベントが
-    /// 出ない理由を後段で `turn_summary` と突き合わせるためのキー。
+    /// Classification of code Auto-RAG skip reasons. A key for later
+    /// cross-referencing against `turn_summary` to see why a
+    /// `code_auto_rag_injected` event was not emitted.
     enum CodeAutoRAGSkipReason: String {
         case featureDisabled = "feature_disabled"
         case noTargets = "no_targets"
@@ -100,13 +103,13 @@ final class AgentMetricsLogger: ObservableObject {
         case emptyUserMessage = "empty_user_message"
         case noSession = "no_session"
         case searchError = "search_error"
-        /// 検索結果は出たが char limit で 1 件も入らなかった場合。
+        /// Search results were returned but none fit within the char limit.
         case truncatedToZero = "truncated_to_zero"
     }
 
-    /// `buildCodeAutoRAGPreassembly` が早期 return した理由を記録する。
-    /// turn_summary と突き合わせると「どの skip 理由でどれくらいラウンドが
-    /// 増えてるか」が見える。
+    /// Records why `buildCodeAutoRAGPreassembly` early-returned. Cross-referenced
+    /// with turn_summary, it shows "how many extra rounds each skip reason
+    /// causes".
     func logCodeAutoRAGSkipped(turnID: UUID, reason: CodeAutoRAGSkipReason, detail: String? = nil) {
         let now = Date()
         var parts = [
@@ -127,14 +130,15 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// 各ターン開始時のコード Auto-RAG 注入結果を記録する。何件のチャンクが
-    /// どれくらいの長さで注入されたか、ヒットゼロで skip されたかを後段で
-    /// 集計するためのフック。`exit_reason` / `last_finish_reason` と関連付け
-    /// 可能な turnID 紐付き。
-    /// `isFallback` は「通常の char limit に乗らなかったので、トップ 1 件を頭から
-    /// 切り詰めて注入した救済モード」フラグ。`truncated_to_zero` で完全 skip して
-    /// しまうケースを救うための仕組みで、後段で「fallback がどれくらい発火してるか」
-    /// を集計してチャンクサイズ / cap の調整シグナルにする。
+    /// Records the code Auto-RAG injection result at the start of each turn. A
+    /// hook for later aggregation of how many chunks were injected at what
+    /// length, or whether it was skipped with zero hits. Tied to turnID so it
+    /// can be correlated with `exit_reason` / `last_finish_reason`.
+    /// `isFallback` flags the "rescue mode where the top 1 item was truncated
+    /// from the head and injected because it did not fit the normal char limit".
+    /// It is a mechanism to rescue cases that would be fully skipped via
+    /// `truncated_to_zero`; later aggregating "how often fallback fires" serves
+    /// as a signal for tuning chunk size / cap.
     func logCodeAutoRAGInjected(
         turnID: UUID,
         chunkCount: Int,
@@ -170,12 +174,14 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// 「空応答 + finish_reason=stop」を検出して自動再開した事実を記録する。
-    /// agent loop が tool を 1 回でも走らせた後にモデルが何も返さず止まるパターンを
-    /// 救済するための retry をトリガしたタイミングで呼ぶ。再現頻度を後段で計測し、
-    /// プロンプト改善 / モデル評価のシグナルにする。
-    /// `retryEventID` は同じ retry サイクルの `_resolved` イベントと突き合わせ
-    /// できる UUID。`triggerRound` は `_resolved` 側のキー名と揃えてある。
+    /// Records the fact that an auto-resume was triggered after detecting
+    /// "empty response + finish_reason=stop". Called at the moment a retry is
+    /// triggered to rescue the pattern where the model stops returning anything
+    /// after the agent loop ran a tool at least once. The recurrence frequency
+    /// is measured later as a signal for prompt improvement / model evaluation.
+    /// `retryEventID` is a UUID for matching against the `_resolved` event of the
+    /// same retry cycle. `triggerRound` is aligned with the key name on the
+    /// `_resolved` side.
     func logEmptyResponseAutoRetry(
         turnID: UUID,
         retryEventID: UUID,
@@ -195,18 +201,20 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// auto-retry が turn 終了時にどう着地したかを記録する。`logEmptyResponseAutoRetry`
-    /// で発火だけ捕えていた状態に対して、復帰の有無 (final_answer / empty_again /
-    /// cancelled / error / max_rounds) を後段で集計可能にするための対サイドイベント。
+    /// Records how an auto-retry landed at turn end. A counterpart event to
+    /// `logEmptyResponseAutoRetry`, which only captured the firing, so the
+    /// recovery outcome (final_answer / empty_again / cancelled / error /
+    /// max_rounds) can be aggregated later.
     ///
-    /// `retryEventID` は発火側 (`empty_response_auto_retry`) と共通で、両イベントを
-    /// turn を跨いだ集計でも 1:1 に join できる。`retryRecovered` は「retry 自身が
-    /// 機能したか」を outcome (turn 終了経路) と独立して表す。`outcome == .maxRounds`
-    /// でも `retryRecovered == true` なら「retry は復帰したが loop が長く回って
-    /// 上限到達」と判別できる。
-    /// `resolvedRound` は `nil` のまま渡される場合がある (cancel / maxRounds で
-    /// 復帰 round が一度も開始されなかった等) — その時は JSONL から `resolved_round`
-    /// キー自体を省略して「未開始」を明示する。
+    /// `retryEventID` is shared with the firing side
+    /// (`empty_response_auto_retry`) so both events can be joined 1:1 even in
+    /// cross-turn aggregation. `retryRecovered` represents "whether the retry
+    /// itself worked" independent of the outcome (turn-end path). Even with
+    /// `outcome == .maxRounds`, if `retryRecovered == true` we can tell "the
+    /// retry recovered but the loop ran long and hit the limit".
+    /// `resolvedRound` may be passed as `nil` (e.g. cancel / maxRounds where the
+    /// recovery round never even started) — in that case the `resolved_round`
+    /// key itself is omitted from the JSONL to make "not started" explicit.
     func logEmptyResponseAutoRetryResolved(
         turnID: UUID,
         retryEventID: UUID,
@@ -247,14 +255,16 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// Mutating ツール (Write / Edit / git_commit) の成功時、または保守的に
-    /// mutation 扱いした失敗時に per-turn dedup 履歴を全クリアした事実を記録
-    /// する。後段で「clear 直後に抑止が来たか」「clear 頻度が異常に高くないか」
-    /// 「保守的 clear のうち precondition だけで実害ゼロだった割合」を集計
-    /// できるようにするためのフック。
-    /// `wasError` は「成功 clear」と「保守的 error clear」を 1 ビットで分ける
-    /// フラグ、`reason` は error clear の細分類 (例: `precondition_failed`
-    /// / `user_rejected` / `commit_failed_after_possible_mutation`)。
+    /// Records the fact that the per-turn dedup history was fully cleared, on
+    /// success of a mutating tool (Write / Edit / git_commit) or on a failure
+    /// conservatively treated as a mutation. A hook for later aggregation of
+    /// "whether suppression came right after a clear", "whether clear frequency
+    /// is abnormally high", and "the fraction of conservative clears that were
+    /// precondition-only with zero actual harm".
+    /// `wasError` is a flag separating "success clear" and "conservative error
+    /// clear" in one bit; `reason` is the sub-classification of an error clear
+    /// (e.g. `precondition_failed` / `user_rejected` /
+    /// `commit_failed_after_possible_mutation`).
     func logToolHistoryCleared(
         turnID: UUID,
         byToolName: String,
@@ -283,18 +293,20 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// ターン終了経路の分類。`rounds` だけでは「上限到達」と「30 回目で空応答が
-    /// 来て早期 return」が判別できなかったので、明示的に出すようにした。
+    /// Classification of turn-end paths. `rounds` alone could not distinguish
+    /// "hit the limit" from "got an empty response on the 30th round and
+    /// early-returned", so we emit this explicitly.
     enum TurnExitReason: String {
-        /// `while rounds < maxToolRounds` の境界で抜けた (= 上限到達)。
+        /// Exited at the `while rounds < maxToolRounds` boundary (= hit limit).
         case maxRounds = "max_rounds"
-        /// モデルが tool 呼び出しではなくテキストで最終回答を返した正常終了。
+        /// Normal end where the model returned a final answer as text rather than
+        /// a tool call.
         case finalAnswer = "final_answer"
-        /// モデルが何も返さなかった (content="" && tool_calls=[])。
+        /// The model returned nothing (content="" && tool_calls=[]).
         case emptyResponse = "empty_response"
-        /// SSE / HTTP 由来の通信エラー。
+        /// Communication error originating from SSE / HTTP.
         case streamError = "stream_error"
-        /// `cancelStreaming()` 等でキャンセルされた。
+        /// Cancelled via `cancelStreaming()` etc.
         case cancelled
     }
 
@@ -338,9 +350,10 @@ final class AgentMetricsLogger: ObservableObject {
             "final_answer_chars": finalAnswerChars
         ]
         if let lastFinishReason {
-            // 最後のラウンドで llama-server が返した `finish_reason`
-            // (`stop` / `length` / `tool_calls` 等)。`exit_reason: empty_response`
-            // と組み合わせて「context length 切り捨て」「stop で打ち切り」を判別。
+            // The `finish_reason` llama-server returned on the last round
+            // (`stop` / `length` / `tool_calls` etc.). Combined with
+            // `exit_reason: empty_response`, distinguishes "context-length
+            // truncation" from "cut off at stop".
             payload["last_finish_reason"] = lastFinishReason
         }
         if let totalContextTokens {
@@ -352,13 +365,13 @@ final class AgentMetricsLogger: ObservableObject {
         appendJSONL(payload: payload)
     }
 
-    /// 1 ラウンド分のストリーム計測。`logTurnSummary` がターン全体の集計なのに対し、
-    /// こちらは 1 回の `streamOnce` 呼び出しに紐づくサンプル。
-    /// PoC #1 (動的ツールロード) で「ツール定義の長さが prompt processing 時間に
-    /// どれだけ効いているか」を `tools_bytes` × `first_byte_ms` で相関分析するため
-    /// に追加した。`prompt_bytes` はリクエスト body 全体 (messages + tools) の
-    /// バイト数で、prompt cache の hit/miss 判定にも使える (round 2+ で急に減れば
-    /// cache hit、変わらなければ cache miss)。
+    /// Stream measurement for one round. Whereas `logTurnSummary` aggregates the
+    /// whole turn, this is a sample tied to a single `streamOnce` call. Added to
+    /// correlate "how much the tool-definition length affects prompt processing
+    /// time" via `tools_bytes` × `first_byte_ms` in PoC #1 (dynamic tool
+    /// loading). `prompt_bytes` is the byte count of the whole request body
+    /// (messages + tools) and can also be used to judge prompt cache hit/miss
+    /// (if it drops sharply on round 2+, cache hit; if unchanged, cache miss).
     func logStreamRound(
         turnID: UUID,
         round: Int,
@@ -404,62 +417,71 @@ final class AgentMetricsLogger: ObservableObject {
             "tools_count": toolsCount,
             "tools_bytes": toolsBytes,
             "prompt_bytes": promptBytes,
-            // 「override 込みの user msg バイト数」 - 「原文 user msg バイト数」 で
-            // 算出した overhead。ラッパー (`[TURN-LOCAL CONTEXT]\n...\n[END
-            // CONTEXT]\n\n`) のバイトも含むので「純粋な preassembly text 長」
-            // とは少しズレる。命名でそのことを明示する。
+            // Overhead computed as "user msg byte count incl. override" - "raw
+            // user msg byte count". It also includes the wrapper bytes
+            // (`[TURN-LOCAL CONTEXT]\n...\n[END CONTEXT]\n\n`), so it slightly
+            // diverges from "pure preassembly text length". The name makes that
+            // explicit.
             "preassembly_payload_overhead_bytes": preassemblyPayloadOverheadBytes,
-            // 直近 user msg の原文 (override 適用前) サイズ。
+            // Size of the latest user msg's original text (before override).
             "user_bytes": userBytes,
-            // この round の payload に含まれる tool result の合計バイト。
-            // turn 内累積したツール出力の重さを見るのに使う。
+            // Total bytes of tool results contained in this round's payload.
+            // Used to see the weight of tool output accumulated within the turn.
             "tool_result_bytes_total": toolResultBytesTotal,
-            // 履歴末尾にある tool message 1 件の content バイト。**直前 round で
-            // 生成された tool result とは限らない** (履歴中の最後の `.tool` を見るだけ
-            // で、最新 round が tool 呼び出しを含まない場合は前 round のものを指す)。
-            // 巨大 tool result が prefix を直接膨らませてるかの即値として使う。
+            // Content bytes of the single tool message at the tail of history.
+            // **Not necessarily the tool result generated in the immediately
+            // preceding round** (it just looks at the last `.tool` in history, so
+            // if the latest round contains no tool call it points to the previous
+            // round's). Used as an immediate value for whether a huge tool result
+            // is directly bloating the prefix.
             "last_tool_result_bytes": lastToolResultBytes,
             "message_count": messageCount,
-            // dropLast 後・空 assistant 除外後に実際 payload に載った件数。
-            // session.messages 全体 (`message_count`) との差分で「除外/落下が
-            // 何件あったか」が分かる。
+            // Count actually placed in the payload after dropLast and after
+            // excluding empty assistants. The delta from the whole
+            // session.messages (`message_count`) reveals "how many were
+            // excluded/dropped".
             "payload_message_count": payloadMessageCount,
-            // sortedKeys で正規化した payload (= bodyData) の SHA-256 short hash。
-            // 隣接 round 間で diff したいときの全体一致判定用。
+            // SHA-256 short hash of the sortedKeys-normalized payload (=
+            // bodyData). For whole-payload match checks when diffing adjacent
+            // rounds.
             "payload_hash": payloadHash,
-            // payload に乗った各メッセージの per-message digest (計測用)。
-            // 隣接 round で hash 列が食い違う最初の index を見れば cache prefix
-            // divergence の発生位置と成分が即座に分かる。
+            // Per-message digest of each message placed in the payload (for
+            // measurement). Looking at the first index where the hash sequence
+            // diverges between adjacent rounds immediately reveals where and in
+            // what component cache prefix divergence occurred.
             "payload_messages": payloadMessages,
-            // empty_response auto-retry の nudge が末尾に乗ってるか。
+            // Whether the empty_response auto-retry nudge is at the tail.
             "nudge_present": nudgePresent
         ]
         if let firstByteMs {
             payload["first_byte_ms"] = firstByteMs
         }
-        // ベンチマーク run のタグ。`AppSettings.benchSlug` が設定されてる時だけ
-        // 乗せる。jq で `select(.bench_slug == "bench-shallow")` でフィルタする
-        // 想定。user payload に混ぜると `user_bytes` を汚すので別フィールド経路。
-        // 毎ラウンド disk から再読込するのは「アプリ再起動なしで slug を切り替え
-        // たい」要件のため (再起動すると llama-server も再起動して warmup の
-        // KV cache が消える)。settings.yaml は数百バイトで read コストは無視可能。
-        // bench_slug の解決順は runtime channel 優先 → disk フォールバック。
-        //   1) `BenchRunnerService.activeBenchSlug` が立っていればそれを採用。
-        //      = アプリ内ボタン経由のベンチが正規の slug を持っている状態。
-        //   2) nil なら従来どおり `settings.yaml` の `bench_slug` を見る。
-        //      = `yq -i '.bench_slug = "..."'` などの CLI 経路フォールバック。
-        // この優先順により、BenchRunner 終了時 (cleanup) に disk write が失敗して
-        // 古い slug が disk に残ったままでも、runtime 値が `defer` で nil に
-        // クリアされていれば誤タグ付けが起きない。
+        // Tag for the benchmark run. Attached only when `AppSettings.benchSlug`
+        // is set. Intended to be filtered with jq via
+        // `select(.bench_slug == "bench-shallow")`. Kept on a separate field
+        // path because mixing it into the user payload would pollute
+        // `user_bytes`. Re-reading from disk every round is for the requirement
+        // "switch slug without restarting the app" (a restart also restarts
+        // llama-server and loses the warmup KV cache). settings.yaml is a few
+        // hundred bytes, so the read cost is negligible.
+        // bench_slug resolution order: runtime channel first → disk fallback.
+        //   1) If `BenchRunnerService.activeBenchSlug` is set, adopt it.
+        //      = the in-app button-driven bench holds the canonical slug.
+        //   2) If nil, look at `settings.yaml`'s `bench_slug` as before.
+        //      = CLI-path fallback such as `yq -i '.bench_slug = "..."'`.
+        // This ordering means that even if a disk write fails at BenchRunner end
+        // (cleanup) and a stale slug remains on disk, no mis-tagging occurs as
+        // long as the runtime value was cleared to nil via `defer`.
         AppSettingsService.shared.reloadBenchSlugFromDisk()
         let runtimeSlug = BenchRunnerService.shared.activeBenchSlug
         let diskSlug = AppSettingsService.shared.settings.benchSlug
         if let slug = runtimeSlug ?? diskSlug, !slug.isEmpty {
             payload["bench_slug"] = slug
         }
-        // `bench_run_id` は BenchRunnerService.start で発行・終了 / cancel / error
-        // 全経路でクリアされる。slug と組で見れば、ベンチ実行 1 回ぶんを過去 run
-        // から切り出せる (= BenchAnalyzer の集計境界)。
+        // `bench_run_id` is issued in BenchRunnerService.start and cleared on all
+        // end / cancel / error paths. Viewed together with slug, it isolates a
+        // single bench execution from past runs (= BenchAnalyzer's aggregation
+        // boundary).
         if let runID = currentBenchRunID {
             payload["bench_run_id"] = runID.uuidString
         }

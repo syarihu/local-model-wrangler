@@ -7,9 +7,10 @@ class MCPServerManager: ObservableObject {
     @Published var serverStatuses: [String: ServerStatus] = [:]
     @Published var lastError: String?
 
-    /// repoID 毎のログを `logStorage` 側で publish する。`ServerManagementView` の
-    /// 親はカード配置のために `serverStatuses` だけを購読すれば済むようにし、
-    /// ログ更新は LogPanel の MCP コンテンツや EditSheet だけが購読する。
+    /// Per-repoID logs are published via `logStorage`, so the
+    /// `ServerManagementView` parent only needs to subscribe to
+    /// `serverStatuses` for card layout, while log updates are subscribed only
+    /// by the LogPanel's MCP content and the EditSheet.
     let logStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
 
     private var processes: [String: Process] = [:]
@@ -161,7 +162,7 @@ class MCPServerManager: ObservableObject {
         }
     }
 
-    /// 同期版 — `applicationWillTerminate` で全 MCP サーバーを確実に落とす。
+    /// Synchronous version, to reliably stop all MCP servers in `applicationWillTerminate`.
     func stopAllSync(timeout: TimeInterval = 2.0) {
         let count = max(processes.count, 1)
         let perProc = max(timeout / Double(count), 0.3)

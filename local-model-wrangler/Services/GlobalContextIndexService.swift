@@ -1,28 +1,30 @@
 import Foundation
 
-/// CLAUDE.md / AGENTS.md などプロジェクト全体に効く指示書を埋め込み index に
-/// して、ユーザープロンプトに関連する箇所だけをその turn の system prompt に
-/// preassembly 注入するサービス。
+/// Service that builds an embedding index of project-wide instruction files
+/// like CLAUDE.md / AGENTS.md and preassembly-injects only the parts relevant
+/// to the user prompt into that turn's system prompt.
 ///
-/// 単純に全文を毎ターン system prompt に乗せるとローカル LLM の限られた
-/// context を食いつぶすので、関連スコア閾値以上のチャンクだけ最小注入する。
+/// Simply putting the whole text in the system prompt every turn would eat up
+/// the local LLM's limited context, so we inject only the minimal set of
+/// chunks above a relevance-score threshold.
 @MainActor
 final class GlobalContextIndexService: ObservableObject {
     static let shared = GlobalContextIndexService()
 
-    /// グローバル (~/.claude/) ファイル群に紐づける固定 UUID。
+    /// Fixed UUID tied to the global (~/.claude/) file set.
     static let globalScopeID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
-    /// 1チャンクあたりの行数 (CLAUDE.md は会話文寄りなのでコードより小さく)。
+    /// Lines per chunk (smaller than for code, since CLAUDE.md is prose-leaning).
     private static let chunkLines = 30
     private static let overlapLines = 5
     private static let maxFileBytes = 200 * 1024
     private static let maxChunkChars = 12 * 1024
     private static let supportedFileNames: [String] = ["CLAUDE.md", "AGENTS.md"]
 
-    /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` 既定の
-    /// `timeoutIntervalForResource` (7 日) だとサーバーが応答を中途で止めたとき
-    /// 実質永久待ちになるので、30 秒で打ち切る。
+    /// A URLSession with timeouts dedicated to the embedding server.
+    /// `URLSession.shared`'s default `timeoutIntervalForResource` (7 days)
+    /// would mean effectively waiting forever if the server stalls mid-response,
+    /// so cut it off at 30 seconds.
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
@@ -62,9 +64,10 @@ final class GlobalContextIndexService: ObservableObject {
         }
     }
 
-    /// SemanticIndexService の save() と同じく、JSON エンコード+書き込みを
-    /// バックグラウンドに逃がす。CLAUDE.md だけならサイズ小さいけど global+多数
-    /// プロジェクトの index がたまるとそれなりに重くなるので念のため対称的に。
+    /// Like SemanticIndexService's save(), offloads JSON encoding + writing to
+    /// the background. CLAUDE.md alone is small, but the index can get fairly
+    /// heavy once global + many projects accumulate, so we mirror the approach
+    /// to be safe.
     private func save() {
         let snapshot = chunks
         let url = storeURL
@@ -97,8 +100,8 @@ final class GlobalContextIndexService: ObservableObject {
 
     // MARK: - Indexing
 
-    /// `~/.claude/CLAUDE.md` と `~/.claude/AGENTS.md` を index する。
-    /// 既に index 済みでも上書きする (再 index)。
+    /// Indexes `~/.claude/CLAUDE.md` and `~/.claude/AGENTS.md`.
+    /// Overwrites even if already indexed (re-index).
     func indexGlobal() async {
         guard !isIndexing else { return }
         guard EmbeddingServerService.shared.status == .running else {
@@ -130,7 +133,7 @@ final class GlobalContextIndexService: ObservableObject {
         save()
     }
 
-    /// `<target.path>/CLAUDE.md` と `.../AGENTS.md` を index する。
+    /// Indexes `<target.path>/CLAUDE.md` and `.../AGENTS.md`.
     func indexTarget(_ target: ExplorationTarget) async {
         guard !isIndexing else { return }
         guard EmbeddingServerService.shared.status == .running else {
@@ -188,8 +191,9 @@ final class GlobalContextIndexService: ObservableObject {
                 lineStart += Self.chunkLines - Self.overlapLines
                 continue
             }
-            // 上限超のチャンクは embedding server をストールさせる可能性があるので
-            // スキップ。CLAUDE.md / AGENTS.md は通常そんなに長くないが念のため。
+            // Skip over-limit chunks since they could stall the embedding
+            // server. CLAUDE.md / AGENTS.md usually aren't that long, but just
+            // in case.
             if chunkText.count > Self.maxChunkChars {
                 lineStart += Self.chunkLines - Self.overlapLines
                 if lineEnd >= lines.count { break }
@@ -214,9 +218,9 @@ final class GlobalContextIndexService: ObservableObject {
 
     // MARK: - Search
 
-    /// 与えられたクエリに対する関連チャンクを返す。`threshold` 未満のチャンクは
-    /// preassembly に値しないので除外する。`allowedTargetIDs` が指定されていれば
-    /// グローバル + そのプロジェクトに限定する。
+    /// Returns chunks relevant to the given query. Chunks below `threshold`
+    /// aren't worth preassembling, so they're excluded. If `allowedTargetIDs`
+    /// is specified, restrict to global + those projects.
     func search(
         query: String,
         topK: Int = 5,

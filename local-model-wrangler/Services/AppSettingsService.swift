@@ -45,11 +45,12 @@ class AppSettingsService: ObservableObject {
     // MARK: - Directory Setup
 
     func ensureDirectoryStructure() {
-        // settings.yaml は固定位置 (`~/.local-model-wrangler/config/settings.yaml`) に
-        // 書くので、その親ディレクトリも必ず作成しておく。base_directory が
-        // ユーザによって変更されても save() の write で先が無いエラーにならないように
-        // するためのガード。settings.baseDirectory が default のままなら同一 URL で
-        // 重複するだけなので冪等。
+        // settings.yaml is written to a fixed location
+        // (`~/.local-model-wrangler/config/settings.yaml`), so always create its
+        // parent directory too. A guard so that even if the user changes
+        // base_directory, save()'s write doesn't fail because the destination
+        // doesn't exist. Idempotent: if settings.baseDirectory is still default it
+        // just duplicates the same URL.
         let dirs = [
             baseDirectoryURL,
             configDirectoryURL,
@@ -79,14 +80,15 @@ class AppSettingsService: ObservableObject {
         PathResolver.settingsURL(for: .default)
     }
 
-    /// `settings.yaml` を再読込して `benchSlug` だけ更新する。ベンチマーク用 slug は
-    /// 「アプリを再起動せずに切り替えたい」要件 (再起動すると llama-server も巻き
-    /// 添えで再起動して KV cache が消え、warmup が無意味になる) があるので、
-    /// `AgentMetricsLogger.logStreamRound` から毎ラウンド呼ばれる前提で「`benchSlug`
-    /// 以外のフィールドには触らない」設計にしている。他フィールド (例:
-    /// `toolBenchmarkMode`) を runtime 反映したくなったら同じパターンで個別追加する。
-    /// 失敗時 (ファイル無い / parse エラー) は黙って no-op にする — 通常運用では
-    /// `benchSlug` を弄らないので毎回読みに行ってもログが汚れないように。
+    /// Reload `settings.yaml` and update only `benchSlug`. The benchmark slug has a
+    /// "switch without restarting the app" requirement (restarting also restarts
+    /// llama-server, wiping the KV cache and making warmup meaningless), so this is
+    /// designed to "touch no fields other than `benchSlug`," assuming it's called
+    /// every round from `AgentMetricsLogger.logStreamRound`. If you later want to
+    /// reflect another field (e.g. `toolBenchmarkMode`) at runtime, add it
+    /// individually with the same pattern. On failure (no file / parse error) it's
+    /// silently a no-op — in normal operation `benchSlug` isn't touched, so reading
+    /// every time doesn't pollute logs.
     func reloadBenchSlugFromDisk() {
         let url = settingsFileURL
         guard fm.fileExists(atPath: url.path),
@@ -98,13 +100,15 @@ class AppSettingsService: ObservableObject {
         }
     }
 
-    /// `run_command` の出力調整ノブ (`run_command_tail_lines` /
-    /// `run_command_error_line_cap` / `run_command_log_retention_days`) だけを
-    /// disk から読み直して in-memory に反映する。bench 中に `yq` で閾値を A/B
-    /// しても **アプリ (= llama-server) を再起動せずに** 次回 run_command から効く
-    /// ようにするための専用フロー。`reloadBenchSlugFromDisk` と同じく他フィールドは
-    /// 触らず、失敗時 (ファイル無い / parse エラー) は黙って no-op にする。
-    /// `run_command` は高頻度ツールではないので呼び出しごとの disk 読みで十分軽い。
+    /// Re-read only the `run_command` output-tuning knobs
+    /// (`run_command_tail_lines` / `run_command_error_line_cap` /
+    /// `run_command_log_retention_days`) from disk and reflect them in memory. A
+    /// dedicated flow so that A/B-ing the thresholds with `yq` during a bench takes
+    /// effect from the next run_command **without restarting the app
+    /// (= llama-server)**. Like `reloadBenchSlugFromDisk`, it touches no other
+    /// fields and is a silent no-op on failure (no file / parse error).
+    /// `run_command` isn't a high-frequency tool, so a per-call disk read is light
+    /// enough.
     func reloadRunCommandCapsFromDisk() {
         let url = settingsFileURL
         guard fm.fileExists(atPath: url.path),
@@ -122,39 +126,41 @@ class AppSettingsService: ObservableObject {
         }
     }
 
-    /// `bench_slug` だけを `settings.yaml` に書き込む。`save()` で全フィールドを
-    /// 再エンコードすると、ユーザーが裏で `yq` 等で編集した別フィールド (例:
-    /// `tool_benchmark_mode` / `max_tool_rounds`) を in-memory snapshot で
-    /// 静かに巻き戻す事故が起きる。BenchRunnerService から呼ばれる頻度の高い
-    /// 経路なので、ここだけは「disk から最新を読み直して `bench_slug` のみ
-    /// 差し替えて書き戻す」専用フローにする。in-memory の `settings.benchSlug`
-    /// も同期更新する。
+    /// Write only `bench_slug` to `settings.yaml`. Re-encoding all fields via
+    /// `save()` can quietly revert other fields the user edited out-of-band (via
+    /// `yq` etc., e.g. `tool_benchmark_mode` / `max_tool_rounds`) from the
+    /// in-memory snapshot. Since this is a high-frequency path called from
+    /// BenchRunnerService, only here use a dedicated flow that "re-reads the latest
+    /// from disk, swaps only `bench_slug`, and writes it back." The in-memory
+    /// `settings.benchSlug` is updated in sync too.
     @discardableResult
     func writeBenchSlugToDisk(_ slug: String?) -> Bool {
         ensureDirectoryStructure()
         let url = PathResolver.settingsURL(for: .default)
         let normalized: String? = (slug?.isEmpty ?? true) ? nil : slug
 
-        // disk が存在しないケース (= 起動直後で settings.yaml がまだ書かれてない)
-        // だけは、in-memory snapshot を初期値として書き込む。これは「全体保存と
-        // 同じ事故」ではあるが、そもそも disk が空なら巻き戻す対象が無い。
+        // Only in the case where disk doesn't exist (= right after launch, before
+        // settings.yaml has been written) do we write the in-memory snapshot as the
+        // initial value. This is "the same accident as a full save," but if disk is
+        // empty there's nothing to revert in the first place.
         if !fm.fileExists(atPath: url.path) {
             var fresh = settings
             fresh.benchSlug = normalized
             return writeFresh(fresh, to: url)
         }
 
-        // 既に disk にファイルがある場合は、disk を「正」として読み直して
-        // `bench_slug` だけ差し替える。読み込み or parse に失敗したらそこで
-        // 諦めて false を返す。in-memory snapshot で全体を上書きすると、外部
-        // (yq 等) で編集された別フィールドを巻き戻す事故が起きるので、敢えて
-        // フォールバックしない。
+        // If a file already exists on disk, re-read disk as the source of truth and
+        // swap only `bench_slug`. If read or parse fails, give up there and return
+        // false. Overwriting the whole thing from the in-memory snapshot would
+        // revert other fields edited externally (via yq etc.), so deliberately
+        // don't fall back.
         //
-        // 失敗パス共通: in-memory `benchSlug` を強制的に `nil` に落とす。
-        // disk と乖離した古い値が残ると `AgentMetricsLogger.logStreamRound` が
-        // 誤ったタグで `stream_round` を書き出してしまうので、安全側 (= 集計対象外)
-        // に倒すのが優先。`reloadBenchSlugFromDisk` も parse 失敗時 no-op なので
-        // ここで救う必要がある。
+        // Common to failure paths: force in-memory `benchSlug` to `nil`. If a stale
+        // value diverging from disk remains, `AgentMetricsLogger.logStreamRound`
+        // would write `stream_round` with the wrong tag, so it's prioritized to
+        // fall to the safe side (= excluded from aggregation).
+        // `reloadBenchSlugFromDisk` is also a no-op on parse failure, so we need to
+        // rescue it here.
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
             lastError = "settings.yaml の読み込み失敗 (bench_slug 書き込み中止)"
             settings.benchSlug = nil
@@ -173,16 +179,16 @@ class AppSettingsService: ObservableObject {
         do {
             let yaml = try YAMLEncoder().encode(fresh)
             try yaml.write(to: url, atomically: true, encoding: .utf8)
-            // disk と in-memory の bench_slug を一致させる。他フィールドは disk
-            // 起源 (fresh) を信頼して in-memory に反映 — そうしないと次の通常
-            // save() で in-memory の stale 値が再書き込みされてしまう。
+            // Make disk and in-memory bench_slug agree. Trust the disk-origin
+            // (fresh) for other fields and reflect them in memory — otherwise the
+            // next ordinary save() would rewrite in-memory stale values.
             settings = fresh
             lastError = nil
             return true
         } catch {
             lastError = "settings.yaml への bench_slug 書き込み失敗: \(error.localizedDescription)"
-            // write 失敗時も in-memory を安全側に倒す。stale な benchSlug で
-            // 後続 stream_round が誤タグ付けされるのを防ぐ。
+            // Fall to the safe side in memory on write failure too. Prevents a
+            // stale benchSlug from mis-tagging subsequent stream_rounds.
             settings.benchSlug = nil
             return false
         }
@@ -206,12 +212,14 @@ class AppSettingsService: ObservableObject {
         do {
             let encoder = YAMLEncoder()
             let yamlString = try encoder.encode(settings)
-            // settings ファイルの場所は load 側 (`settingsFileURL`) と一致させる
-            // 必要があるので、`for: .default` で固定する。`for: settings` を使うと、
-            // `base_directory` を変えた直後の保存先と次回起動時の読み込み元がズレ、
-            // 変更が runtime に届かない不具合になる。base_directory は repos/ /
-            // models/ 等の置き場の制御に限定し、設定ファイル本体はブートストラップ
-            // 用に固定位置 (= ~/.local-model-wrangler/config/settings.yaml) に置く。
+            // The settings file location must match the load side
+            // (`settingsFileURL`), so fix it with `for: .default`. Using
+            // `for: settings` would make the save destination right after changing
+            // `base_directory` diverge from the load source on next launch, a bug
+            // where the change never reaches runtime. base_directory is limited to
+            // controlling where repos/ / models/ etc. live; the settings file
+            // itself sits at a fixed location for bootstrap
+            // (= ~/.local-model-wrangler/config/settings.yaml).
             let url = PathResolver.settingsURL(for: .default)
             try yamlString.write(to: url, atomically: true, encoding: .utf8)
             lastError = nil

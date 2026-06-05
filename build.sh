@@ -17,16 +17,13 @@ if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null
     brew install swiftformat swiftlint
 fi
 
-# Run linting/formatting before build
 echo "Linting and formatting..."
 swiftformat .
 swiftlint --fix --quiet
 
-# Resolve dependencies
 echo "Resolving dependencies..."
 swift package resolve
 
-# Build
 echo "Building..."
 swift build -c release
 
@@ -39,7 +36,6 @@ fi
 
 echo "Build successful!"
 
-# Create .app bundle
 echo "Creating ${APP_NAME}.app bundle..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"

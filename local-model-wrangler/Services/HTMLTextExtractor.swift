@@ -1,33 +1,34 @@
 import Foundation
 
-/// HTML / charset / MIME に関する best-effort text extraction を提供する
-/// 名前空間。`web_fetch` と将来の他ツールで再利用するために
-/// `BuiltinWebFetchTool` から切り出した。
+/// Namespace providing best-effort text extraction for HTML / charset / MIME.
+/// Split out from `BuiltinWebFetchTool` for reuse by `web_fetch` and future tools.
 ///
-/// 各メソッドは pure function で副作用なし。HTML parser を持ち込まず正規表現
-/// + state machine の組み合わせで対応するのは、外部依存を増やさない方針 +
-/// この用途の出力は LLM が読む best-effort plain text で十分という設計判断。
+/// Each method is a pure function with no side effects. Handling this with a
+/// combination of regex + state machine rather than bringing in an HTML parser is
+/// a design choice: keep external dependencies down, and best-effort plain text
+/// read by the LLM is sufficient for this purpose.
 enum HTMLTextExtractor {
     enum DecodeResult {
         case success(String)
         case failure(String)
     }
 
-    /// MIME prefix が text 系 allowlist に含まれるか判定する。Content-Type の
-    /// charset 修飾は除外して prefix だけ比較する (例: `text/html; charset=...`)。
+    /// Decide whether the MIME prefix is in the text-type allowlist. Excludes the
+    /// Content-Type charset qualifier and compares only the prefix (e.g.
+    /// `text/html; charset=...`).
     static func isMimeAllowed(contentType: String, allowedPrefixes: [String]) -> Bool {
         let lower = contentType.lowercased()
         return allowedPrefixes.contains { lower.hasPrefix($0) }
     }
 
-    /// Content-Type が HTML 系 (text/html / application/xhtml+xml) か判定する。
+    /// Decide whether the Content-Type is HTML-ish (text/html / application/xhtml+xml).
     static func isHTMLContentType(_ contentType: String) -> Bool {
         let lower = contentType.lowercased()
         return lower.hasPrefix("text/html") || lower.hasPrefix("application/xhtml+xml")
     }
 
-    /// Content-Type ヘッダから charset 値を抽出する。`text/html; charset=Shift_JIS`
-    /// のような形式に対応。引用符付き値も `"` を除去して返す。
+    /// Extract the charset value from the Content-Type header. Handles forms like
+    /// `text/html; charset=Shift_JIS`. Quoted values are returned with `"` removed.
     static func parseCharset(from contentType: String) -> String? {
         let parts = contentType.split(separator: ";")
         for part in parts {
@@ -43,12 +44,12 @@ enum HTMLTextExtractor {
         return nil
     }
 
-    /// レスポンス body を文字列にデコードする。
-    /// 優先順位:
-    ///   1. Content-Type の charset 指定
-    ///   2. HTML `<meta charset>` sniff (HTML5 / HTML4 両対応)
+    /// Decode the response body into a string.
+    /// Priority:
+    ///   1. charset specified in Content-Type
+    ///   2. HTML `<meta charset>` sniff (handles both HTML5 / HTML4)
     ///   3. UTF-8 / Shift_JIS / EUC-JP / ISO-2022-JP / ISO-Latin1 fallback
-    /// ISO-Latin1 はどんなバイト列も decode できるので最後の保険として常に成功する。
+    /// ISO-Latin1 can decode any byte sequence, so it always succeeds as a last resort.
     static func decodeBody(data: Data, headerCharset: String?) -> DecodeResult {
         var encodings: [String.Encoding] = []
         if let headerCharset, let enc = encodingForCharset(headerCharset) {
@@ -72,27 +73,28 @@ enum HTMLTextExtractor {
         return .failure("known encodings (\(encodings.count)) all failed")
     }
 
-    /// HTML を best-effort で plain text に変換する。state machine の 1 パスで
-    /// 走査することで、regex 5 連発の旧実装にあった catastrophic backtracking
-    /// リスクと O(n)*5 の計算量を回避する。
-    /// 処理:
-    /// - `<script>` / `<style>` / `<noscript>` ブロックは中身ごと丸ごと無視
-    /// - `<!-- ... -->` コメントは無視
-    /// - 残りのタグは `>` まで skip して空白に置換
-    /// - HTML エンティティ (`&amp;` 等) と数値参照 (`&#nnn;` / `&#xHH;`) を decode
-    /// - 連続空白を 1 つに畳む
-    /// `extractText` 入力の最大 scalar 数。`web_fetch` の curl 側 5MB cap と
-    /// 揃える。raw HTML が cap を超える場合は冒頭だけ処理して残りは捨てる
-    /// (truncated 表示は呼び出し側の責務)。`web_fetch` 経路では既に curl 側で
-    /// 同等のガードが効いているが、HTMLTextExtractor を別経路で再利用したとき
-    /// に DoS にならないよう extractText 単独でも cap を持つ。
-    /// 外部から書き換えられる必要はないので private に閉じる。
+    /// Convert HTML to plain text on a best-effort basis. Scanning in a single
+    /// state-machine pass avoids the catastrophic-backtracking risk and O(n)*5 cost
+    /// of the old five-regex implementation.
+    /// Processing:
+    /// - `<script>` / `<style>` / `<noscript>` blocks are ignored entirely, contents included
+    /// - `<!-- ... -->` comments are ignored
+    /// - remaining tags are skipped up to `>` and replaced with whitespace
+    /// - decode HTML entities (`&amp;` etc.) and numeric references (`&#nnn;` / `&#xHH;`)
+    /// - collapse consecutive whitespace into one
+    /// Max number of scalars for `extractText` input. Aligned with `web_fetch`'s
+    /// curl-side 5MB cap. If raw HTML exceeds the cap, only the head is processed and
+    /// the rest discarded (truncated display is the caller's responsibility). On the
+    /// `web_fetch` path an equivalent guard already applies on the curl side, but
+    /// extractText also has its own cap so reusing HTMLTextExtractor via another path
+    /// can't cause a DoS.
+    /// No need to mutate from outside, so kept private.
     private static let maxInputScalars = 5 * 1024 * 1024
 
     static func extractText(html: String) -> String {
         let scalars = html.unicodeScalars
-        // cap を超えた入力は先頭 maxInputScalars だけを処理対象にする。
-        // `Array(scalars)` 展開前に切るのでメモリピークも cap 相当に抑える。
+        // For input over the cap, only the first maxInputScalars are processed.
+        // Cutting before expanding `Array(scalars)` keeps the memory peak near the cap.
         let endIndex: String.UnicodeScalarView.Index = {
             if let limit = scalars.index(scalars.startIndex, offsetBy: maxInputScalars, limitedBy: scalars.endIndex) {
                 return limit
@@ -101,35 +103,36 @@ enum HTMLTextExtractor {
         }()
         let view = Array(scalars[scalars.startIndex ..< endIndex])
         let count = view.count
-        // truncate 後の scalar 数を基準に予約。truncate 前の `html.count` を
-        // 使うと cap 超過入力で過大予約になる。
+        // Reserve based on the post-truncate scalar count. Using the pre-truncate
+        // `html.count` would over-reserve for over-cap input.
         var output = ""
         output.reserveCapacity(count / 2)
         var index = 0
         while index < count {
             let scalar = view[index]
             if scalar == "<" {
-                // タグ / コメント開始。次の文字を見て分岐。
+                // Tag / comment start. Branch on the next character.
                 if let match = matchBlockTag(view, at: index) {
-                    // <script> / <style> / <noscript> 開始。
-                    // **重要**: 開始タグ自身の closing `>` を **quote-aware** に
-                    // 越えてから raw-text block の閉じタグ探索に入る。これを
-                    // 怠ると `<script data-x="</script>">alert(1)</script>` の
-                    // ような「開始タグの属性値内に偽 `</script>`」を本物の閉じ
-                    // タグと誤認して block skip が早期終了し、後続の `alert(1)`
-                    // が plain text として LLM に流れる injection 経路ができる。
+                    // Start of <script> / <style> / <noscript>.
+                    // **Important**: cross the start tag's own closing `>` in a
+                    // **quote-aware** way before searching for the raw-text block's
+                    // closing tag. Skipping this would mistake a fake `</script>`
+                    // inside the start tag's attribute value — as in
+                    // `<script data-x="</script>">alert(1)</script>` — for the real
+                    // closing tag, ending the block skip early and creating an
+                    // injection path where the trailing `alert(1)` flows to the LLM
+                    // as plain text.
                     let afterStart = skipUntilClose(view, from: index + match.consumed)
                     index = skipUntilClosingTag(view, after: afterStart, tagName: match.tagName)
                     output.append(" ")
                     continue
                 }
                 if matchPrefix(view, at: index, prefix: "<!--") {
-                    // コメント終わりまで skip。
                     index = skipUntil(view, from: index + 4, marker: "-->", markerLen: 3)
                     output.append(" ")
                     continue
                 }
-                // 普通のタグ。`>` まで quote-aware に skip。
+                // Regular tag. Skip up to `>` in a quote-aware way.
                 index = skipUntilClose(view, from: index + 1)
                 output.append(" ")
                 continue
@@ -137,7 +140,7 @@ enum HTMLTextExtractor {
             output.unicodeScalars.append(scalar)
             index += 1
         }
-        // entity decode (主要なものだけ)。
+        // Decode entities (major ones only).
         let entities: [(String, String)] = [
             ("&amp;", "&"),
             ("&lt;", "<"),
@@ -151,7 +154,7 @@ enum HTMLTextExtractor {
             output = output.replacingOccurrences(of: entity, with: replacement, options: .caseInsensitive)
         }
         output = decodeNumericEntities(output)
-        // 連続空白 / 制御 / NBSP を 1 つの space に畳む。
+        // Collapse consecutive whitespace / control / NBSP into a single space.
         var collapsed = ""
         collapsed.reserveCapacity(output.count)
         var inSpace = false
@@ -189,42 +192,43 @@ enum HTMLTextExtractor {
 
     // MARK: - HTML <meta charset> sniff (file-scope static regex)
 
-    /// `<meta ...>` タグ全体を切り出す regex (file-scope に hoist して 1 度だけ
-    /// compile する)。
+    /// Regex that captures the whole `<meta ...>` tag (hoisted to file scope so it
+    /// compiles only once).
     private static let metaTagRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "<meta\\s+([^>]*)>",
         options: [.caseInsensitive]
     )
-    /// HTML5 standalone 宣言 (`<meta charset="utf-8">`) の charset 抽出。先頭か
-    /// 空白の直後の `charset=` のみ拾い、`content="...; charset=..."` の中身は
-    /// 拾わない。
+    /// Extract charset from an HTML5 standalone declaration (`<meta charset="utf-8">`).
+    /// Picks up only a `charset=` at the start or right after whitespace, not the
+    /// contents of `content="...; charset=..."`.
     private static let standaloneCharsetRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "(?:^|\\s)charset\\s*=\\s*[\"']?([\\w\\-]+)",
         options: [.caseInsensitive]
     )
-    /// HTML4 http-equiv 宣言 (`<meta http-equiv="Content-Type" content="...; charset=Shift_JIS">`)
-    /// の `content=...` 値内の charset 抽出。
+    /// Extract charset from inside the `content=...` value of an HTML4 http-equiv
+    /// declaration (`<meta http-equiv="Content-Type" content="...; charset=Shift_JIS">`).
     private static let contentCharsetRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "content\\s*=\\s*[\"']?[^\"'>]*charset\\s*=\\s*([\\w\\-]+)",
         options: [.caseInsensitive]
     )
-    /// 属性名 `content=` の存在判定 (境界を考慮、`data-content=` を弾く)。
+    /// Existence check for the `content=` attribute name (boundary-aware, rejects `data-content=`).
     private static let contentAttrRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "(?:^|\\s)content\\s*=",
         options: [.caseInsensitive]
     )
-    /// 属性名 `http-equiv=` の存在判定 (境界を考慮、`http-equiv-foo=` を弾く)。
+    /// Existence check for the `http-equiv=` attribute name (boundary-aware, rejects `http-equiv-foo=`).
     private static let httpEquivAttrRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "(?:^|\\s)http-equiv\\s*=",
         options: [.caseInsensitive]
     )
 
-    /// HTML 本文先頭から charset 宣言を sniff する。先頭 1024 バイトだけを
-    /// ISO-Latin1 (lossless) で読んで <meta> タグを順に走査し、文書中で最初に
-    /// 出現した有効な charset 宣言を返す。
-    /// 形式判別はタグごとに `content=` / `http-equiv=` 属性の有無で行い、形式に
-    /// 対応した regex でだけ抽出する (HTML5 standalone と HTML4 http-equiv の
-    /// 責務分離)。属性名判定は境界 regex で `data-content=` 等の誤検知を避ける。
+    /// Sniff a charset declaration from the start of the HTML body. Reads only the
+    /// first 1024 bytes as ISO-Latin1 (lossless), scans <meta> tags in order, and
+    /// returns the first valid charset declaration in the document.
+    /// Format is distinguished per tag by the presence of `content=` / `http-equiv=`
+    /// attributes, and extraction uses only the regex matching that format
+    /// (separating HTML5 standalone from HTML4 http-equiv). Attribute-name checks use
+    /// boundary regexes to avoid false positives like `data-content=`.
     private static func sniffHTMLMetaCharset(data: Data) -> String? {
         let head = data.prefix(1024)
         guard let text = String(data: head, encoding: .isoLatin1) else { return nil }
@@ -265,9 +269,9 @@ enum HTMLTextExtractor {
         options: []
     )
 
-    /// HTML 数値文字参照 (`&#nnn;` / `&#xHH;`) を Unicode scalar に decode する。
-    /// surrogate range (D800-DFFF) は `Unicode.Scalar(value)` が nil を返すので
-    /// 自動的にスキップ (= 出力に含めない)。
+    /// Decode HTML numeric character references (`&#nnn;` / `&#xHH;`) into Unicode
+    /// scalars. The surrogate range (D800-DFFF) is auto-skipped (= excluded from
+    /// output) because `Unicode.Scalar(value)` returns nil for it.
     private static func decodeNumericEntities(_ text: String) -> String {
         guard let regex = numericEntityRegex else { return text }
         let nsRange = NSRange(text.startIndex ..< text.endIndex, in: text)
@@ -296,9 +300,10 @@ enum HTMLTextExtractor {
 
     // MARK: - State machine helpers for extractText
 
-    /// ブロックタグ table。`<` 込みの長さ計算で使う scalar 配列を予め作っておく
-    /// ことで、`String → Character → Unicode.Scalar` の経路を踏まずに per-scalar
-    /// 比較できる。tag 名追加時はここに 1 行足すだけで全 helper に反映される。
+    /// Block-tag table. Precomputing the scalar arrays used for length calculations
+    /// (including `<`) lets us compare per-scalar without going through the
+    /// `String → Character → Unicode.Scalar` path. Adding a tag name is just one
+    /// line here and reflects across all helpers.
     private static let blockTagTable: [(name: String, scalars: [Unicode.Scalar])] = {
         let names = ["script", "style", "noscript"]
         return names.map { name in
@@ -307,30 +312,31 @@ enum HTMLTextExtractor {
     }()
 
     private struct BlockTagMatch {
-        /// `<scriptX...` の `X` 位置までの consumed 量 (= `<` + tag 名)。
+        /// Amount consumed up to the `X` position of `<scriptX...` (= `<` + tag name).
         let consumed: Int
-        /// 同名閉じ tag 照合用の lowercase tag 名。
+        /// Lowercase tag name for matching the same-name closing tag.
         let tagName: [Unicode.Scalar]
     }
 
-    /// `index` 位置から始まるブロックタグ (`<script` / `<style` / `<noscript`) を検出。
-    /// 一致したら consumed 量と tag 名を返す。case-insensitive。
+    /// Detect a block tag (`<script` / `<style` / `<noscript`) starting at `index`.
+    /// On a match, returns the consumed amount and tag name. Case-insensitive.
     private static func matchBlockTag(_ view: [Unicode.Scalar], at index: Int) -> BlockTagMatch? {
         for (_, tagScalars) in blockTagTable {
-            // `<` の次のバイトから tag 名 + 区切り (空白 / `>` / `/`) をマッチ。
-            let needed = tagScalars.count + 1 // `<` を含めた長さ
+            // Match the tag name + delimiter (whitespace / `>` / `/`) from the byte after `<`.
+            let needed = tagScalars.count + 1 // length including `<`
             if index + needed > view.count { continue }
-            // `<` 自体は呼び出し側で確認済み。tag 名を case-insensitive で比較。
+            // `<` itself is already verified by the caller. Compare the tag name case-insensitively.
             var matched = true
             for offset in 0 ..< tagScalars.count {
                 let lowerScalar = lowerASCII(view[index + 1 + offset])
                 if lowerScalar != tagScalars[offset] { matched = false; break }
             }
             if !matched { continue }
-            // tag 名直後が tag 区切りであることを確認。`/` は self-closing
-            // のため start tag では許可するが、end tag 側 (skipUntilClosingTag)
-            // は HTML5 の挙動に合わせて `/` を境界から外す (旧 regex
-            // `</script\s*>` 互換、`</script/foo>` を閉じ tag 扱いしない)。
+            // Confirm that what follows the tag name is a tag delimiter. `/` is
+            // allowed in start tags because it's self-closing, but on the end-tag
+            // side (skipUntilClosingTag) `/` is dropped from the boundary to match
+            // HTML5 behavior (compatible with the old regex `</script\s*>`; does not
+            // treat `</script/foo>` as a closing tag).
             let afterIndex = index + needed
             if afterIndex >= view.count { continue }
             let after = view[afterIndex]
@@ -342,20 +348,21 @@ enum HTMLTextExtractor {
         return nil
     }
 
-    /// ブロックタグの中身を skip して **同名** 終了タグ `</tag>` の後ろの
-    /// インデックスを返す。`from` はブロックタグ名直後の位置。
+    /// Skip the block tag's contents and return the index after the **same-name**
+    /// closing tag `</tag>`. `from` is the position right after the block tag name.
     ///
-    /// 閉じ tag は **必ず開始 tag と同名** (case-insensitive) であることを照合する。
-    /// 旧実装は「最初の `</...>`」で抜けていたが、`<script>document.write('</a>foo</script>')</script>`
-    /// のように script body 内で別 tag の閉じ表現が出現するケースで本物の
-    /// `</script>` まで届かず、続く部分が plain text として LLM へ流れる
-    /// LLM プロンプトインジェクションの入口になりうる。同名照合で塞ぐ。
+    /// Verifies the closing tag is **always the same name as the start tag**
+    /// (case-insensitive). The old implementation broke out at the "first `</...>`",
+    /// but for cases like `<script>document.write('</a>foo</script>')</script>` where
+    /// another tag's closing form appears inside the script body, it wouldn't reach
+    /// the real `</script>`, and the following part flowing to the LLM as plain text
+    /// could be an entry point for prompt injection. Same-name matching closes this.
     private static func skipUntilClosingTag(_ view: [Unicode.Scalar], after from: Int, tagName: [Unicode.Scalar]) -> Int {
         let count = view.count
         let tagLen = tagName.count
         var index = from
         while index < count {
-            // `</` を探す。
+            // Look for `</`.
             if view[index] == "<", index + 1 < count, view[index + 1] == "/" {
                 let nameStart = index + 2
                 if nameStart + tagLen <= count {
@@ -365,22 +372,23 @@ enum HTMLTextExtractor {
                         matched = false
                         break
                     }
-                    // end tag 直後が tag 区切り (`>` / 空白 / 改行) であることを
-                    // 確認する。HTML5 仕様で end tag に `/` 直後は parse error
-                    // 扱い (`</script/foo>` は閉じ tag とみなさない)。旧 regex
-                    // `</script\s*>` も `/` を許可していなかったので、それに揃える。
+                    // Confirm that what follows the end tag is a tag delimiter
+                    // (`>` / whitespace / newline). Per the HTML5 spec a `/` right
+                    // after an end tag is a parse error (`</script/foo>` is not a
+                    // closing tag). The old regex `</script\s*>` also didn't allow
+                    // `/`, so match that.
                     if matched, nameStart + tagLen < count {
                         let after = view[nameStart + tagLen]
                         let isBoundary = after == ">" || after == "\n" || after == "\r"
                             || CharacterSet.whitespaces.contains(after)
                         if isBoundary {
-                            // 終端 `>` まで skip。`</script   >` のような空白挟みも吸収。
+                            // Skip to the terminating `>`. Also absorbs interleaved whitespace like `</script   >`.
                             var cursor = nameStart + tagLen
                             while cursor < count, view[cursor] != ">" {
                                 cursor += 1
                             }
                             if cursor < count {
-                                cursor += 1 // `>` の次へ
+                                cursor += 1 // move past `>`
                             }
                             return cursor
                         }
@@ -392,16 +400,16 @@ enum HTMLTextExtractor {
         return count
     }
 
-    /// **quote-aware** にタグの closing `>` までを skip して、`>` の次の
-    /// インデックスを返す。属性値の `"..."` / `'...'` 中の `>` は無視する
-    /// (HTML5 attribute value parsing 準拠)。
+    /// Skip to the tag's closing `>` in a **quote-aware** way and return the index
+    /// after `>`. Ignores `>` inside `"..."` / `'...'` attribute values (per HTML5
+    /// attribute value parsing).
     ///
-    /// 旧実装は素朴な `view[index] != ">"` ループだったため、
-    /// `<a href="x>y">link</a>` のような quoted attribute 中の `>` で早期
-    /// 終了し、後続の plain text を不正に拾う問題があった。さらに raw-text
-    /// block (`<script data-x="</script>">...</script>`) では「開始タグの
-    /// 属性値内の偽 `</script>`」を本物の閉じタグと誤認する LLM injection
-    /// 経路にも繋がっていた。両方を 1 つの helper の quote-aware 化で塞ぐ。
+    /// The old implementation was a naive `view[index] != ">"` loop, so a `>` inside
+    /// a quoted attribute like `<a href="x>y">link</a>` would terminate early and
+    /// wrongly pick up the following plain text. In a raw-text block
+    /// (`<script data-x="</script>">...</script>`) it also led to an LLM injection
+    /// path by mistaking a fake `</script>` inside the start tag's attribute value
+    /// for the real closing tag. Both are closed by making this one helper quote-aware.
     private static func skipUntilClose(_ view: [Unicode.Scalar], from: Int) -> Int {
         let count = view.count
         var index = from
@@ -409,7 +417,7 @@ enum HTMLTextExtractor {
         while index < count {
             let scalar = view[index]
             if let active = quote {
-                // quoted 内: 同じ quote 文字で閉じる。`>` は ignore。
+                // Inside quotes: close on the same quote char. Ignore `>`.
                 if scalar == active {
                     quote = nil
                 }
@@ -425,8 +433,8 @@ enum HTMLTextExtractor {
         return count
     }
 
-    /// 任意のマーカー (e.g. `-->`) 出現後のインデックスを返す。マーカーが見つから
-    /// なければ end まで進む。
+    /// Return the index after an occurrence of an arbitrary marker (e.g. `-->`). If
+    /// the marker isn't found, advance to the end.
     private static func skipUntil(_ view: [Unicode.Scalar], from: Int, marker: String, markerLen: Int) -> Int {
         let markerScalars = Array(marker.unicodeScalars)
         var index = from
@@ -444,7 +452,8 @@ enum HTMLTextExtractor {
         return view.count
     }
 
-    /// 入力位置が指定 prefix で始まるか (case-sensitive で十分: `<!--` のみ判定用)。
+    /// Whether the input position starts with the given prefix (case-sensitive is
+    /// enough: only used to detect `<!--`).
     private static func matchPrefix(_ view: [Unicode.Scalar], at index: Int, prefix: String) -> Bool {
         let prefixScalars = Array(prefix.unicodeScalars)
         if index + prefixScalars.count > view.count { return false }
@@ -454,8 +463,9 @@ enum HTMLTextExtractor {
         return true
     }
 
-    /// ASCII 大文字を小文字に変換する scalar 限定の lower 化。タグ名比較で
-    /// `String.lowercased()` を呼ぶより高速で副作用が少ない。
+    /// Scalar-only lowercasing that converts ASCII uppercase to lowercase. Faster
+    /// and with fewer side effects than calling `String.lowercased()` for tag-name
+    /// comparison.
     private static func lowerASCII(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
         let value = scalar.value
         if value >= 0x41, value <= 0x5A {

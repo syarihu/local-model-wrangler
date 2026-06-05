@@ -45,9 +45,9 @@ class BackendStatsService: ObservableObject {
         recordOutputTokens(count: 1)
     }
 
-    /// 一定時間に観測したトークン数をまとめて加算する。ストリーミング中は SSE
-    /// 受信ループ側で 30ms 程度バッファしてから呼ぶことで、@Published の発火を
-    /// 1 トークン 1 回 → 1 フラッシュ 1 回に圧縮する。
+    /// Adds the token count observed over a window in one shot. During
+    /// streaming, the SSE receive loop buffers for ~30ms before calling this,
+    /// compressing @Published firings from one-per-token to one-per-flush.
     func recordOutputTokens(count: Int) {
         guard count > 0 else { return }
         let now = Date()

@@ -182,7 +182,7 @@ final class WriteApprovalService: ObservableObject {
     }
 
     /// Resolve the approval the UI is currently showing. `message` is only
-    /// honored on deny (a user note attached to "却下"). On approve it is
+    /// honored on deny (a user note attached when denying). On approve it is
     /// ignored — there is no tool path that needs an approve-side note.
     func resolveCurrent(approved: Bool, message: String? = nil) {
         guard let p = pending else { return }

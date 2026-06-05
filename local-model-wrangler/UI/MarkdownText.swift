@@ -24,9 +24,10 @@ struct MarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // 既定の本文フォントを `chatZoom` 経由でスケール。`renderInlineMarkdown`
-        // の `Text(AttributedString(markdown:))` はこの環境フォントを採用する。
-        // `renderHeading` の明示 `.font(...)` は子側で上書きされるので問題ない。
+        // Scale the default body font via `chatZoom`. `renderInlineMarkdown`'s
+        // `Text(AttributedString(markdown:))` adopts this environment font.
+        // `renderHeading`'s explicit `.font(...)` overrides it on the child side,
+        // so it is fine.
         .chatFont(.body)
     }
 
@@ -51,20 +52,21 @@ struct MarkdownText: View {
     }
 
     private func renderHeading(level: Int, text: String) -> some View {
-        // chatZoom.scale を反映した system font を直接構築。`.title2.bold()` 等の
-        // SwiftUI Font shorthand は scale を乗算する API が無いので、pt を計算
-        // して `.system(size:weight:)` を使う。pt は macOS 既定値。
+        // Build a system font directly that reflects chatZoom.scale. SwiftUI Font
+        // shorthands like `.title2.bold()` have no API to multiply by scale, so
+        // compute pt and use `.system(size:weight:)`. pt values are macOS
+        // defaults.
         let basePts: CGFloat
         let weight: Font.Weight
         switch level {
         case 1:
-            basePts = 17 // .title2 相当
+            basePts = 17 // equivalent to .title2
             weight = .bold
         case 2:
-            basePts = 15 // .title3 相当
+            basePts = 15 // equivalent to .title3
             weight = .bold
         default:
-            basePts = 13 // .headline 相当
+            basePts = 13 // equivalent to .headline
             weight = .bold
         }
         let scaled = Font.system(size: basePts * chatZoom.scale, weight: weight)
@@ -175,22 +177,24 @@ struct MarkdownText: View {
 
     // MARK: - Cache
 
-    /// ストリーミング中に他メッセージの body 再評価が走っても、内容が変わっていない
-    /// メッセージは parse / Markdown 解析をスキップできるようにするキャッシュ。
-    /// NSCache はメモリ圧で自動退避され、countLimit / totalCostLimit で上限も決まる。
+    /// Cache that lets unchanged messages skip parse / Markdown analysis even
+    /// when another message's body is re-evaluated during streaming. NSCache
+    /// auto-evicts under memory pressure and is bounded by countLimit /
+    /// totalCostLimit.
     ///
-    /// 旧設定 (countLimit 256 / 1024) では、長い会話で `scrollTo` が古い行を
-    /// realize した時に entry が evict されてその場で `parseBlocks` /
-    /// `AttributedString(markdown:)` が同期再実行され、スクロールジャンプ時の
-    /// 一時停止 (= 「最新へ」押下フリーズの一因) になっていた。
-    /// 1 メッセージ内の各 text block が 1 entry を消費する関係で inline 側は
-    /// 数十倍のオーダーで膨らむため、count を桁違いに広げ、合算メモリ上限も
-    /// `totalCostLimit` で押さえる構造に変えた (NSCache はメモリ圧でも evict する
-    /// ので過大設定にはならない)。
+    /// Under the old settings (countLimit 256 / 1024), in a long conversation
+    /// when `scrollTo` realized an old row the entry was evicted and
+    /// `parseBlocks` / `AttributedString(markdown:)` re-ran synchronously on the
+    /// spot, causing a pause on scroll jumps (= one cause of the "jump to
+    /// latest" freeze). Since each text block within a message consumes one
+    /// entry, the inline side balloons by tens of times, so we widened count by
+    /// an order of magnitude and switched to bounding total memory via
+    /// `totalCostLimit` (not an over-spec since NSCache evicts under memory
+    /// pressure too).
     private nonisolated(unsafe) static let blocksCache: NSCache<NSString, CachedBlocks> = {
         let cache = NSCache<NSString, CachedBlocks>()
         cache.countLimit = 4096
-        // ~50MB を上限に、各 entry の cost は元 source の文字数で近似する。
+        // Cap at ~50MB; approximate each entry's cost by the source's char count.
         cache.totalCostLimit = 50 * 1024 * 1024
         return cache
     }()
@@ -226,22 +230,23 @@ struct MarkdownText: View {
         return value
     }
 
-    /// assistant メッセージ完了時に呼ばれる前処理。バックグラウンドで `parseBlocks`
-    /// と `AttributedString(markdown:)` を走らせてキャッシュに載せておく。
-    /// ユーザーが履歴を上にスクロールして久しぶりにその行が realize された時、
-    /// すでにキャッシュヒット状態になっていて MainActor 上での同期パースが
-    /// 走らないようにするための事前ウォームアップ。`NSCache` は thread-safe で、
-    /// `parseBlocks` / `AttributedString(markdown:)` も非 MainActor で安全。
+    /// Preprocessing called when an assistant message completes. Runs
+    /// `parseBlocks` and `AttributedString(markdown:)` in the background and
+    /// loads the cache ahead of time. A warmup so that when the user scrolls up
+    /// in history and that row is realized after a long while, it is already a
+    /// cache hit and no synchronous parse runs on the MainActor. `NSCache` is
+    /// thread-safe, and `parseBlocks` / `AttributedString(markdown:)` are also
+    /// safe off the MainActor.
     nonisolated static func prewarm(content: String) {
-        // 軽量化: 既にキャッシュにあるならスキップ。
+        // Skip if already cached.
         let key = content as NSString
         if blocksCache.object(forKey: key) != nil {
             return
         }
         Task.detached(priority: .utility) {
             let blocks = cachedBlocks(content)
-            // text block / heading の中身を inlineCache にも詰めておく。
-            // 巨大 message でもまとめて 1 度パースするだけ。
+            // Also stuff the contents of text blocks / headings into
+            // inlineCache. Even a huge message is parsed only once in bulk.
             for block in blocks {
                 switch block {
                 case let .text(text):
@@ -262,12 +267,13 @@ struct MarkdownText: View {
                         }
                     }
                 case let .codeBlock(_, code):
-                    // コード多めの履歴で「履歴を上にスクロール → コードブロック
-                    // が realize される瞬間の `NSAttributedString` 構築」が同期で
-                    // 走るのを避けるため、ここでも事前にキャッシュを温める。
-                    // prewarm は `scale = 1.0` の既定倍率で温める。倍率変更後は
-                    // 該当 scale 用の cache miss が起きるが、それは初回描画時に
-                    // 同期で生成するので動作には影響しない。
+                    // Warm the cache here too, to avoid the synchronous
+                    // `NSAttributedString` construction "at the moment a code
+                    // block is realized when scrolling up in history" in
+                    // code-heavy histories. prewarm warms at the default scale
+                    // `scale = 1.0`. After a scale change there is a cache miss
+                    // for that scale, but it is generated synchronously on first
+                    // draw, so behavior is unaffected.
                     _ = CodeBlockView.codeAttributed(code, scale: 1.0)
                 }
             }
@@ -318,10 +324,12 @@ struct MarkdownText: View {
             }
 
             // Table: header row + separator row (e.g. `|---|:--:|`) + 0+ body rows.
-            // GFM 仕様: header と delimiter の列数一致が必須。一致しないなら table
-            // ではなく通常段落として扱う (列の黙殺/穴埋めはデータ破壊なので避ける)。
-            // body 行は `padCells` で列数に揃える (足りなければ空セル、多ければ末尾切捨)
-            // — これは GFM が許容している body 側の挙動。
+            // GFM spec: header and delimiter column counts must match. If they
+            // do not, treat it as a normal paragraph rather than a table
+            // (silently dropping/filling columns is data corruption, so avoid
+            // it). Body rows are aligned to the column count via `padCells`
+            // (empty cells if short, tail-truncated if too many) — this is the
+            // body-side behavior GFM permits.
             if idx + 1 < lines.count,
                line.contains("|"),
                let alignments = parseTableSeparator(lines[idx + 1]),
@@ -372,20 +380,23 @@ struct MarkdownText: View {
         return (level, String(rest.dropFirst()).trimmingCharacters(in: .whitespaces))
     }
 
-    /// パイプ区切りテーブル行をセル配列に分解する。先頭・末尾の余剰パイプは
-    /// 取り除き、エスケープされた `\|` はリテラル `|` として残す。`|` を含まない
-    /// 行は `nil`。
-    /// バックスラッシュは直前 1 文字をエスケープする (`\\|` = リテラル `\` + 区切り `|`、
-    /// `\|` = リテラル `|`)。先頭/末尾の余剰パイプ判定も「直前の連続バックスラッシュ
-    /// 本数の偶奇」で行い、走査本体と判定基準を統一している。
+    /// Splits a pipe-delimited table row into a cell array. Removes surplus
+    /// leading/trailing pipes and keeps escaped `\|` as a literal `|`. Rows not
+    /// containing `|` return `nil`.
+    /// A backslash escapes the single following char (`\\|` = literal `\` +
+    /// delimiter `|`, `\|` = literal `|`). The surplus leading/trailing pipe
+    /// check also uses "parity of the preceding run of backslashes", unifying
+    /// the judgement criterion with the scanning body.
     private nonisolated static func parseTableRow(_ line: String) -> [String]? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.contains("|") else { return nil }
 
-        // 先頭は単純に `|` なら除去 (行頭の `|` はバックスラッシュで escape できない位置)。
+        // Remove a leading `|` simply (a line-head `|` is at a position that
+        // cannot be backslash-escaped).
         var work = Substring(trimmed)
         if work.first == "|" { work = work.dropFirst() }
-        // 末尾 `|` の直前バックスラッシュ本数が偶数 (0 含む) なら delimiter なので除去。
+        // If the run of backslashes before the trailing `|` is even (incl. 0),
+        // it is a delimiter, so remove it.
         if work.last == "|", !isCharEscaped(in: work, at: work.index(before: work.endIndex)) {
             work = work.dropLast()
         }
@@ -416,8 +427,8 @@ struct MarkdownText: View {
         return cells
     }
 
-    /// 指定位置の文字がバックスラッシュでエスケープされているか
-    /// (= 直前の連続バックスラッシュ本数が奇数か) を返す。
+    /// Returns whether the char at the given position is backslash-escaped
+    /// (= whether the preceding run of backslashes is odd).
     private nonisolated static func isCharEscaped(in s: Substring, at idx: Substring.Index) -> Bool {
         var count = 0
         var i = idx
@@ -428,8 +439,9 @@ struct MarkdownText: View {
         return count % 2 == 1
     }
 
-    /// テーブルのセパレータ行 (e.g. `|:---|---:|:-:|`) を解析して列ごとの
-    /// alignment を返す。構文不正なら `nil` を返して通常テキスト扱いに戻す。
+    /// Parses a table separator row (e.g. `|:---|---:|:-:|`) and returns the
+    /// per-column alignment. On syntax error, returns `nil` to fall back to
+    /// normal-text handling.
     private nonisolated static func parseTableSeparator(_ line: String) -> [TableAlignment]? {
         guard let cells = parseTableRow(line), !cells.isEmpty else { return nil }
         var alignments: [TableAlignment] = []
@@ -486,8 +498,8 @@ struct MarkdownText: View {
     }
 }
 
-/// AttributedString と Block 配列はどちらも値型なので、NSCache に載せるために
-/// クラスでラップする。
+/// Both AttributedString and the Block array are value types, so wrap them in a
+/// class to put them on NSCache.
 private final class CachedBlocks {
     let blocks: [MarkdownText.Block]
     init(_ blocks: [MarkdownText.Block]) {
@@ -504,17 +516,18 @@ private final class CachedAttributed {
 
 // MARK: - Streaming-time renderer
 
-/// ストリーミング中の assistant メッセージ向けの軽量描画。`MarkdownText` と違い、
-/// インライン Markdown (太字・斜体・リスト・見出し) は解釈せず、コードフェンス
-/// (` ```...``` `) だけを検出してプロセ部分は `Text` (プレーン文字列) で出す。
-/// メッセージ完了後に呼び出し側が `MarkdownText` に切り替えると、見出しやリスト
-/// などのフル整形が反映される (二段階描画)。
+/// Lightweight rendering for assistant messages during streaming. Unlike
+/// `MarkdownText`, it does not interpret inline Markdown (bold/italic/list/
+/// heading); it detects only code fences (` ```...``` `) and emits the prose
+/// part as `Text` (plain string). After the message completes, the caller
+/// switches to `MarkdownText` and full formatting like headings and lists is
+/// reflected (two-stage rendering).
 ///
-/// パーサ自体は incremental で、`@StateObject` 経由で各メッセージ row ごとに
-/// 1 つだけインスタンスを持つ。`update(to:)` は前回 content と新 content の
-/// prefix-extension 関係を見て、追加された delta 部分だけを処理する。長文回答
-/// で末尾 1 トークンが追加されただけでも O(全文) で再 split していた旧実装の
-/// コストを O(delta) に落とす。
+/// The parser itself is incremental, with one instance per message row via
+/// `@StateObject`. `update(to:)` looks at the prefix-extension relationship
+/// between the previous and new content and processes only the added delta.
+/// This lowers the cost of the old impl that re-split O(whole text) even when
+/// just one trailing token was appended on a long answer to O(delta).
 struct StreamingMarkdownText: View {
     let content: String
     @StateObject private var parser = StreamingFenceParser()
@@ -535,17 +548,18 @@ struct StreamingMarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // `MarkdownText` と同じく、本文 Text は環境フォントとして body サイズを
-        // 適用する。code block は `CodeBlockView` 側で `chatZoom` を読んで
-        // NSFont サイズを scale 倍するので別経路。
+        // As with `MarkdownText`, the prose Text applies the body size as the
+        // environment font. Code blocks take a separate path since `CodeBlockView`
+        // reads `chatZoom` and scales the NSFont size.
         .chatFont(.body)
     }
 }
 
-/// streaming Markdown のフェンス検出を delta だけ処理する incremental パーサ。
-/// `@StateObject` で row ごとに 1 つ持つ前提なので、`@Published` は使わずに
-/// `update(to:)` の戻り値で segments を返す。SwiftUI 側は親の body 再評価
-/// (= `content` prop の変化) で `update(to:)` が呼ばれる流れ。
+/// Incremental parser that processes only the delta for streaming-Markdown
+/// fence detection. Since it is held one-per-row via `@StateObject`, it does not
+/// use `@Published` and returns segments via `update(to:)`'s return value. On
+/// the SwiftUI side, `update(to:)` is called via the parent's body re-evaluation
+/// (= a change in the `content` prop).
 @MainActor
 final class StreamingFenceParser: ObservableObject {
     enum Segment: Hashable {
@@ -562,20 +576,22 @@ final class StreamingFenceParser: ObservableObject {
     private var committedSegments: [Segment] = []
     private var inFlight: InFlight = .text
     private var inFlightLines: [String] = []
-    /// 改行が来てない最後の partial 行 (delta が行途中で切れたケース用)。
+    /// The last partial line with no newline yet (for the case where the delta
+    /// was cut off mid-line).
     private var pendingPartialLine: String = ""
 
-    /// 新 content を受け取って差分を処理し、現在のセグメント配列を返す。
+    /// Receives new content, processes the diff, and returns the current segment
+    /// array.
     func update(to content: String) -> [Segment] {
         if content == lastContent {
             return currentSegments()
         }
         if !lastContent.isEmpty, content.hasPrefix(lastContent) {
-            // append-only (= 普通のストリーミング token 増加)
+            // append-only (= ordinary streaming token increase)
             let delta = String(content.dropFirst(lastContent.count))
             ingest(delta)
         } else {
-            // メッセージ差し替え / リセット相当。一から構築。
+            // Equivalent to a message replacement / reset. Rebuild from scratch.
             reset()
             ingest(content)
         }
@@ -596,10 +612,12 @@ final class StreamingFenceParser: ObservableObject {
         var pieces = combined.components(separatedBy: "\n")
         let endsWithNewline = combined.hasSuffix("\n")
         if !endsWithNewline, !pieces.isEmpty {
-            // 末尾は改行未到達の partial 行として持ち越す。
+            // Carry the tail over as a partial line that has not reached a
+            // newline yet.
             pendingPartialLine = pieces.removeLast()
         } else if endsWithNewline, pieces.last == "" {
-            // 末尾改行で生じる空 piece は捨てる (本物の空行は中間に居る分だけ残る)。
+            // Discard the empty piece produced by a trailing newline (genuine
+            // blank lines remain only for those in the middle).
             pieces.removeLast()
         }
         for line in pieces {
@@ -609,7 +627,7 @@ final class StreamingFenceParser: ObservableObject {
 
     private func handleLine(_ line: String) {
         if line.hasPrefix("```") {
-            // フェンス境界: 現在 in-flight をコミットして state を反転。
+            // Fence boundary: commit the current in-flight and flip the state.
             flushInFlight()
             switch inFlight {
             case .text:
@@ -637,7 +655,8 @@ final class StreamingFenceParser: ObservableObject {
         inFlightLines.removeAll(keepingCapacity: true)
     }
 
-    /// 描画用に「committed + 現在の in-flight (partial 行込み)」を返す。
+    /// Returns "committed + current in-flight (incl. partial line)" for
+    /// rendering.
     private func currentSegments() -> [Segment] {
         var result = committedSegments
         var lines = inFlightLines
@@ -693,13 +712,14 @@ private struct CodeBlockView: View {
             .padding(.vertical, 4)
             .background(Color.secondary.opacity(0.12))
 
-            // ストリーミング中の長いコードブロックを SwiftUI `Text` で描画すると
-            // 再レイアウトが線形コストになりメインスレッドが詰まる。
-            // `BoundedMonospacedTextView` に逃がして、コード本体はコンテナ幅で
-            // word-wrap させつつ高さは 600pt で打ち切る。長大なコードは内側
-            // スクロールで読むことで、最下部ジャンプ時の TextKit 全文 layout
-            // (= 巨大セル一斉 realize でメインスレッドが秒単位ブロック) を回避。
-            // 旧来の横スクロールは捨てるが、チャット幅では折り返しの方が読みやすい。
+            // Rendering a long streaming code block with SwiftUI `Text` makes
+            // re-layout a linear cost and stalls the main thread. Offload to
+            // `BoundedMonospacedTextView`, word-wrapping the code body at the
+            // container width while capping height at 600pt. Reading long code
+            // via inner scroll avoids the full-text TextKit layout on a
+            // jump-to-bottom (= a many-cell-at-once realize blocking the main
+            // thread for seconds). It drops the old horizontal scroll, but
+            // wrapping is more readable at chat width.
             BoundedMonospacedTextView(
                 attributedText: Self.codeAttributed(code, scale: chatZoom.scale),
                 maxHeight: 600
@@ -722,15 +742,16 @@ private struct CodeBlockView: View {
         return cache
     }()
 
-    /// コード本文の `NSAttributedString` をキャッシュする。`MonospacedTextView`
-    /// 側は `Coordinator.lastApplied === attributedText` で identity 比較するので、
-    /// 同一 `code` に対して同一インスタンスを返すことで親 View の再評価ごとの
-    /// `setAttributedString` を抑える。
-    /// `MarkdownText.prewarm` からも呼べるよう `fileprivate` + `nonisolated` に
-    /// しておく (バックグラウンドでコードブロックも事前ビルドする経路用)。
-    /// `scale` (= `chatZoom.scale`) を NSFont サイズに乗算してフォントスケール
-    /// 機能と整合させる。キャッシュキーには scale を含めて、倍率違いを別エントリ
-    /// 化する (倍率は 0.7〜2.0 の 14 値程度なのでメモリ膨張は許容範囲)。
+    /// Caches the code body's `NSAttributedString`. The `MonospacedTextView`
+    /// side compares identity via `Coordinator.lastApplied === attributedText`,
+    /// so returning the same instance for the same `code` suppresses
+    /// `setAttributedString` on every parent View re-evaluation.
+    /// Kept `fileprivate` + `nonisolated` so it can also be called from
+    /// `MarkdownText.prewarm` (for the path that pre-builds code blocks in the
+    /// background). Multiplies `scale` (= `chatZoom.scale`) into the NSFont size
+    /// to align with the font-scale feature. The cache key includes scale to
+    /// make different scales separate entries (scale is ~14 values in 0.7–2.0,
+    /// so memory growth is acceptable).
     fileprivate nonisolated static func codeAttributed(_ source: String, scale: CGFloat) -> NSAttributedString {
         let key = "\(scale)|\(source)" as NSString
         if let hit = codeCache.object(forKey: key) {

@@ -11,18 +11,18 @@ class RepoService: ObservableObject {
 
     @Published var lastError: String?
 
-    /// `sortedRepos` の memoized キャッシュ。`reposConfig` 更新時 (`didSet`) に
-    /// 無効化される。`ServerManagementView` 親が body 評価ごとに dictionary を
-    /// 並べ替えていたコストを回避する。
+    /// Memoized cache for `sortedRepos`. Invalidated on `reposConfig` update
+    /// (`didSet`). Avoids the cost of the `ServerManagementView` parent
+    /// re-sorting the dictionary on every body evaluation.
     private var sortedReposCache: [(String, RepoConfig)]?
 
-    /// repoID 毎のビルドログを `buildLogStorage` に分離。`ServerManagementView`
-    /// 親はビルドログ flush で再評価されないようにし、編集シートやログパネル
-    /// だけが購読する。
+    /// Per-repoID build logs separated into `buildLogStorage`. Keeps the
+    /// `ServerManagementView` parent from re-evaluating on build-log flushes;
+    /// only the edit sheet and log panel subscribe.
     let buildLogStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
 
-    /// 互換のため公開する access。新しい subscriber は `buildLogStorage.logs(for:)`
-    /// を使うのが望ましい。
+    /// Access exposed for compatibility. New subscribers should prefer
+    /// `buildLogStorage.logs(for:)`.
     var buildLog: [String: [String]] {
         buildLogStorage.logs
     }
@@ -241,8 +241,8 @@ class RepoService: ObservableObject {
               repo.cloneStatus == .cloned else { return }
 
         let localURL = repoLocalURL(for: repo)
-        // ビルド開始時はバッファ・公開ログともクリア。flush 経由で到着待ちの
-        // 旧ビルド出力を新ビルドに混入させない。
+        // Clear both buffer and published log at build start, so old build
+        // output still pending via flush doesn't bleed into the new build.
         buildLogStorage.reset(key: id)
 
         do {
@@ -266,9 +266,9 @@ class RepoService: ObservableObject {
 
     // MARK: - Xcode Detection
 
-    /// `/Applications` を走査してスペースを含まない Xcode を探す。filesystem を
-    /// 触るだけで `RepoService` の state には触らないので nonisolated にして、
-    /// 非同期キャッシュ等から MainActor を占有せずに呼べるようにしてある。
+    /// Scans `/Applications` for an Xcode whose path contains no spaces. It only
+    /// touches the filesystem and not `RepoService` state, so it's nonisolated
+    /// to be callable from async caches etc. without occupying the MainActor.
     nonisolated func findSpaceFreeXcode() -> URL? {
         let appsDir = URL(fileURLWithPath: "/Applications")
         guard let contents = try? FileManager.default.contentsOfDirectory(

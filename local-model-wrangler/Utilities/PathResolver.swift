@@ -55,15 +55,16 @@ enum PathResolver {
         baseDirectoryURL(for: settings).appendingPathComponent("logs")
     }
 
-    /// `run_command` のフルログ退避先 (`~/.local-model-wrangler/logs/commands`)。
-    /// labeled 結果には bare `log_id` だけを渡し、`read_command_log` がここから
-    /// `cmd-<log_id>.log` を解決する。
+    /// Destination for `run_command` full-log offloading (`~/.local-model-wrangler/logs/commands`).
+    /// Labeled results carry only the bare `log_id`, and `read_command_log`
+    /// resolves `cmd-<log_id>.log` from here.
     static func commandLogsDirectoryURL(for settings: AppSettings) -> URL {
         logsDirectoryURL(for: settings).appendingPathComponent("commands")
     }
 
-    /// `log_id` (UUID 文字列) から個別ログファイル URL を組む。`log_id` は
-    /// 呼び出し側で UUID 形式を検証してからここに渡すこと (path traversal 防止)。
+    /// Builds the individual log file URL from a `log_id` (UUID string). The
+    /// caller must validate that `log_id` is in UUID form before passing it
+    /// here (to prevent path traversal).
     static func commandLogURL(for settings: AppSettings, logID: String) -> URL {
         commandLogsDirectoryURL(for: settings).appendingPathComponent("cmd-\(logID).log")
     }

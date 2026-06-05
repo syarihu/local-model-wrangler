@@ -1,5 +1,4 @@
 #!/bin/bash
-# local-model-wrangler/lint.sh
 
 set -e
 

@@ -7,56 +7,55 @@ enum ChatRole: String {
     case tool
 }
 
-/// サイドバー用タイトル自動生成のライフサイクル状態。
-/// codex review (H2) を受けて Bool から enum に拡張。詳細は `ChatSession`
-/// 側の `titleGenerationState` プロパティのドキュメント参照。
+/// Lifecycle state of automatic title generation for the sidebar.
+/// Expanded from Bool to an enum following codex review (H2). See the docs on `ChatSession`'s
+/// `titleGenerationState` property for details.
 enum TitleGenerationState: String {
     case idle
-    case queued // 補助 LLM 起動待ち
-    case inFlight // リクエスト発行済み・応答待ち
-    case done // 生成成功
-    case failed // 生成失敗 (リトライは手動)
+    case queued // waiting for the auxiliary LLM to start
+    case inFlight // request issued, awaiting response
+    case done // generation succeeded
+    case failed // generation failed (retry is manual)
 }
 
-/// セッションごとの権限モード。LLM に公開するツール集合と system prompt の
-/// capability 説明をこの値で切り替える。session 開始 (= 最初の user message
-/// 投入) より前にだけ変更可能で、以後は固定する: ツール一覧の変更は
-/// llama.cpp チャットテンプレート上で system プロンプト先頭付近を書き換え、
-/// llama.cpp の prompt cache prefix を位置 0 から壊して履歴全体を再評価
-/// させてしまう (実測 200s 級スパイク)。session 単位でロックすることで
-/// 「このセッションが始まった時点での実効ツール集合」が turn を跨いで
-/// 不変に保てる。
+/// Per-session permission mode. This value switches the tool set exposed to the LLM and the
+/// capability description in the system prompt. It can only be changed before the session
+/// starts (= the first user message is submitted), and is fixed thereafter: changing the tool
+/// list rewrites the area near the start of the system prompt in the llama.cpp chat template,
+/// breaking llama.cpp's prompt cache prefix from position 0 and forcing the entire history to
+/// be re-evaluated (measured spikes of ~200s). Locking per session keeps "the effective tool
+/// set at the time this session started" invariant across turns.
 enum SessionMode: String, Codable, CaseIterable, Comparable {
-    /// 読み取り専用。file 探索・semantic_search・gh/git の read-only サブ
-    /// コマンドのみ。ファイル編集も commit / push もコマンド実行も不可。
+    /// Read-only. File exploration, semantic_search, and read-only gh/git subcommands only.
+    /// No file edits, no commit/push, no command execution.
     case explore
-    /// 読み取り + 書き込み。`Write` / `Edit` / `git_commit` / `git_create_branch`
-    /// まで許可。`git_push` / `gh_pr_create` / 任意コマンド実行は不可。
+    /// Read + write. Allows up to `Write` / `Edit` / `git_commit` / `git_create_branch`.
+    /// No `git_push` / `gh_pr_create` / arbitrary command execution.
     case edit
-    /// 上記すべて + `git_push` / `gh_pr_create` / `run_command`。破壊的操作は
-    /// インライン承認 (`WriteApprovalService`) を必ず通る。
+    /// All of the above + `git_push` / `gh_pr_create` / `run_command`. Destructive operations
+    /// always go through inline approval (`WriteApprovalService`).
     case command
-    /// `.command` と同じ権限を持つが、**`run_command` の自動実行** がデフォルト。
-    /// 例外で承認 UI を出すケース:
-    /// - LLM が `run_command` で `requires_approval: true` を指定した呼び出し
-    /// - コード側 deny-list (`sudo` / `rm -rf` 破壊的 / `curl|sh` 等の RCE /
-    ///   `dd of=/dev/...` / `mkfs` / system path への `chmod -R` / fork bomb 等)
-    ///   は LLM 判断を無視して常に承認 UI を出す
-    /// - `git_commit` / `git_create_branch`: hook (`pre-commit` /
-    ///   `commit-msg` / `post-checkout`) が任意コード実行を起こせるので
-    ///   auto モードでも常に承認継続
-    /// - `git_push` / `gh_pr_create`: remote 公開 + `pre-push` hook の両理由で
-    ///   常に承認継続
+    /// Same permissions as `.command`, but **auto-execution of `run_command`** by default.
+    /// Cases that still show the approval UI as exceptions:
+    /// - Calls where the LLM specified `requires_approval: true` on `run_command`
+    /// - The code-side deny-list (`sudo` / destructive `rm -rf` / RCE like `curl|sh` /
+    ///   `dd of=/dev/...` / `mkfs` / `chmod -R` on a system path / fork bomb, etc.)
+    ///   always shows the approval UI regardless of the LLM's judgment
+    /// - `git_commit` / `git_create_branch`: hooks (`pre-commit` / `commit-msg` /
+    ///   `post-checkout`) can trigger arbitrary code execution, so approval continues even
+    ///   in auto mode
+    /// - `git_push` / `gh_pr_create`: approval always continues for both reasons of remote
+    ///   publication and the `pre-push` hook
     ///
-    /// `Write` / `Edit` は他モードと同じく承認なし (= scope 内 file write は
-    /// 元から承認不要)。
+    /// `Write` / `Edit` require no approval, same as other modes (= in-scope file writes need
+    /// no approval to begin with).
     case autoCommand = "auto_command"
 
-    /// 権限の強さ順位。`.explore < .edit < .command < .autoCommand`。
-    /// `minimumSessionMode(for:)` の結果との `<=` 比較で「許可される
-    /// 最小モード以上か」を判定するために使う。`.autoCommand` を rank 3 に
-    /// することで、`.command` で公開済みのツール (run_command 含む) は
-    /// 自動的に `.autoCommand` でも公開される。
+    /// Permission strength rank. `.explore < .edit < .command < .autoCommand`.
+    /// Used in a `<=` comparison against the result of `minimumSessionMode(for:)` to decide
+    /// "is it at or above the minimum permitted mode". Making `.autoCommand` rank 3 means
+    /// tools already exposed in `.command` (including run_command) are automatically exposed
+    /// in `.autoCommand` too.
     private var rank: Int {
         switch self {
         case .explore: 0
@@ -88,9 +87,9 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
         }
     }
 
-    /// system prompt と人間向け表示で「このモードで何ができるか」を 1 行で表す。
-    /// `capabilitySummary(for:)` の長文説明と矛盾しないよう、現在実装されている
-    /// 実効ツール集合に合わせて書く。
+    /// A one-line description of "what this mode can do" for the system prompt and
+    /// human-facing display. Written to match the currently implemented effective tool set so
+    /// it doesn't contradict the longer description in `capabilitySummary(for:)`.
     var shortDescription: String {
         switch self {
         case .explore: "Read-only: file/git exploration only. No edits, commits, or remote operations."
@@ -118,57 +117,56 @@ struct PreassemblyContextRef: Identifiable, Hashable {
     var score: Float
 }
 
-/// auto-retry がどう着地したかを表す終端ラベル。`runConversation` の
-/// `exitReason` と相関するが「retry 視点での結末」を独立させる。`RecoveryMetadata`
-/// と JSONL `empty_response_auto_retry_resolved` の両方が共通参照する。
+/// Terminal label representing how the auto-retry landed. Correlates with `runConversation`'s
+/// `exitReason` but makes "the outcome from a retry perspective" independent. Referenced in
+/// common by both `RecoveryMetadata` and JSONL `empty_response_auto_retry_resolved`.
 enum AutoRetryOutcome: String {
-    /// 復帰した round で最終テキスト回答が出た。
+    /// A final text answer came out in the recovered round.
     case finalAnswer = "final_answer"
-    /// 復帰しきれずもう一度空応答が来た。
+    /// Failed to recover and another empty response arrived.
     case emptyAgain = "empty_again"
-    /// turn 自体がキャンセルされた。
+    /// The turn itself was cancelled.
     case cancelled
-    /// SSE / 通信エラーで終わった。
+    /// Ended with an SSE / communication error.
     case error
-    /// retry 後も tool 連打で max_rounds を踏んだ。
+    /// Hit max_rounds with continued tool spamming even after retry.
     case maxRounds = "max_rounds"
 }
 
-/// 自動再開 (auto-retry) で復帰した assistant 行に表示するバッジ用の投影データ。
-/// 真のソースは ChatService の per-turn auto-retry event log で、JSONL にも
-/// 別 kind (`empty_response_auto_retry` / `empty_response_auto_retry_resolved`) で
-/// 落ちている。
+/// Projection data for the badge shown on an assistant row recovered via auto-retry.
+/// The true source is ChatService's per-turn auto-retry event log, which also lands in JSONL
+/// under separate kinds (`empty_response_auto_retry` / `empty_response_auto_retry_resolved`).
 ///
-/// `eventID` は JSONL 上の event と同じ ID を持っていて、UI <-> JSONL <-> debug
-/// 取り出しの三方を一意に紐づけられる。`outcome` は projection 時点では nil で、
-/// turn 終了時に確定値で置き換わる (構造体は immutable なので新しい
-/// `RecoveryMetadata` を生成して assistant に再代入する)。
+/// `eventID` holds the same ID as the event in JSONL, uniquely linking the three sides of
+/// UI <-> JSONL <-> debug extraction. `outcome` is nil at projection time and is replaced
+/// with a finalized value when the turn ends (the struct is immutable, so a new
+/// `RecoveryMetadata` is created and reassigned to the assistant).
 struct RecoveryMetadata: Hashable {
-    /// per-turn の auto-retry event を一意に識別する ID。JSONL `retry_event_id`
-    /// と同じ値が入る。
+    /// ID that uniquely identifies the per-turn auto-retry event. Holds the same value as
+    /// JSONL `retry_event_id`.
     let eventID: UUID
-    /// 空応答が起きた round (= retry を発火させた側)。
+    /// The round where the empty response occurred (= the side that triggered retry).
     let triggerRound: Int
-    /// turn 終了時に確定する outcome。projection 時点では nil。
+    /// The outcome finalized when the turn ends. nil at projection time.
     let outcome: AutoRetryOutcome?
 }
 
-/// `ChatMessage` の保存 role と payload 送信 role を分離するための明示マーカー。
-/// 現状は内部 nudge を `.system` で保存しつつ payload では `.user` で送る用途
-/// のみ想定。将来別のパターンが必要になったら新しい case を足して限定列挙の
-/// まま運用する (ChatRole? を全許容にしないことで、不正な組み合わせを型レベル
-/// で塞ぐ)。
+/// Explicit marker to separate `ChatMessage`'s stored role from its payload-send role.
+/// Currently the only intended use is storing an internal nudge as `.system` while sending it
+/// as `.user` in the payload. If another pattern is needed in the future, add a new case and
+/// keep operating as a closed enumeration (not allowing all of ChatRole? blocks invalid
+/// combinations at the type level).
 enum TransportRoleOverride: Equatable {
-    /// 保存 `.system` → payload `.user`。`ChatMessage` 側で role==.system の時
-    /// だけ受け付けるよう init で assert している。
+    /// Stored `.system` → payload `.user`. `ChatMessage` asserts in init that this is only
+    /// accepted when role == .system.
     case systemAsUser
 }
 
-/// メッセージは参照型 ObservableObject にして row 単位の購読範囲にする。
-/// ストリーミング token append (`message.content += text`) は session の
-/// `@Published var messages: [ChatMessage]` を発火させない (配列内 class ref が
-/// 不変) ので、`ConversationView` 全体は再評価されず、当該 row の `MessageRowView`
-/// だけが再評価される構造になる。
+/// Messages are reference-type ObservableObjects so the subscription scope is per row.
+/// Streaming token append (`message.content += text`) does not fire the session's
+/// `@Published var messages: [ChatMessage]` (the class ref in the array is unchanged), so
+/// the whole `ConversationView` isn't re-evaluated; the structure re-evaluates only that
+/// row's `MessageRowView`.
 @MainActor
 final class ChatMessage: ObservableObject, Identifiable {
     let id: UUID
@@ -178,37 +176,38 @@ final class ChatMessage: ObservableObject, Identifiable {
     @Published var completedAt: Date?
     @Published var toolCalls: [ToolInvocation]?
     let toolCallID: String?
-    /// UI に表示する短縮ラベル (slash command で展開された巨大な本文を user message
-    /// に直接表示すると会話ビューが固まるので、ラベルだけ見せる用途)。nil の時は
-    /// `content` がそのまま表示される。
+    /// Shortened label to display in the UI (for showing only the label, since directly
+    /// displaying the huge body expanded by a slash command in the user message would freeze
+    /// the conversation view). When nil, `content` is displayed as is.
     let displayContent: String?
-    /// この assistant message を作る際に preassembly で注入した CLAUDE.md/AGENTS.md
-    /// チャンク参照。UI で「Context: ..」チップを出すために使う (ターンの最初の
-    /// assistant placeholder にだけ付けて、ツールラウンド継続中は重複させない)。
+    /// References to the CLAUDE.md/AGENTS.md chunks injected via preassembly when creating
+    /// this assistant message. Used to show a "Context: .." chip in the UI (attached only to
+    /// the first assistant placeholder of the turn, not duplicated while tool rounds continue).
     @Published var preassemblyContexts: [PreassemblyContextRef]?
-    /// payload 構築時に書き換えて送る role の限定マーカー (例: 内部 nudge を
-    /// `.system` で保存しつつ payload では `.user` で送る用途)。`buildPayloadMessages`
-    /// がこれを見て payload 上の role 文字列を変換する。
-    /// `nil` の通常メッセージは保存 role がそのまま payload role になる。
-    /// 不正組み合わせ (例: assistant role に systemAsUser を付ける) は init で
-    /// assertion 失敗にして dev で気づける形にしている。
+    /// Limited marker for the role to rewrite and send when building the payload (e.g.
+    /// storing an internal nudge as `.system` while sending it as `.user` in the payload).
+    /// `buildPayloadMessages` looks at this and converts the role string on the payload.
+    /// For a normal message with `nil`, the stored role becomes the payload role as is.
+    /// An invalid combination (e.g. attaching systemAsUser to an assistant role) is made an
+    /// assertion failure in init so it's caught in dev.
     let transportRoleOverride: TransportRoleOverride?
-    /// auto-retry 等の内部イベント由来でこの assistant に付ける UI バッジ情報。
-    /// ChatService が per-turn event log から projection として書き込む。
+    /// UI badge info attached to this assistant, originating from internal events like
+    /// auto-retry. ChatService writes it as a projection from the per-turn event log.
     @Published var recoveryMetadata: RecoveryMetadata?
 
-    /// `buildPayloadMessages` で LLM へ送る `content` を `content` の代わりに
-    /// この値で上書きするためのフィールド。preassembly (Code Auto-RAG / Global
-    /// Context) を **対応する user message に prepend した形で永続化** するために
-    /// 使う。`displayContent` は UI 用、`content` はユーザーが書いた原文、
-    /// `payloadContentOverride` は LLM 送信用、と役割を分離する。
-    /// nil の通常メッセージは従来どおり `content` がそのまま payload に乗る。
-    /// 永続化する設計理由: 旧実装は preassembly を毎ターン system message として
-    /// index 1 に挿入→削除していたが、ターン跨ぎでトークン位置 970 以降が全部
-    /// シフトして KV cache が pos=970 (system プロンプト末尾) のチェックポイント
-    /// より先を捨てる挙動に。新ターンで履歴 30K トークンを再評価するハメに
-    /// なって TTFT が 3 分超のスパイクを観測したので、preassembly を発生 turn の
-    /// user msg に紐付けて以後不変にすることでキャッシュ prefix を維持する。
+    /// Field for overriding the `content` sent to the LLM in `buildPayloadMessages` with this
+    /// value instead of `content`. Used to **persist preassembly (Code Auto-RAG / Global
+    /// Context) prepended into the corresponding user message**. Separates the roles:
+    /// `displayContent` for UI, `content` for the user's original text, and
+    /// `payloadContentOverride` for LLM sending.
+    /// For a normal message with nil, `content` rides on the payload as is, as before.
+    /// Design rationale for persisting: the old implementation inserted preassembly as a
+    /// system message at index 1 every turn and then removed it, but across turns everything
+    /// from token position 970 onward shifted, causing the KV cache to discard everything past
+    /// the pos=970 (end of system prompt) checkpoint. We observed TTFT spikes over 3 minutes
+    /// from re-evaluating 30K tokens of history on a new turn, so we bind preassembly to the
+    /// user msg of the turn where it occurs and keep it immutable thereafter to preserve the
+    /// cache prefix.
     var payloadContentOverride: String?
 
     init(
@@ -224,8 +223,8 @@ final class ChatMessage: ObservableObject, Identifiable {
         transportRoleOverride: TransportRoleOverride? = nil,
         recoveryMetadata: RecoveryMetadata? = nil
     ) {
-        // override の組み合わせガード。release ビルドでは assert は no-op だが、
-        // dev で「保存 role と override が噛み合ってない」呼び出しを早期に検知する。
+        // Override combination guard. assert is a no-op in release builds, but it catches
+        // calls in dev where "the stored role and override don't line up" early.
         if let override = transportRoleOverride {
             switch override {
             case .systemAsUser:
@@ -249,28 +248,28 @@ final class ChatMessage: ObservableObject, Identifiable {
     }
 }
 
-/// 1 ターン (ユーザー発話 → assistant 最終応答 までの 1 サイクル) の進行状態を
-/// 持つ独立した ObservableObject。`ChatSession` から分離することで:
+/// An independent ObservableObject holding the progress state of one turn (one cycle from a
+/// user utterance to the assistant's final response). By separating it from `ChatSession`:
 ///
-/// - `messages` 配列変更 (append 等) による再評価が、ターン進行状態だけを購読
-///   する小さなビュー (`liveTurnTimer` / `continuationBanner` / 考え中インジ) を
-///   巻き込まなくなる。
-/// - 逆に turn 開始/終了で頻繁に動く `currentTurnStartedAt` / `lastTurnElapsed` /
-///   `awaitingFirstByteSince` の変更が `messagesArea` (履歴件数を 1 パス走査する)
-///   を再評価させないようにできる。
+/// - Re-evaluation due to `messages` array changes (append etc.) no longer drags in the small
+///   views that subscribe only to turn progress state (`liveTurnTimer` / `continuationBanner`
+///   / thinking indicator).
+/// - Conversely, changes to `currentTurnStartedAt` / `lastTurnElapsed` /
+///   `awaitingFirstByteSince`, which move frequently at turn start/end, no longer re-evaluate
+///   `messagesArea` (which scans the history count in one pass).
 ///
-/// 旧構造は全部 `ChatSession` に乗っていて、ターン状態の変更で会話ペイン全体が
-/// 再評価され、履歴件数に比例した `messagesArea` の displayMessages 構築が走って
-/// いた。それを観測スコープ分離で止める。
+/// The old structure had everything on `ChatSession`, so a turn-state change re-evaluated the
+/// whole conversation pane and ran `messagesArea`'s displayMessages build proportional to the
+/// history count. We stop that by separating observation scopes.
 @MainActor
 final class ChatTurnState: ObservableObject {
     @Published var pendingContinuation: Bool
     @Published var currentTurnStartedAt: Date?
     @Published var lastTurnElapsed: TimeInterval?
-    /// SSE リクエストを投げてから最初のバイトが届くまでの待ち開始時刻。
-    /// セッション切替で KV cache が捨てられた直後など、prompt 再評価で長時間
-    /// 無音になるケースを UI で「再計算中」として可視化するために使う。
-    /// 最初のイベント受信時に nil に戻す。
+    /// The start time of waiting from issuing the SSE request until the first byte arrives.
+    /// Used to visualize in the UI as "recomputing" cases where there's prolonged silence due
+    /// to prompt re-evaluation, such as right after the KV cache is discarded on a session
+    /// switch. Reset to nil when the first event is received.
     @Published var awaitingFirstByteSince: Date?
 
     init(
@@ -286,55 +285,55 @@ final class ChatTurnState: ObservableObject {
     }
 }
 
-/// セッションは参照型 ObservableObject にしておくことで、ストリーミング中の
-/// `messages` 更新が `ChatService.sessions` 配列の publish に伝播せず、対象
-/// セッションだけを購読する `ConversationView` の body 評価で済むようにする。
-/// `sessions[i].xxx = ...` 経由のミューテーションは値型と違い配列自身を変えない
-/// ので、`@Published var sessions: [ChatSession]` は配列の追加・削除・並べ替えの
-/// 時にだけ発火するようになる。
+/// Keeping the session a reference-type ObservableObject means `messages` updates during
+/// streaming don't propagate to the publish of the `ChatService.sessions` array, so only the
+/// body of the `ConversationView` subscribing to the target session is evaluated. Unlike value
+/// types, mutation via `sessions[i].xxx = ...` doesn't change the array itself, so
+/// `@Published var sessions: [ChatSession]` fires only on array add/remove/reorder.
 ///
-/// ターン進行状態 (`pendingContinuation` / `currentTurnStartedAt` /
-/// `lastTurnElapsed` / `awaitingFirstByteSince`) は別 ObservableObject の
-/// `ChatTurnState` に切り出し、UI 側で観測スコープを分けられるようにしている。
+/// Turn progress state (`pendingContinuation` / `currentTurnStartedAt` / `lastTurnElapsed` /
+/// `awaitingFirstByteSince`) is split out into a separate ObservableObject `ChatTurnState`
+/// so observation scopes can be separated on the UI side.
 @MainActor
 final class ChatSession: ObservableObject, Identifiable {
     let id: UUID
     @Published var title: String
-    /// LLM タイトル自動生成の状態。codex review (H2) で Bool では未起動・DL 中・
-    /// クラッシュ時の取りこぼしを永久化するという指摘があり、enum に拡張した。
+    /// State of automatic LLM title generation. codex review (H2) pointed out that with a Bool,
+    /// the not-started / downloading / crash-time drops would be made permanent, so it was
+    /// expanded to an enum.
     ///
-    /// 状態遷移:
-    /// - `.idle`: 初期。初回 user 発話後に補助 LLM が起動していれば `.inFlight` へ
-    ///   遷移、起動していなければ `.queued` で保留する。
-    /// - `.queued`: 補助 LLM 起動を待っているセッション。`AuxiliaryLLMService` が
-    ///   `.running` に遷移すると `ChatService.backfillQueuedTitles()` が一括で
-    ///   生成リクエストを発行して `.inFlight` へ進める。
-    /// - `.inFlight`: リクエスト発行済み・応答待ち。
-    /// - `.done`: 生成成功 (or ユーザーが手動 rename した結果と区別しない)。
-    /// - `.failed`: 生成リクエスト失敗。再試行は手動扱い (variant 切替 / リセット)。
+    /// State transitions:
+    /// - `.idle`: initial. After the first user utterance, transitions to `.inFlight` if the
+    ///   auxiliary LLM is running, or holds at `.queued` if not.
+    /// - `.queued`: a session waiting for the auxiliary LLM to start. When `AuxiliaryLLMService`
+    ///   transitions to `.running`, `ChatService.backfillQueuedTitles()` issues generation
+    ///   requests in bulk and advances them to `.inFlight`.
+    /// - `.inFlight`: request issued, awaiting response.
+    /// - `.done`: generation succeeded (or, not distinguished from a manual user rename).
+    /// - `.failed`: generation request failed. Retry is treated as manual (variant switch / reset).
     ///
-    /// `@Published` 化の理由 (codex review 2 nd pass): SessionRow が
-    /// `.queued`/`.inFlight`/`.failed` で右端アフォーダンスを描き分けるようになったため、
-    /// 状態遷移時に行が再描画される必要がある。
+    /// Reason for making it `@Published` (codex review 2nd pass): since SessionRow now draws
+    /// the right-edge affordance differently for `.queued`/`.inFlight`/`.failed`, the row needs
+    /// to redraw on state transitions.
     @Published var titleGenerationState: TitleGenerationState = .idle
-    /// 直近に LLM が成功させたタイトル。再生成が失敗した時、`prefix(40)` の
-    /// 機械的フォールバックに巻き戻すのではなく、ここに保持してある前回成功
-    /// タイトルへ戻すために使う (codex review 2 nd pass: 失敗時の破壊的
-    /// ロールバックを抑制)。初回成功までは nil、手動 rename には追随しない
-    /// (= LLM が選んだ最後のタイトルだけを覚える)。
+    /// The title the LLM most recently produced successfully. When regeneration fails, used to
+    /// revert to this held last-successful title rather than rolling back to the mechanical
+    /// `prefix(40)` fallback (codex review 2nd pass: suppress destructive rollback on failure).
+    /// nil until the first success; does not track manual renames (= only remembers the last
+    /// title the LLM chose).
     var lastGeneratedTitle: String?
     let createdAt: Date
     @Published var messages: [ChatMessage]
     @Published var targetIDs: [UUID]
-    /// セッションの権限モード。`newSession()` で `AppSettings.defaultSessionMode`
-    /// を snapshot した値が入る。最初の user message が投入された後は
-    /// `ChatView` 側で UI を disabled にしてロック (中盤変更は `tools[]` /
-    /// system prompt を書き換えて prompt cache prefix を位置 0 から壊すため)。
+    /// The session's permission mode. Holds the value snapshotted from
+    /// `AppSettings.defaultSessionMode` in `newSession()`. After the first user message is
+    /// submitted, `ChatView` disables the UI to lock it (a mid-conversation change rewrites
+    /// `tools[]` / system prompt and breaks the prompt cache prefix from position 0).
     @Published var mode: SessionMode
-    /// ターン進行状態。`@Published` ではなく内部の publish に任せるので、
-    /// `turnState.currentTurnStartedAt` 等の変更で `ChatSession` 全体は publish
-    /// しない。`turnState` を別途 `@ObservedObject` で購読するビューだけが
-    /// 再評価される。
+    /// Turn progress state. Since it relies on internal publishing rather than `@Published`,
+    /// changes to `turnState.currentTurnStartedAt` etc. don't publish the whole `ChatSession`.
+    /// Only views that separately subscribe to `turnState` via `@ObservedObject` are
+    /// re-evaluated.
     let turnState: ChatTurnState
 
     init(
@@ -357,11 +356,11 @@ final class ChatSession: ObservableObject, Identifiable {
 }
 
 extension ChatSession {
-    /// 「このセッションは設定 / 対象選択 / モード変更を受け付けるか」を返す。
-    /// 最初の user message が入った瞬間から false になる。理由は `SessionMode`
-    /// 型の doc コメント参照 (= ツール集合変更で prompt cache prefix を破壊する)。
-    /// ただし system / tool / assistant の中間メッセージは「ターン進行中の状態」
-    /// なのでカウントせず、純粋に user 発話の有無で判定する。
+    /// Returns "whether this session accepts settings / target selection / mode changes".
+    /// Becomes false the moment the first user message arrives. See the `SessionMode` type's
+    /// doc comment for the reason (= a tool-set change destroys the prompt cache prefix).
+    /// However, intermediate system / tool / assistant messages are "in-progress turn state",
+    /// so they aren't counted; the decision is based purely on whether a user utterance exists.
     var isLockedForSettingsChange: Bool {
         messages.contains { $0.role == .user }
     }

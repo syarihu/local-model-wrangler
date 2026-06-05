@@ -42,8 +42,8 @@ struct SettingsFormView: View {
             }
             .frame(maxHeight: .infinity)
 
-            // どのタブからでも 1 クリックでサーバーログを覗ける Xcode 風の下部パネル。
-            // 開閉状態 / 高さは @AppStorage で永続化。
+            // Xcode-style bottom panel for peeking at server logs in one click
+            // from any tab. Open/closed state and height persist via @AppStorage.
             Divider()
             LogPanelView(processManager: processManager)
         }
@@ -538,7 +538,7 @@ private struct ModelEditForm: View {
         .formStyle(.grouped)
         .onAppear { loadModel() }
         .onChange(of: editID) { _, _ in
-            // ID 入力を直したら直前のバリデーションエラー表示は引っ込めるのだ。
+            // Clear the prior validation error display once the ID input is edited.
             if saveErrorMessage != nil { saveErrorMessage = nil }
         }
     }
@@ -604,7 +604,7 @@ private struct ModelEditForm: View {
 
         applyEdit(&updated)
 
-        // YAML への書き込みが失敗したら状態をすべて巻き戻すためのスナップショット。
+        // Snapshot used to roll back all state if writing to YAML fails.
         let snapshotModels = configService.config.models
         let snapshotSelectedID = configService.selectedModelID
 
@@ -620,7 +620,7 @@ private struct ModelEditForm: View {
         }
 
         if !configService.save() {
-            // ロールバック: メモリ / UserDefaults を保存前に戻す。
+            // Rollback: restore memory / UserDefaults to their pre-save state.
             configService.config.models = snapshotModels
             if configService.selectedModelID != snapshotSelectedID {
                 configService.selectModel(snapshotSelectedID)
@@ -629,8 +629,9 @@ private struct ModelEditForm: View {
             return
         }
 
-        // 保存成功後に親の選択 ID を更新すると `.id(modelID)` で View が再生成され、
-        // 新 ID で loadModel が再実行される。失敗時はここに到達しないので親側は据え置かれる。
+        // Updating the parent's selected ID after a successful save regenerates
+        // the View via `.id(modelID)`, re-running loadModel with the new ID. On
+        // failure we never reach here, so the parent is left untouched.
         if trimmedNewID != modelID {
             selectedModelID = trimmedNewID
         }
@@ -644,8 +645,8 @@ private struct ModelEditForm: View {
         model.hfRepo = editHfRepo
         model.alias = editAlias
 
-        // llama.cpp 系のフィールドは backend に関係なく値を保持する
-        // (UI 上は MLX 時に非表示。再度切り替えても値が消えないため)
+        // Keep llama.cpp-family fields regardless of backend
+        // (hidden in the UI for MLX, but the values survive switching back).
         model.chatTemplateFile = editChatTemplateFile
         model.ctxSize = editCtxSize
         model.batchSize = editBatchSize
@@ -674,12 +675,12 @@ private struct ModelEditForm: View {
         model.specNgramModNMin = editSpecNgramModNMin
         model.specNgramModNMax = editSpecNgramModNMax
 
-        // MLX 系も同様に保持
+        // Keep MLX-family fields likewise.
         model.chatTemplateArgs = editChatTemplateArgs
         model.trustRemoteCode = editTrustRemoteCode
         model.maxTokens = editMaxTokens
 
-        // サンプラー (両 backend 共通)。Optional のまま保持して round-trip を維持する。
+        // Sampler (common to both backends). Keep Optional as-is to preserve round-trip.
         model.temp = editTemp
         model.topP = editTopP
         model.topK = editTopK
@@ -737,8 +738,9 @@ struct OptionalIntField: View {
     var placeholder: String = "未設定"
 
     var body: some View {
-        // macOS の Form では `TextField(title:text:)` の title が値入力後もラベルとして
-        // 残ってしまうため、title は空にして placeholder は `prompt:` で渡す。
+        // In a macOS Form, the title of `TextField(title:text:)` lingers as a
+        // label even after a value is entered, so leave the title empty and
+        // pass the placeholder via `prompt:`.
         TextField("", text: Binding(
             get: { value.map(String.init) ?? "" },
             set: { newValue in
@@ -776,7 +778,7 @@ struct OptionalDoubleField: View {
     }
 
     private static func format(_ v: Double) -> String {
-        // 末尾の余計なゼロを抑える (1.0 -> "1", 0.95 -> "0.95")
+        // Suppress trailing extraneous zeros (1.0 -> "1", 0.95 -> "0.95").
         if v.truncatingRemainder(dividingBy: 1) == 0 {
             return String(format: "%g", v)
         }
@@ -897,8 +899,8 @@ private struct AddModelSheet: View {
                         selectedModelID = trimmedID
                         isPresented = false
                     } else {
-                        // ConfigService.addModel が失敗時に config.models をロールバック済み。
-                        // シートは閉じずにエラー表示のみ更新する。
+                        // ConfigService.addModel already rolled back config.models on failure.
+                        // Keep the sheet open and only update the error display.
                         errorMessage = configService.lastError ?? "モデルの追加に失敗しました。"
                     }
                 }
@@ -913,7 +915,7 @@ private struct AddModelSheet: View {
         .padding()
         .frame(width: 450)
         .onChange(of: modelID) { _, _ in
-            // ID 入力を直したらバリデーションエラーは引っ込めるのだ。
+            // Clear the validation error once the ID input is edited.
             if errorMessage != nil { errorMessage = nil }
         }
     }

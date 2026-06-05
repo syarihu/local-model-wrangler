@@ -1,17 +1,18 @@
 import Foundation
 
-/// `web_fetch` の sandbox-exec 周りの状態 / probe / profile を集約する名前空間。
-/// `BuiltinWebFetchTool` から切り出して責務を分離した。
+/// Namespace consolidating `web_fetch`'s sandbox-exec state / probe / profile.
+/// Split out from `BuiltinWebFetchTool` to separate responsibilities.
 ///
-/// 責務:
-/// - sandbox-exec の起動可能性を runtime で probe して結果をキャッシュ
-/// - 本番 sandbox profile の保持
-/// - 「sandboxed / unsandboxed allowed / unavailable」の 3 状態を表す type
+/// Responsibilities:
+/// - Probe sandbox-exec launchability at runtime and cache the result
+/// - Hold the production sandbox profile
+/// - A type representing the 3 states "sandboxed / unsandboxed allowed /
+///   unavailable"
 enum WebFetchSandbox {
     enum State {
-        case sandboxed // sandbox-exec を使う
-        case unsandboxedAllowed // ユーザーが明示同意済み
-        case unavailableAndNotAllowed // unavailable + 明示同意なし → 拒否
+        case sandboxed // use sandbox-exec
+        case unsandboxedAllowed // user has explicitly consented
+        case unavailableAndNotAllowed // unavailable + no explicit consent → refuse
 
         var uiLabel: String {
             switch self {
@@ -25,9 +26,9 @@ enum WebFetchSandbox {
     static let sandboxExecPath = "/usr/bin/sandbox-exec"
     static let curlPath = "/usr/bin/curl"
 
-    /// 本番 sandbox プロファイル。curl が動くだけの権限を許可し、書き込み
-    /// (file-write*) / IPC / fork は基本拒否する。`web_fetch` の curl 起動時に
-    /// `sandbox-exec -p <これ> /usr/bin/curl ...` の形で渡す。
+    /// Production sandbox profile. Grants only the permissions needed for curl to
+    /// run, and broadly denies writes (file-write*) / IPC / fork. Passed at
+    /// `web_fetch`'s curl launch as `sandbox-exec -p <this> /usr/bin/curl ...`.
     static let sandboxProfile = """
     (version 1)
     (deny default)
@@ -43,10 +44,12 @@ enum WebFetchSandbox {
     (allow signal (target self))
     """
 
-    /// 設定 + sandbox-exec probe 結果から sandbox 利用可否を決定する。
-    /// - probe 成功 → `.sandboxed`
-    /// - probe 失敗 + `webFetchAllowUnsandboxed = true` → `.unsandboxedAllowed`
-    /// - probe 失敗 + 同設定 false → `.unavailableAndNotAllowed` (= web_fetch 拒否)
+    /// Decide whether the sandbox can be used from the settings + sandbox-exec
+    /// probe result.
+    /// - probe success → `.sandboxed`
+    /// - probe failure + `webFetchAllowUnsandboxed = true` → `.unsandboxedAllowed`
+    /// - probe failure + same setting false → `.unavailableAndNotAllowed`
+    ///   (= web_fetch refused)
     static func resolveState() async -> State {
         let probeOK = await probeIsHealthy()
         if probeOK {
@@ -61,33 +64,37 @@ enum WebFetchSandbox {
         AppSettingsService.shared.settings.webFetchAllowUnsandboxed
     }
 
-    /// sandbox-exec の **起動可能性** を確認する probe。
+    /// Probe that checks sandbox-exec's **launchability**.
     ///
-    /// 検証スコープ (本番と同じ profile + curl --version で確認できる範囲):
-    ///   1. `sandbox-exec` 自体が起動する (SIP / permission / 存在性)
-    ///   2. 本番 `sandboxProfile` (deny default ベース) が現行 macOS で構文 /
-    ///      許可集合上 valid (= sandbox_apply が成功する)
-    ///   3. 同 profile 配下で `/usr/bin/curl` のプロセス起動が許可される
-    ///      (`(allow process-exec)` / `(allow file-read*)` 等が profile に揃って
-    ///      いる)
+    /// Verification scope (what the production profile + curl --version can check):
+    ///   1. `sandbox-exec` itself launches (SIP / permission / existence)
+    ///   2. The production `sandboxProfile` (deny-default based) is valid on the
+    ///      current macOS syntactically / in its permission set (= sandbox_apply
+    ///      succeeds)
+    ///   3. Process launch of `/usr/bin/curl` is permitted under that profile
+    ///      (`(allow process-exec)` / `(allow file-read*)` etc. are present in the
+    ///      profile)
     ///
-    /// 検証スコープ外 (実 fetch で必要だが probe で踏まないもの):
-    ///   - `(allow network-outbound)` / `(allow mach-lookup)` の実効性
-    ///     (`curl --version` は network egress / DNS lookup を行わない)
-    ///   - 実 URL に対する TLS handshake / DNS resolve / connect 経路
-    ///   - sandbox profile が新規追加した rule に対する OS 側の挙動更新
+    /// Out of verification scope (needed for a real fetch but not exercised by the
+    /// probe):
+    ///   - The effectiveness of `(allow network-outbound)` / `(allow mach-lookup)`
+    ///     (`curl --version` performs no network egress / DNS lookup)
+    ///   - The TLS handshake / DNS resolve / connect path for a real URL
+    ///   - OS-side behavior updates for rules newly added to the sandbox profile
     ///
-    /// → probe が healthy でも実 fetch が profile rule 不足で失敗するケースは
-    /// 残りうる (= 可用性の問題、機密性は影響なし)。Integration test や
-    /// 実運用フィードバックで profile を継続的に詰める前提。
-    /// 結果は per-process でキャッシュ (sandbox-exec の状態は app 起動中に
-    /// 変わらないので 1 回だけで十分)。
+    /// → Cases where the probe is healthy but a real fetch fails due to a missing
+    /// profile rule can remain (= availability issue, no confidentiality impact).
+    /// Assumes the profile is continuously refined via integration tests and
+    /// real-world feedback.
+    /// The result is cached per-process (sandbox-exec's state doesn't change during
+    /// the app's lifetime, so once is enough).
     ///
-    /// **race 対策**: 起動直後に複数 Task が並列に `resolveState()` に入る場合、
-    /// 旧実装は両者が `sandbox-exec` を起動して last-writer-wins で結果を上書き
-    /// していた (= 健常環境でも一時的に false 観測する経路が存在した)。
-    /// 進行中の Task を box に持って、後発の caller は同じ Task を `await` する
-    /// 形にして idempotent にする。
+    /// **Race mitigation**: when multiple Tasks enter `resolveState()` in parallel
+    /// right after launch, the old implementation had both launch `sandbox-exec`
+    /// and overwrite the result last-writer-wins (= a path existed where even a
+    /// healthy environment was temporarily observed as false). Hold the in-progress
+    /// Task in a box and have later callers `await` the same Task, making it
+    /// idempotent.
     private enum ProbeState {
         case unstarted
         case running(Task<Bool, Never>)
@@ -97,8 +104,8 @@ enum WebFetchSandbox {
     private static let probeState = Locked<ProbeState>(.unstarted)
 
     private static func probeIsHealthy() async -> Bool {
-        // critical section 内で「自分が probe を起こすか」「他 Task の Task を
-        // 待つか」「resolved を読むか」を atomic に判定する。
+        // Within the critical section, atomically decide whether "I start the
+        // probe," "I wait on another Task's Task," or "I read resolved."
         let action = probeState.mutate { (state: inout ProbeState) -> ProbeState in
             switch state {
             case .resolved, .running:
@@ -115,21 +122,21 @@ enum WebFetchSandbox {
         case let .resolved(value):
             return value
         case let .running(task):
-            // 起動者・便乗者問わず、同じ Task の value を await して同じ
-            // result を取り出す。複数 caller が並列に到達した場合、全員が
-            // 同一の result で `.resolved(result)` を上書きするだけなので
-            // 冪等で副作用なし。
+            // Whether initiator or piggybacker, await the same Task's value to
+            // obtain the same result. If multiple callers arrive in parallel, they
+            // all just overwrite `.resolved(result)` with the identical result, so
+            // it's idempotent with no side effects.
             let result = await task.value
             probeState.mutate { state in state = .resolved(result) }
             return result
         case .unstarted:
-            // mutate 直後に必ず .running か .resolved になっているはず。
-            // 不変式違反の保険として false 寄せ (= fail-closed)。
+            // Right after mutate it must be .running or .resolved. As insurance
+            // against an invariant violation, lean to false (= fail-closed).
             return false
         }
     }
 
-    /// 実際に sandbox-exec を起動する probe 本体。
+    /// The probe core that actually launches sandbox-exec.
     private static func runProbe() async -> Bool {
         guard FileManager.default.isExecutableFile(atPath: sandboxExecPath) else {
             return false

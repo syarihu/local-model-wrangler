@@ -56,7 +56,7 @@ class StatusBarManager: NSObject, ObservableObject {
         mcpServerManager.stopAll()
     }
 
-    /// アプリ終了時に呼ぶ同期版。子プロセスを孤立させずに確実に終了させる。
+    /// Synchronous version called at app termination. Reliably terminates child processes without orphaning them.
     func stopServerSync(timeout: TimeInterval = 2.0) {
         let half = timeout / 2
         if processManager.status == .running || processManager.status == .starting || processManager.status == .error {

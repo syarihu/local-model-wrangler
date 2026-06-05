@@ -1,24 +1,26 @@
 import Foundation
 
-/// chunk content の SHA256 → embedding vector のグローバル永続キャッシュ。
+/// Global persistent cache from a chunk content's SHA256 to its embedding vector.
 ///
-/// 役割: ブランチ往復・stash pop・revert 等で「以前 embed した内容に戻る」
-/// シナリオで再 embed を 0 にする。`SemanticIndexService` 内の hashCache だけだと
-/// chunks が物理削除されると失われる (= 戻り embed が必要) ので、こちら側で
-/// 別管理して長生きさせる。
+/// Purpose: drive re-embedding to zero in scenarios that "return to previously
+/// embedded content" such as branch round-trips, stash pops, and reverts. The
+/// hashCache inside `SemanticIndexService` alone is lost when chunks are
+/// physically deleted (= re-embedding is required), so this side manages it
+/// separately and keeps it long-lived.
 ///
-/// embedding は同じテキスト + 同じモデルで同じ vector が出る決定的処理なので、
-/// target を跨いで安全に共有できる。EmbeddingGemma を別 model variant に切り替
-/// えたときは vector の次元数が変わって不整合になりうるので、その時は手動
-/// (or 設定変更検知) でクリアする想定。
+/// Embedding is deterministic — the same text + same model yields the same
+/// vector — so it can be safely shared across targets. Switching EmbeddingGemma
+/// to a different model variant can change the vector dimension and cause a
+/// mismatch, so in that case the cache is expected to be cleared manually
+/// (or on detecting a settings change).
 @MainActor
 class EmbeddingCacheService {
     static let shared = EmbeddingCacheService()
 
-    /// LRU eviction の上限エントリ数。100K で ~120MB ディスク (1 vector ≈ 1.2KB)。
+    /// Max entry count for LRU eviction. 100K is ~120MB on disk (1 vector ≈ 1.2KB).
     private static let maxEntries = 100_000
-    /// eviction 時に一度に削る割合 (10% = 10K 件)。これを上限ぎりぎりで毎回
-    /// 1 件ずつ削るより償却コストが下がる。
+    /// Fraction to drop at once on eviction (10% = 10K entries). This lowers
+    /// amortized cost versus dropping one entry at a time right at the limit.
     private static let evictBatch = maxEntries / 10
 
     private var cache: [String: Entry] = [:]
@@ -44,7 +46,7 @@ class EmbeddingCacheService {
         cache.count
     }
 
-    /// hash に対応する vector を返す。LRU 用に lastUsed も更新する。
+    /// Returns the vector for the given hash. Also updates lastUsed for LRU.
     func get(_ hash: String) -> [Float]? {
         guard var entry = cache[hash] else { return nil }
         entry.lastUsed = Date().timeIntervalSince1970
@@ -53,7 +55,7 @@ class EmbeddingCacheService {
         return entry.vector
     }
 
-    /// hash → vector を保存。上限超過時は LRU で 10% を eviction。
+    /// Stores hash → vector. On exceeding the limit, evicts 10% via LRU.
     func put(_ hash: String, vector: [Float]) {
         cache[hash] = Entry(vector: vector, lastUsed: Date().timeIntervalSince1970)
         if cache.count > Self.maxEntries {
@@ -62,8 +64,8 @@ class EmbeddingCacheService {
         dirty = true
     }
 
-    /// dirty が立ってれば snapshot を取って detached に save。
-    /// indexTarget / reindexFiles の終わりで呼ぶ想定。
+    /// If dirty, takes a snapshot and saves on a detached task.
+    /// Intended to be called at the end of indexTarget / reindexFiles.
     func save() {
         guard dirty else { return }
         let snapshot = cache
@@ -78,12 +80,12 @@ class EmbeddingCacheService {
                 let data = try JSONEncoder().encode(snapshot)
                 try data.write(to: url, options: .atomic)
             } catch {
-                // 失敗してもキャッシュ動作自体には影響しないので無視
+                // Ignore: a failure here doesn't affect cache behavior itself.
             }
         }
     }
 
-    /// 同期版 — applicationWillTerminate 用。アプリ終了で detached が race するのを避ける。
+    /// Synchronous version, for applicationWillTerminate. Avoids a detached task racing app shutdown.
     func saveSync() {
         guard dirty else { return }
         dirty = false
@@ -97,15 +99,15 @@ class EmbeddingCacheService {
         } catch {}
     }
 
-    /// 全削除 (model variant 切替時等)。
+    /// Clears everything (e.g. on model variant switch).
     func clear() {
         cache.removeAll()
         dirty = true
     }
 
     private func evict() {
-        // 最終アクセスが古いもの順で `evictBatch` 件を削る。N log N だが、
-        // eviction 自体が稀 (上限到達時のみ) なので妥協。
+        // Drop `evictBatch` entries oldest-last-access first. This is N log N,
+        // but eviction itself is rare (only at the limit), so it's acceptable.
         let sortedByAge = cache.sorted { $0.value.lastUsed < $1.value.lastUsed }
         for (key, _) in sortedByAge.prefix(Self.evictBatch) {
             cache.removeValue(forKey: key)
@@ -118,7 +120,7 @@ class EmbeddingCacheService {
             let data = try Data(contentsOf: storeURL)
             cache = try JSONDecoder().decode([String: Entry].self, from: data)
         } catch {
-            // 破損ファイルは無視して空から再構築。次回 save で上書きされる。
+            // Ignore a corrupt file and rebuild from empty; the next save overwrites it.
             cache = [:]
         }
     }

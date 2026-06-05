@@ -1,10 +1,11 @@
 import Foundation
 
-/// 高頻度に流れる log 行を「本体 service の購読者」から切り離すための
-/// 専用 ObservableObject。`ChatView` / `ServerManagementView` のような上位 View
-/// は status などの低頻度値だけ購読したいケースが多いので、ログ系の publish を
-/// この buffer に閉じ込めて、ログ表示 View だけが購読するようにする。
-/// 単一ストリーム用 (`ProcessManager` / `EmbeddingServerService`) に共通で使える。
+/// Dedicated ObservableObject that decouples high-frequency log lines from
+/// the host service's subscribers. Upper-level Views like `ChatView` /
+/// `ServerManagementView` often only want to observe low-frequency values
+/// such as status, so we confine log publishing to this buffer and let only
+/// the log-display View subscribe to it.
+/// Shared by single-stream uses (`ProcessManager` / `EmbeddingServerService`).
 @MainActor
 final class LogBuffer: ObservableObject {
     @Published private(set) var logLines: [String] = []
@@ -19,8 +20,9 @@ final class LogBuffer: ObservableObject {
         self.maxLines = maxLines
     }
 
-    /// `text` を改行で分割し、空行と除外パターンに合致する行をスキップして
-    /// pending に積む。`flushInterval` 後にまとめて publish する。
+    /// Splits `text` by newlines, skips empty lines and lines matching the
+    /// exclusion patterns, and queues the rest into pending. Publishes them
+    /// together after `flushInterval`.
     func append(_ text: String, dropContaining: [String] = []) {
         let lines = text.components(separatedBy: .newlines)
         for line in lines where !line.isEmpty {
@@ -52,10 +54,11 @@ final class LogBuffer: ObservableObject {
     }
 }
 
-/// repoID 毎に行配列を保持する dict-keyed 版。`MCPServerManager.serverLogs` /
-/// `RepoService.buildLog` のように複数のログストリームを 1 service にまとめる
-/// 用途で使う。observation を分離することで、上位 View はカード一覧の状態
-/// (server status / config) だけを購読してログ更新では再評価されない構造にする。
+/// Dict-keyed variant that holds a line array per repoID. Used when one
+/// service aggregates multiple log streams, like `MCPServerManager.serverLogs`
+/// / `RepoService.buildLog`. Separating observation lets upper Views subscribe
+/// only to the card-list state (server status / config) so they aren't
+/// re-evaluated on log updates.
 @MainActor
 final class KeyedLogBuffer: ObservableObject {
     @Published private(set) var logs: [String: [String]] = [:]
@@ -74,7 +77,8 @@ final class KeyedLogBuffer: ObservableObject {
         logs[key] ?? []
     }
 
-    /// 指定 key のキューに `text` を分割追加。`flushInterval` 後にまとめて publish。
+    /// Splits and appends `text` into the queue for the given key. Publishes
+    /// them together after `flushInterval`.
     func append(key: String, text: String) {
         let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
         guard !lines.isEmpty else { return }
@@ -101,10 +105,10 @@ final class KeyedLogBuffer: ObservableObject {
 
     private func flush() {
         guard !pendingLogs.isEmpty else { return }
-        // key ごとに `logs[key] = ...` を繰り返すと @Published が key 数だけ発火し
-        // て、`whole-object` を購読している View (LogPanelView / ServerEditSheet)
-        // が 1 flush で複数回再評価されてしまう。一度ローカルにマージしてから
-        // 最後に 1 回だけ self.logs に代入する。
+        // Repeating `logs[key] = ...` per key would fire @Published once per
+        // key, causing Views that subscribe to the whole object (LogPanelView /
+        // ServerEditSheet) to be re-evaluated multiple times per flush. Merge
+        // locally first, then assign to self.logs exactly once at the end.
         var next = logs
         for (key, newLines) in pendingLogs {
             var existing = next[key] ?? []
@@ -121,9 +125,9 @@ final class KeyedLogBuffer: ObservableObject {
 
 @MainActor
 class ProcessManager: ObservableObject {
-    /// `SemanticIndexService` 等、UI 階層に居ないサービスから chat サーバーを
-    /// 一時停止/再起動するときに参照する canonical インスタンス。`StatusBarManager`
-    /// と `SettingsWindow` も同じ instance を共有する。
+    /// Canonical instance referenced when services outside the UI hierarchy
+    /// (e.g. `SemanticIndexService`) pause/restart the chat server.
+    /// `StatusBarManager` and `SettingsWindow` share the same instance.
     static let shared = ProcessManager()
 
     @Published var status: ServerStatus = .stopped
@@ -133,15 +137,16 @@ class ProcessManager: ObservableObject {
     @Published var toolMode: String = UserDefaults.standard.string(forKey: "toolMode") ?? "slim"
     @Published var verboseProxy: Bool = UserDefaults.standard.object(forKey: "verboseProxy") as? Bool ?? false
 
-    /// log 行は `logBuffer` 側に分離して publish。`ProcessManager` 自体の
-    /// `@Published` を発火させないので、`ChatView` のように `status` だけ気にして
-    /// いる購読者が log flush で巻き込まれない。
+    /// Log lines are published separately via `logBuffer`. Since this does not
+    /// fire `ProcessManager`'s own `@Published`, subscribers that only care
+    /// about `status` (like `ChatView`) aren't dragged in on log flushes.
     let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 200)
 
-    /// llama-server / mlx-lm の stdout+stderr をファイルに永続化する書き込みキュー。
-    /// UI 側の `LogBuffer` は 200 行で打ち切りになるので、KV cache eviction や
-    /// slot 動作の調査に必要な長期ログはここに流す。append-only で 1 ファイルに
-    /// 全セッションぶん書き続け、サーバ起動毎にセパレータ行を入れる。
+    /// Write queue that persists llama-server / mlx-lm stdout+stderr to a file.
+    /// The UI's `LogBuffer` is capped at 200 lines, so long-lived logs needed
+    /// to investigate KV cache eviction or slot behavior are routed here.
+    /// Append-only into a single file across all sessions, with a separator
+    /// line inserted on each server start.
     private let serverLogWriteQueue = DispatchQueue(
         label: "ProcessManager.serverLog.write",
         qos: .utility
@@ -220,7 +225,6 @@ class ProcessManager: ObservableObject {
 
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
 
-        // 1) Start mlx-lm backend server
         let backend = Process()
         backend.executableURL = CommandLineBuilder.mlxServerPath
         backend.arguments = CommandLineBuilder.buildMLXArguments(for: model)
@@ -236,7 +240,6 @@ class ProcessManager: ObservableObject {
             return
         }
 
-        // 2) Start proxy server
         let proxy = Process()
         proxy.executableURL = CommandLineBuilder.uvPath
         proxy.arguments = ["run", "main.py"]
@@ -256,7 +259,7 @@ class ProcessManager: ObservableObject {
             return
         }
 
-        // 3) Monitor proxy health (proxy checks backend via /health)
+        // Proxy itself checks the backend via /health, so we only monitor the proxy.
         let healthURL = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: true)
         healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
             Task { @MainActor in
@@ -354,9 +357,10 @@ class ProcessManager: ObservableObject {
         }
     }
 
-    /// 同期版 — `applicationWillTerminate` などアプリ終了前に確実に子プロセスを
-    /// 落としたい場面用。`stop` の async dispatch はアプリ自体が消えるとレースで
-    /// 負けて孤立プロセスが残るため、シャットダウン時はこちらを使う。
+    /// Synchronous variant — for cases like `applicationWillTerminate` where we
+    /// must reliably kill child processes before the app exits. `stop`'s async
+    /// dispatch loses the race and leaves orphaned processes when the app
+    /// itself disappears, so use this at shutdown time.
     func stopSync(timeout: TimeInterval = 2.0) {
         healthMonitor.stopMonitoring()
         status = .stopped
@@ -481,10 +485,11 @@ class ProcessManager: ObservableObject {
         appendToServerLogFile(text)
     }
 
-    /// `serverLogFileURL` に追記。書き込み中の I/O で MainActor を止めないよう
-    /// utility queue に逃がす。テキストは server がそのまま吐いた raw bytes を
-    /// 流すだけで、行分割や timestamp 付与は llama-server 側のフォーマットに任せる
-    /// (server 自身が `[INFO] [time] ...` を出すので二重タイムスタンプは無駄)。
+    /// Appends to `serverLogFileURL`. Offloaded to a utility queue so write I/O
+    /// doesn't stall the MainActor. The text is just the raw bytes the server
+    /// emitted; line splitting and timestamping are left to llama-server's own
+    /// formatting (the server already emits `[INFO] [time] ...`, so a second
+    /// timestamp would be redundant).
     private func appendToServerLogFile(_ text: String) {
         guard let data = text.data(using: .utf8), !data.isEmpty else { return }
         let url = serverLogFileURL
@@ -503,8 +508,9 @@ class ProcessManager: ObservableObject {
         }
     }
 
-    /// サーバ起動時にセパレータを入れて、後で grep するときに「どのセッションの
-    /// ログか」を識別しやすくする。`appendLog` 経由なので UI ログにも残る。
+    /// Inserts a separator at server start so later grep can tell which
+    /// session a log belongs to. Goes through `appendLog`, so it also shows
+    /// up in the UI log.
     private func appendServerLogSessionMarker(_ note: String) {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         appendLog("\n===== [server-session \(timestamp)] \(note) =====\n")

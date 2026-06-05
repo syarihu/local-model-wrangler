@@ -1,17 +1,17 @@
 import CoreServices
 import Foundation
 
-/// 単一ディレクトリ配下のファイル変更を FSEvents で監視する軽量ラッパー。
+/// Lightweight wrapper that watches file changes under a single directory via FSEvents.
 ///
-/// `IndexJanitorService` が target ごとに 1 つ作って起動する。コールバックは
-/// 専用の DispatchQueue から呼ばれるので、利用側で必要に応じて MainActor へ
-/// hop すること。
+/// `IndexJanitorService` creates and starts one per target. The callback is
+/// invoked from a dedicated DispatchQueue, so callers must hop to the
+/// MainActor as needed.
 ///
-/// 設計上の注意:
-/// - `kFSEventStreamCreateFlagFileEvents` を立ててファイル単位イベントを受け取る
-///   (デフォルトはディレクトリ単位で、その後 `enumerator` が必要になるので扱いが面倒)
-/// - `kFSEventStreamCreateFlagNoDefer` で初回イベントの遅延を縮める
-/// - `info` ポインタに self を入れて C コールバックから取り回す
+/// Design notes:
+/// - Sets `kFSEventStreamCreateFlagFileEvents` to receive per-file events
+///   (the default is per-directory, which then needs an `enumerator` and is awkward)
+/// - `kFSEventStreamCreateFlagNoDefer` shortens the delay of the first event
+/// - Stores self in the `info` pointer to thread it through the C callback
 final class FSEventsWatcher {
     typealias ChangeHandler = @Sendable ([URL]) -> Void
 
@@ -22,10 +22,10 @@ final class FSEventsWatcher {
     private var stream: FSEventStreamRef?
 
     /// - Parameters:
-    ///   - path: 監視対象のディレクトリパス (絶対パス)
-    ///   - latency: イベントの coalescing 間隔 (秒)。この間に発生した複数イベントは
-    ///     まとめて 1 度のコールバックで配信される。
-    ///   - onChange: 変更が検知されたファイル URL の配列を受け取るハンドラ
+    ///   - path: the directory path to watch (absolute path)
+    ///   - latency: event coalescing interval (seconds). Multiple events
+    ///     occurring within this window are delivered together in one callback.
+    ///   - onChange: handler receiving the array of changed file URLs
     init(path: String, latency: CFTimeInterval = 1.0, onChange: @escaping ChangeHandler) {
         self.path = path
         self.latency = latency
@@ -52,8 +52,8 @@ final class FSEventsWatcher {
             guard let info else { return }
             let watcher = Unmanaged<FSEventsWatcher>.fromOpaque(info).takeUnretainedValue()
 
-            // `kFSEventStreamCreateFlagUseCFTypes` を立ててるので eventPaths は
-            // CFArray of CFString として扱える。
+            // We set `kFSEventStreamCreateFlagUseCFTypes`, so eventPaths can be
+            // treated as a CFArray of CFString.
             let cfArray = unsafeBitCast(eventPaths, to: CFArray.self)
             var urls: [URL] = []
             urls.reserveCapacity(numEvents)

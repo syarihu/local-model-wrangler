@@ -7,63 +7,61 @@ struct ChatView: View {
     @ObservedObject var configService: ConfigService
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var slashCommands: SlashCommandService = .shared
-    /// 高頻度な progress 更新は `semanticIndex.progress` 側で発火し、こちら本体は
-    /// indexing 切り替え (boolean) と targetName のみ。`IndexingBannerView` だけが
-    /// progress を購読することで、ChatView 全体が file 毎に再評価されない。
+    /// High-frequency progress updates fire on `semanticIndex.progress`; this object itself
+    /// publishes only the indexing toggle (boolean) and targetName. Because only
+    /// `IndexingBannerView` subscribes to progress, the whole ChatView is not re-evaluated per file.
     @ObservedObject var semanticIndex: SemanticIndexService = .shared
     @ObservedObject var gitBranches: GitBranchService = .shared
-    /// 承認待ちのインラインパネル表示を駆動するための購読。`pending` が変わると
-    /// `inputArea` ↔ `InlineApprovalPanel` が入れ替わる。
+    /// Subscription that drives the inline approval panel. When `pending` changes,
+    /// `inputArea` ↔ `InlineApprovalPanel` swap.
     @ObservedObject var approvalService: WriteApprovalService = .shared
-    /// ベンチマーク実行中はユーザーの手動入力をロックして、ベンチが回している
-    /// `chat.send(...)` ループに手動メッセージが割り込まないようにする。
+    /// While a benchmark is running, lock the user's manual input so manual messages
+    /// do not interrupt the `chat.send(...)` loop the bench is driving.
     @ObservedObject var benchRunner: BenchRunnerService = .shared
-    /// Cmd+= / Cmd+- / Cmd+0 でチャットの表示をスケーリング。永続化と
-    /// `NSEvent` キー監視の install/remove はサービス内部で
-    /// `SettingsWindowState.selectedTab` と `NSWindow.willClose` を購読して
-    /// 自律的に駆動するので、view 側は購読 (`@ObservedObject`) のみで済む。
+    /// Cmd+= / Cmd+- / Cmd+0 scale the chat display. Persistence and install/remove of the
+    /// `NSEvent` key monitor are driven autonomously inside the service by subscribing to
+    /// `SettingsWindowState.selectedTab` and `NSWindow.willClose`, so the view side only needs
+    /// to subscribe (`@ObservedObject`).
     @ObservedObject var fontScale: ChatFontScaleService = .shared
 
     @State private var inputText: String = ""
     @State private var showManageTargets: Bool = false
     @State private var slashHighlightIndex: Int = 0
-    /// チャットを末尾近くまでスクロールしてるかを `onScrollGeometryChange` で追跡。
-    /// ユーザーが上にスクロールしてる間は新メッセージ・ストリーミングトークンで強制
-    /// 末尾スクロールしないようにして、巨大履歴での auto-scroll クラッシュ / 応答なし
-    /// を防ぐ。
+    /// Tracks whether the chat is scrolled near the bottom via `onScrollGeometryChange`.
+    /// While the user is scrolled up, do not force-scroll to the bottom on new messages or
+    /// streaming tokens, to prevent auto-scroll crashes / hangs with huge histories.
     @State private var isAtBottom: Bool = true
-    /// 上にスクロールしてる間に新しいメッセージ / ストリーミング更新が来たら true。
-    /// この時だけ「最新へ」ボタンを表示して、ユーザーがクリックすると末尾へ復帰。
-    /// `isAtBottom` が true に戻ったら自動的に false に戻る。
+    /// Becomes true when a new message / streaming update arrives while scrolled up.
+    /// Only then is the "jump to latest" button shown; clicking it returns to the bottom.
+    /// Automatically reset to false once `isAtBottom` returns to true.
     @State private var hasNewBelow: Bool = false
-    /// プログラム経由 (「最新へ」ボタン) の scrollTo 実行中は、その動作で発生する
-    /// `onScrollGeometryChange` の contentGrew / offsetMoved による追加の scrollTo
-    /// を抑止する。ボタン経路 → geometry 経路 → onChange(messages.count) と多重に
-    /// scrollTo が積み上がって LazyVStack の中間セルを一気に realize してメイン
-    /// スレッドが詰まる「雪だるま」フリーズを防ぐためのフラグ。
+    /// While a programmatic scrollTo ("jump to latest" button) is in progress, suppress
+    /// additional scrollTo triggered by `onScrollGeometryChange`'s contentGrew / offsetMoved.
+    /// Flag to prevent the "snowball" freeze where scrollTo piles up across multiple paths
+    /// (button path → geometry path → onChange(messages.count)), realizing the LazyVStack's
+    /// intermediate cells all at once and stalling the main thread.
     @State private var suppressAutoScroll: Bool = false
-    /// ストリーミング中に毎 flush (~30Hz) で `scrollTo("bottom")` を叩くと、
-    /// 同時にユーザーがマウスホイールでスクロールしてる時にプログラム scroll と
-    /// 競合してメインスレッドが詰まりやすい。`isStreaming` 中だけはこの
-    /// timestamp で 100ms throttle して、scroll 競合を起こさないようにする。
-    /// 非ストリーミング時 (= 新メッセージ追加で contentGrew) は throttle なしで
-    /// 即追従する (頻度が低いのでコスト無視できる)。
+    /// Calling `scrollTo("bottom")` every flush (~30Hz) during streaming tends to stall the
+    /// main thread by competing with programmatic scroll while the user is also scrolling with
+    /// the mouse wheel. Throttle to 100ms via this timestamp only while `isStreaming`, to avoid
+    /// the scroll conflict. When not streaming (= contentGrew from a new message), follow
+    /// immediately without throttling (negligible cost since it is infrequent).
     @State private var lastAutoScrollAt: Date = .distantPast
-    /// `.autoCommand` モードへ切替えようとしたとき、確認ダイアログを出す
-    /// ためのフラグ。承認 UI を間引く強いモードへ移行する前に「LLM が誤って
-    /// 安全判定する可能性がある」をユーザーに明示する。
+    /// Flag to show a confirmation dialog when switching to `.autoCommand` mode. Before
+    /// entering this stronger mode that thins out the approval UI, explicitly warn the user
+    /// that "the LLM may misjudge something as safe".
     @State private var pendingAutoCommandConfirmation: Bool = false
 
     var body: some View {
-        // 表示倍率は **semantic zoom** で配る (旧実装の `chatScaled` は
-        // `scaleEffect` + `GeometryReader` で AppKit subtree に幾何 transform を
-        // 流していたが、`NSTextView` の self-sizing と組み合わせると AppKit の
-        // display cycle 整合性チェックで abort する経路があった)。
-        // 子 view は `@Environment(\.chatZoom)` で scale を受け取り、`.chatFont`
-        // や NSAttributedString 構築時のフォントサイズに直接乗算する。
-        // モニタ install / remove は `ChatFontScaleService` が
-        // `SettingsWindowState.selectedTab` と `NSWindow.willClose` を購読して
-        // 自律管理するので、view 側 lifecycle に依存しない。
+        // Distribute the display scale via **semantic zoom** (the old `chatScaled` impl fed a
+        // geometric transform into the AppKit subtree via `scaleEffect` + `GeometryReader`, but
+        // combined with `NSTextView` self-sizing there was a path that aborted in AppKit's
+        // display cycle consistency check).
+        // Child views receive the scale via `@Environment(\.chatZoom)` and multiply it directly
+        // into `.chatFont` and the font size when building NSAttributedString.
+        // The monitor install / remove is managed autonomously by `ChatFontScaleService`
+        // subscribing to `SettingsWindowState.selectedTab` and `NSWindow.willClose`, so it does
+        // not depend on the view-side lifecycle.
         HSplitView {
             sessionListPane
                 .frame(minWidth: 200, idealWidth: 240, maxWidth: 320)
@@ -123,25 +121,25 @@ struct ChatView: View {
     private var conversationPane: some View {
         if let sessionID = chatService.currentSessionID,
            let session = chatService.session(id: sessionID) {
-            // `ChatSession` を class 化したので、`session.messages` 等の更新は
-            // `chatService.sessions` 配列の publish を発火させなくなった。代わりに
-            // この `ObservingSession` 経由で session 自身を購読することで、
-            // 変更があったときだけ会話 pane の content closure を再評価する。
-            // 結果として親 `ChatView` の body は session list 増減・currentSessionID
-            // 変更・isStreaming トグル等の低頻度イベントだけで再評価される。
+            // Since `ChatSession` was made a class, updates to `session.messages` etc. no longer
+            // fire a publish on the `chatService.sessions` array. Instead, by subscribing to the
+            // session itself via this `ObservingSession`, the conversation pane's content closure
+            // is re-evaluated only when there is a change.
+            // As a result, the parent `ChatView` body is re-evaluated only on low-frequency
+            // events such as session list add/remove, currentSessionID change, isStreaming toggle.
             ObservingSession(session: session) {
-                // body 内で複数箇所に渡って使うので 1 度だけ計算しておく。
-                // 旧コードは `currentSlashSuggestions` を 3 箇所から個別に呼んで
-                // 同じマージ処理を都度走らせていた。
+                // Compute once since it is used in multiple places in the body.
+                // The old code called `currentSlashSuggestions` from 3 separate spots, running
+                // the same merge each time.
                 let suggestions = currentSlashSuggestions
                 VStack(spacing: 0) {
                     serverStatusBar
                     Divider()
                     messagesArea(session: session)
-                    // turn 進行状態 (タイマー / 継続バナー) は `ChatTurnState` を
-                    // 単独で観測する小さい view にまとめる。`session.turnState.X`
-                    // の更新で `ObservingSession` 全体 (= `messagesArea` の
-                    // displayMessages 再構築を含む) を再評価しないために分離。
+                    // Turn progress state (timer / continuation banner) is grouped into a small
+                    // view that observes `ChatTurnState` on its own. Separated so that updates to
+                    // `session.turnState.X` do not re-evaluate the whole `ObservingSession`
+                    // (which includes rebuilding `messagesArea`'s displayMessages).
                     TurnChromeView(
                         turnState: session.turnState,
                         isStreaming: chatService.isStreaming,
@@ -160,9 +158,9 @@ struct ChatView: View {
                         Divider()
                         indexingBanner
                     }
-                    // mutating ツール (`git_commit` 等) が承認待ちでこのセッション
-                    // 由来のリクエストが立っているときだけ、入力欄を承認パネルに
-                    // 差し替える。他セッション由来の pending は何も表示しない。
+                    // Replace the input area with the approval panel only when a mutating tool
+                    // (e.g. `git_commit`) is awaiting approval and the pending request originated
+                    // from this session. Show nothing for pending requests from other sessions.
                     if let pending = approvalService.pending, pending.sessionID == sessionID {
                         InlineApprovalPanel(
                             pending: pending,
@@ -211,8 +209,8 @@ struct ChatView: View {
                     .lineLimit(1)
             }
 
-            // 既定値 (.large = 100%) のときは表示しない。Cmd+/-/0 で変更したときだけ
-            // 現在倍率を見せて、設定が反映されてるか即座に確認できるようにする。
+            // Hide at the default value (.large = 100%). Show the current scale only when changed
+            // via Cmd+/-/0, so the user can immediately confirm the setting took effect.
             if !fontScale.isAtDefault {
                 HStack(spacing: 4) {
                     Image(systemName: "textformat.size")
@@ -238,22 +236,22 @@ struct ChatView: View {
         )
     }
 
-    /// セッション権限モードのセグメント。最初の user msg が入る前だけ変更可能。
-    /// ロック後はセグメントを disabled にして、右側に「この mode で新規チャット」
-    /// ボタンを置いて切替の動線を出す。
+    /// Segmented control for the session permission mode. Changeable only before the first user
+    /// message. Once locked, the segments are disabled and a "new chat with this mode" button is
+    /// placed on the right to provide a path to switch.
     private func modeBar(session: ChatSession) -> some View {
         let locked = session.isLockedForSettingsChange
-        // session.mode を SwiftUI Picker と双方向バインディングする。
-        // `.autoCommand` への切替だけは確認ダイアログを挟む: 不可逆ではない
-        // が「LLM が誤って安全判定する可能性がある」モードに入る前の最終
-        // 確認をユーザーに求める。
+        // Two-way bind session.mode to the SwiftUI Picker.
+        // Only the switch to `.autoCommand` goes through a confirmation dialog: it is not
+        // irreversible, but ask the user for a final confirmation before entering a mode where
+        // "the LLM may misjudge something as safe".
         let modeBinding = Binding<SessionMode>(
             get: { session.mode },
             set: { newValue in
                 guard !session.isLockedForSettingsChange else { return }
                 if newValue == .autoCommand, session.mode != .autoCommand {
                     pendingAutoCommandConfirmation = true
-                    return // 確認後に session.mode へ反映する
+                    return // Apply to session.mode after confirmation
                 }
                 session.mode = newValue
             }
@@ -277,11 +275,11 @@ struct ChatView: View {
                 .fixedSize()
 
                 if locked {
-                    // このセッション由来の承認待ちがある状態で session を
-                    // 切り替えると、承認パネルが他セッションに隠れて mutating
-                    // tool の Task が無期限に suspend する。pending が解決する
-                    // までは「新規」ボタンを disable して、ユーザーには既存
-                    // パネルでの承認 / 却下を促す。
+                    // If you switch sessions while a pending approval originating from this
+                    // session exists, the approval panel gets hidden behind another session and
+                    // the mutating tool's Task suspends indefinitely. Until pending is resolved,
+                    // disable the "new" button and prompt the user to approve / deny in the
+                    // existing panel.
                     let hasPendingApprovalHere = approvalService.pending?.sessionID == session.id
                     Button {
                         let newID = chatService.newSession(mode: session.mode)
@@ -303,11 +301,11 @@ struct ChatView: View {
                 Text("発言開始後はモード・対象を変更できません。新規セッションを開いて切り替えてください。")
                     .chatFont(.caption2)
                     .foregroundColor(.secondary)
-                    .padding(.leading, 22) // icon 分インデント
+                    .padding(.leading, 22) // Indent to align past the icon
             }
-            // 自動実行モード時は常設の警告バナーを出す。承認 UI を間引く
-            // ぶん、ユーザーが「いまこのセッションは自動実行が走り得る」
-            // 状態を一目で把握できるようにする。
+            // Show a persistent warning banner in auto-command mode. Since the approval UI is
+            // thinned out, let the user grasp at a glance that "this session may now run things
+            // automatically".
             if session.mode == .autoCommand {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -341,13 +339,13 @@ struct ChatView: View {
     }
 
     private func targetBar(session: ChatSession) -> some View {
-        // ベンチ実行中は target 選択を変えると run 間で `semantic_search` の scope
-        // が揺れて再現性が壊れるので、Menu 全体と「対象を管理…」も含めて操作不能に
-        // する。bench 完了後 (`benchRunner.isRunning == false`) で復帰。
-        // session 開始 (= user msg 1 件以上) 後の target 変更は system prompt の
-        // 中身を書き換えて llama.cpp の prompt cache prefix を位置 0 から壊す
-        // (実測 200s 級スパイク)。SessionMode と同じ理由で、最初の発話前だけ
-        // 変更可能にロックする。
+        // While a bench is running, changing the target selection makes `semantic_search`'s
+        // scope vary between runs and breaks reproducibility, so disable the whole Menu including
+        // "Manage targets…". Restored after the bench finishes (`benchRunner.isRunning == false`).
+        // Changing the target after a session has started (= 1 or more user msgs) rewrites the
+        // system prompt content and breaks llama.cpp's prompt cache prefix from position 0
+        // (measured ~200s spikes). For the same reason as SessionMode, lock it so it is only
+        // changeable before the first utterance.
         let lockedByBench = benchRunner.isRunning
         let lockedBySession = session.isLockedForSettingsChange
         let locked = lockedByBench || lockedBySession
@@ -372,9 +370,8 @@ struct ChatView: View {
                 if targetService.targets.isEmpty {
                     Text("対象が登録されていません")
                 } else {
-                    // top-level 抽出と「親→子配列」のグルーピングを 1 パスで作る。
-                    // 旧コードは parent ごとに全 targets を再度 filter していて、
-                    // O(M^2) になっていた。
+                    // Build the top-level extraction and "parent → children array" grouping in one
+                    // pass. The old code re-filtered all targets for each parent, making it O(M^2).
                     let tree = targetTree()
                     ForEach(tree.topLevel) { parent in
                         Button {
@@ -396,8 +393,9 @@ struct ChatView: View {
                                     if session.targetIDs.contains(child.id) {
                                         Image(systemName: "checkmark")
                                     }
-                                    // ツリー文字 + インデントで親子関係を視覚化。
-                                    // SwiftUI Menu はネイティブのインデントを持たないので unicode で代用。
+                                    // Visualize the parent-child relationship with tree chars +
+                                    // indentation. SwiftUI Menu has no native indentation, so
+                                    // substitute with unicode.
                                     Text("    └ \(targetDisplayName(for: child))")
                                 }
                             }
@@ -474,8 +472,8 @@ struct ChatView: View {
         }
     }
 
-    /// 「my-app (main)」の形式で名前 + ブランチを返す。ブランチ未取得時は
-    /// 名前のみ。
+    /// Returns name + branch in the form "my-app (main)". Name only if the branch has
+    /// not been fetched.
     private func targetDisplayName(for target: ExplorationTarget) -> String {
         if let branch = gitBranches.branches[target.id] {
             return "\(target.name) (\(branch))"
@@ -483,9 +481,10 @@ struct ChatView: View {
         return target.name
     }
 
-    /// 親 target をトグルした時に子 (worktree) 達もまとめて同じ状態に揃える。
-    /// 「親選択 = ツリー全体」「親解除 = ツリー全体解除」のカスケード挙動。
-    /// 個別の子は別ボタンで独立トグル可能なので、これで「親 + 一部子」も実現できる。
+    /// When a parent target is toggled, bring its children (worktrees) to the same state at once.
+    /// Cascade behavior: "select parent = whole tree", "deselect parent = deselect whole tree".
+    /// Individual children can be toggled independently via separate buttons, so this also allows
+    /// "parent + some children".
     private func toggleTargetTree(session: ChatSession, parent: ExplorationTarget) {
         let willSelect = !session.targetIDs.contains(parent.id)
         chatService.toggleTarget(sessionID: session.id, targetID: parent.id)
@@ -499,8 +498,8 @@ struct ChatView: View {
     }
 
     private func messagesArea(session: ChatSession) -> some View {
-        // body は 30Hz 程度で評価されうるので、`filter` + `last(where:)` の二重走査を
-        // 1 パスにまとめる。会話履歴が大きいほど効く。
+        // Since the body may be evaluated at ~30Hz, collapse the double traversal of `filter` +
+        // `last(where:)` into one pass. The bigger the conversation history, the more it helps.
         var displayMessages: [ChatMessage] = []
         displayMessages.reserveCapacity(session.messages.count)
         var lastAssistantID: UUID?
@@ -516,24 +515,23 @@ struct ChatView: View {
             }
         }
         return ScrollViewReader { proxy in
-            // 旧実装は `ScrollView + LazyVStack` だったが、この組み合わせは LazyVStack
-            // が中間 row を「同期で一気に realize」する性質があり、底から上へ
-            // マウスホイールで巻き戻した瞬間に重い `MarkdownText` /
-            // `MonospacedTextView` を連続で実体化してメインスレッドが秒単位ブロック
-            // していた。`List(.plain)` は macOS 上で `NSTableView` ベースに切り替わり、
-            // cell 再利用 + viewport 外の unmount + 増分レイアウトをやってくれる
-            // ので、同じ履歴を抱えてもスクロール時の同期 realize 量が大幅に減る。
+            // The old impl was `ScrollView + LazyVStack`, but that combination has LazyVStack
+            // "synchronously realize intermediate rows all at once", so rewinding from the bottom
+            // upward with the mouse wheel would instantiate heavy `MarkdownText` /
+            // `MonospacedTextView` back to back and block the main thread for seconds.
+            // `List(.plain)` switches to an `NSTableView`-based backing on macOS and does cell
+            // reuse + unmount outside the viewport + incremental layout, so even with the same
+            // history the amount of synchronous realize during scroll is greatly reduced.
             //
-            // 見た目を旧 `LazyVStack(spacing: 16) + .padding()` に寄せるため、各 row
-            // に `listRowInsets` で 8pt 上下 / 16pt 左右、`listRowSeparator(.hidden)`
-            // でセパレータ消去、`listRowBackground(Color.clear)` で背景透過、リスト
-            // 自体には `scrollContentBackground(.hidden)` を当てている。
+            // To match the look of the old `LazyVStack(spacing: 16) + .padding()`, each row gets
+            // `listRowInsets` of 8pt vertical / 16pt horizontal, `listRowSeparator(.hidden)` to
+            // remove separators, `listRowBackground(Color.clear)` for a transparent background,
+            // and the list itself gets `scrollContentBackground(.hidden)`.
             List {
                 ForEach(displayMessages) { message in
-                    // `MessageRowView` は `@ObservedObject var message` で行単位
-                    // の購読範囲を持つ。token append (`message.content += text`)
-                    // は session の @Published を発火させないので、変化があった
-                    // 行だけが再評価される。
+                    // `MessageRowView` has a per-row subscription scope via `@ObservedObject var
+                    // message`. Token append (`message.content += text`) does not fire the
+                    // session's @Published, so only the changed row is re-evaluated.
                     MessageRowView(
                         message: message,
                         isStreaming: chatService.isStreaming,
@@ -545,10 +543,10 @@ struct ChatView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
-                // 「合計 X.Xs」フッタは `turnState.lastTurnElapsed` だけを購読する
-                // 小さい view に閉じ込める。`session.messages` の append で
-                // ObservingSession が再評価されても displayMessages の再構築だけで
-                // 済み、フッタ自身の更新は turnState 経由で独立して行われる。
+                // Confine the "total X.Xs" footer to a small view that subscribes only to
+                // `turnState.lastTurnElapsed`. Even when an append to `session.messages`
+                // re-evaluates ObservingSession, only displayMessages is rebuilt, and the footer's
+                // own update happens independently via turnState.
                 FinalTurnFooterView(
                     turnState: session.turnState,
                     isStreaming: chatService.isStreaming
@@ -556,11 +554,12 @@ struct ChatView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                // 末尾追従用の不可視 sentinel。`scrollTo("bottom", anchor: .bottom)` の
-                // ターゲット。`displayMessages.last?.id` で代替する手もあったが、
-                // streaming 中は最後の assistant 行が高さ可変で「.bottom anchor 付き
-                // でその行に scroll」するとフッタを通り過ぎる挙動が読みにくいので、
-                // 専用 sentinel を残してフッタの下に置いている。
+                // Invisible sentinel for following the bottom. Target of
+                // `scrollTo("bottom", anchor: .bottom)`. We could have used
+                // `displayMessages.last?.id` instead, but during streaming the last assistant row
+                // has variable height, and "scroll to that row with .bottom anchor" overshoots
+                // past the footer in a hard-to-read way, so keep a dedicated sentinel placed below
+                // the footer.
                 Color.clear.frame(height: 1).id("bottom")
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -568,15 +567,15 @@ struct ChatView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            // ユーザーが末尾近くに居るかを追跡し、上にスクロールしてるときは auto-scroll しない
-            // ようにする。Slack / Discord などのチャット UI と同じ振る舞い。
-            // これを入れないと、上にスクロールした状態でストリーミングトークンが来るたびに末尾へ
-            // 強制スクロールが走り、`List` が中間メッセージの再計測を一気に走らせてカクつく。
+            // Track whether the user is near the bottom and do not auto-scroll while scrolled up.
+            // Same behavior as chat UIs like Slack / Discord.
+            // Without this, every streaming token while scrolled up triggers a force-scroll to the
+            // bottom, and `List` re-measures intermediate messages all at once and stutters.
             //
-            // `ChatMessage` を class 化したので、token append は session の
-            // @Published を発火させない (= ConversationView の onChange は走らない)。
-            // 代わりに「row が成長 → ScrollView contentHeight が伸びた」を geometry
-            // change 経由で検知して auto-scroll / hasNewBelow をトリガする。
+            // Since `ChatMessage` was made a class, token append does not fire the session's
+            // @Published (= ConversationView's onChange does not run). Instead, detect "row grew →
+            // ScrollView contentHeight increased" via geometry change to trigger auto-scroll /
+            // hasNewBelow.
             .onScrollGeometryChange(for: ScrollSnapshot.self) { geometry in
                 ScrollSnapshot(
                     offsetY: geometry.contentOffset.y,
@@ -584,26 +583,26 @@ struct ChatView: View {
                     containerHeight: geometry.containerSize.height
                 )
             } action: { old, new in
-                // ボタン経由 scrollTo の実行中は、その動作で発生する geometry 変化で
-                // 追加の scrollTo / hasNewBelow 変更を起こさない。isAtBottom の
-                // 再計算もスキップ (途中位置で false に落ちると後段の geometry
-                // event でさらに scrollTo が走り雪だるま化するため)。
+                // While a button-driven scrollTo is in progress, do not cause additional scrollTo
+                // / hasNewBelow changes from the geometry change it produces. Also skip
+                // recomputing isAtBottom (if it drops to false at an intermediate position, a
+                // later geometry event triggers yet another scrollTo and snowballs).
                 if suppressAutoScroll { return }
 
                 let contentGrew = (new.contentHeight - old.contentHeight) > 1
                 let offsetMoved = abs(new.offsetY - old.offsetY) > 1
-                // ユーザーが動かしてないのに content が伸びた = ストリーミング更新 or
-                // 新メッセージ追加。末尾追従中なら scrollTo、そうでなければ「最新へ」
-                // ボタンを出す。messages.count 単独監視は廃止し、この経路に一本化
-                // することで 1 ターン中の連続 append (user / assistant placeholder /
-                // tool placeholder...) で scrollTo が連発する問題を防ぐ。
+                // Content grew without the user moving = streaming update or new message append.
+                // If following the bottom, scrollTo; otherwise show the "jump to latest" button.
+                // We dropped standalone messages.count observation and unified on this path to
+                // prevent repeated scrollTo from the consecutive appends within one turn (user /
+                // assistant placeholder / tool placeholder...).
                 if contentGrew, !offsetMoved {
                     if isAtBottom {
-                        // ストリーミング中だけ 100ms throttle。throttle されたチャンクは
-                        // 直後の flush で contentHeight がさらに伸びる時に再度 scrollTo
-                        // 経路へ来るので、最終的には末尾に追従する。streaming 終了で
-                        // FinalTurnFooterView が出る瞬間にも contentGrew が来るので、
-                        // ターン末の落ち着き先も漏れない。
+                        // Throttle to 100ms only during streaming. A throttled chunk comes back to
+                        // the scrollTo path again when contentHeight grows further on the next
+                        // flush, so it eventually follows the bottom. contentGrew also arrives the
+                        // moment FinalTurnFooterView appears at the end of streaming, so the
+                        // settle point at turn end is not missed either.
                         let shouldThrottle = chatService.isStreaming
                         let now = Date()
                         if !shouldThrottle || now.timeIntervalSince(lastAutoScrollAt) >= 0.1 {
@@ -615,7 +614,7 @@ struct ChatView: View {
                     }
                     return
                 }
-                // ユーザー操作 / auto-scroll 起因の offset 変化は isAtBottom を再計算。
+                // Recompute isAtBottom for offset changes from user action / auto-scroll.
                 let distance = new.contentHeight - (new.offsetY + new.containerHeight)
                 let nowAtBottom = distance < 60
                 if nowAtBottom != isAtBottom {
@@ -635,9 +634,9 @@ struct ChatView: View {
         }
     }
 
-    /// `onScrollGeometryChange` が old/new を比較できるよう、必要な値を 1 つの
-    /// Equatable 値型にまとめる。「コンテンツが伸びた」と「ユーザーが動いた」を
-    /// 区別するために contentHeight と offsetY を両方持つ。
+    /// Bundles the values needed so `onScrollGeometryChange` can compare old/new into a single
+    /// Equatable value type. Holds both contentHeight and offsetY to distinguish "content grew"
+    /// from "the user moved".
     private struct ScrollSnapshot: Equatable {
         let offsetY: CGFloat
         let contentHeight: CGFloat
@@ -646,20 +645,20 @@ struct ChatView: View {
 
     private func scrollToLatestButton(proxy: ScrollViewProxy) -> some View {
         Button {
-            // 上にスクロールしている状態で末尾へ飛ぶと LazyVStack が中間の全
-            // メッセージを realize してメインスレッドが長時間ブロックされる。
-            // 加えて、その実行中にストリーミングトークンの geometry change が
-            // 来ると、追加の scrollTo が積み上がって雪だるま化する。
+            // Jumping to the bottom while scrolled up makes LazyVStack realize all intermediate
+            // messages and blocks the main thread for a long time. In addition, if a streaming
+            // token's geometry change arrives during that, additional scrollTo piles up and
+            // snowballs.
             //
-            // 対策:
-            //  - `suppressAutoScroll` を立てて、scrollTo 中に走る geometry handler
-            //    の追加 scrollTo を完全に止める。
-            //  - 先に `isAtBottom = true` / `hasNewBelow = false` にして UI 状態を
-            //    「末尾」確定にし、ボタンの dismiss アニメを scrollTo より先に
-            //    流す。
-            //  - scrollTo 自体はアニメ無効で snap させ、次の runloop に逃がす。
-            //  - 抑止フラグは複数フレーム後に解除して、SwiftUI が scrollTo の
-            //    結果を反映し終えた段階で geometry handler の通常追跡に戻す。
+            // Mitigations:
+            //  - Set `suppressAutoScroll` to fully stop the additional scrollTo from the geometry
+            //    handler that runs during scrollTo.
+            //  - Set `isAtBottom = true` / `hasNewBelow = false` first to lock the UI state to
+            //    "bottom", flushing the button's dismiss animation before scrollTo.
+            //  - Snap scrollTo itself with animation disabled, deferred to the next runloop.
+            //  - Release the suppression flag after several frames, returning to the geometry
+            //    handler's normal tracking once SwiftUI has finished reflecting the scrollTo
+            //    result.
             suppressAutoScroll = true
             isAtBottom = true
             if hasNewBelow {
@@ -671,9 +670,9 @@ struct ChatView: View {
                 withTransaction(transaction) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
-                // scrollTo 完了後の geometry settle イベントが連続で飛んでくる間は
-                // 抑止を維持する。LazyVStack の realize が走り切るまでに数フレーム
-                // 必要なので、ここはシビアに切らず 0.25s 程度の余裕を持たせる。
+                // Keep suppression active while the geometry settle events after scrollTo
+                // completion keep arriving. LazyVStack's realize needs a few frames to finish, so
+                // do not cut it tight here; allow ~0.25s of slack.
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 suppressAutoScroll = false
             }
@@ -698,7 +697,7 @@ struct ChatView: View {
         ToolCallView(call: call)
     }
 
-    /// preassembly で注入されたチャンクを「context: ...」と小さく表示するチップ。
+    /// A chip that displays chunks injected by preassembly compactly as "context: ...".
     private var indexingBanner: some View {
         IndexingBannerView(
             targetName: semanticIndex.indexingTargetName,
@@ -734,10 +733,10 @@ struct ChatView: View {
                 .padding(.vertical, 2)
                 .disabled(benchRunner.isRunning)
             }
-            // 改行数に応じて高さを 1〜maxInputLines 行ぶんの間で動的調整。
-            // 上限を超えたら内部スクロール (ChatTextEditor の NSScrollView)。
-            // maxHeight を SwiftUI に渡すと flexible 解釈で最大まで広がってしまうので、
-            // 計算済みの固定高さを `height:` で指定する必要がある。
+            // Dynamically adjust height between 1 and maxInputLines lines based on the number of
+            // line breaks. Past the cap, scroll internally (ChatTextEditor's NSScrollView).
+            // Passing maxHeight to SwiftUI makes it expand to the max under flexible
+            // interpretation, so we must specify the precomputed fixed height via `height:`.
             .frame(height: dynamicInputHeight)
             .background(Color.secondary.opacity(0.1))
             .cornerRadius(8)
@@ -759,12 +758,12 @@ struct ChatView: View {
         .padding(12)
     }
 
-    /// チャット入力欄の動的高さ。改行数 (`\n`) を行数とみなして 1〜5 行の間で
-    /// 拡縮、それ以上は内部スクロールに任せる。長い 1 行が wrap した場合は
-    /// 視覚的に複数行になるが、その時は ChatTextEditor の NSScrollView が
-    /// 横スクロール無効 + 縦スクロール有効で吸収する。
-    private static let inputLineHeight: CGFloat = 18 // body フォントの行高目安
-    private static let inputVerticalPadding: CGFloat = 14 // textContainerInset + frame padding 込み
+    /// Dynamic height of the chat input field. Treating the number of line breaks (`\n`) as the
+    /// line count, scale between 1 and 5 lines; beyond that, leave it to internal scrolling. A
+    /// long single line that wraps becomes visually multi-line, in which case ChatTextEditor's
+    /// NSScrollView absorbs it with horizontal scroll disabled + vertical scroll enabled.
+    private static let inputLineHeight: CGFloat = 18 // Approximate line height of the body font
+    private static let inputVerticalPadding: CGFloat = 14 // Including textContainerInset + frame padding
     private static let maxInputLines: Int = 5
 
     private var dynamicInputHeight: CGFloat {
@@ -774,13 +773,13 @@ struct ChatView: View {
     }
 
     private var sendButtonDisabled: Bool {
-        // ストリーミング中は cancel ボタンとして使うので enable。ただしベンチ
-        // 実行中はベンチ自身が driver なのでユーザー側の cancel は無効化する
-        // (ユーザーは「ベンチ」ボタン横の「中止」ボタンから止める)。
+        // During streaming it acts as a cancel button, so enable it. However, while a bench is
+        // running the bench itself is the driver, so disable the user-side cancel (the user stops
+        // it via the "Abort" button next to the "Bench" button).
         if benchRunner.isRunning { return true }
         if chatService.isStreaming { return false }
-        // フルインデックス中は埋め込みサーバーが GPU、chat 側 llama-server は
-        // 停止してるので送信ブロック
+        // During full indexing the embedding server uses the GPU and the chat-side llama-server
+        // is stopped, so block sending.
         if semanticIndex.isIndexing { return true }
         return inputText.isEmpty || activeServerURL() == nil
     }
@@ -850,10 +849,10 @@ struct ChatView: View {
         return nil
     }
 
-    /// 現在の入力テキストとチャット session に対するサジェスト一覧。
-    /// `/cmd ` のように空白以降が始まっていて、cmd 部分が登録済みコマンド名と
-    /// 完全一致する場合は「ユーザーは選び終わって引数入力中」と判定して
-    /// サジェストを非表示にする (Tab 補完後の自然な挙動)。
+    /// Suggestion list for the current input text and chat session.
+    /// If whitespace has begun (e.g. `/cmd `) and the cmd part exactly matches a registered
+    /// command name, judge it as "the user finished selecting and is typing arguments" and hide
+    /// the suggestions (natural behavior after Tab completion).
     private var currentSlashSuggestions: [SlashCommand] {
         guard let sid = chatService.currentSessionID,
               let session = chatService.session(id: sid),
@@ -866,14 +865,14 @@ struct ChatView: View {
         return slashCommands.match(query: parsed.name, targetIDs: session.targetIDs, limit: 200)
     }
 
-    /// 候補数より大きくならないよう clamp した highlight。
+    /// Highlight clamped so it never exceeds the number of candidates.
     private var clampedSlashHighlight: Int {
         let count = currentSlashSuggestions.count
         guard count > 0 else { return 0 }
         return min(max(slashHighlightIndex, 0), count - 1)
     }
 
-    /// 矢印キー上下で highlight を巻きまわしながら移動する。
+    /// Move the highlight up/down with arrow keys, wrapping around.
     private func moveSlashHighlight(by delta: Int) {
         let count = currentSlashSuggestions.count
         guard count > 0 else { return }
@@ -881,8 +880,8 @@ struct ChatView: View {
         slashHighlightIndex = ((base + delta) % count + count) % count
     }
 
-    /// Enter で highlight 中の候補を確定して送信する。サジェスト無しの時は false を
-    /// 返して呼び出し元 (ChatTextEditor) に通常の送信フローを継続させる。
+    /// Commit and send the highlighted candidate on Enter. When there are no suggestions, return
+    /// false so the caller (ChatTextEditor) continues the normal send flow.
     private func commitHighlightedSlash() -> Bool {
         let suggestions = currentSlashSuggestions
         guard !suggestions.isEmpty else { return false }
@@ -893,9 +892,9 @@ struct ChatView: View {
         return true
     }
 
-    /// Tab で highlight 中のコマンド名を入力欄に補完。送信はせず、引数入力に
-    /// 移れるよう末尾に空白を入れる。空白入りの状態では currentSlashSuggestions が
-    /// 自動的に空配列を返すのでサジェストも閉じる。
+    /// Complete the highlighted command name into the input field on Tab. Does not send; appends
+    /// a trailing space so you can move on to argument input. With whitespace present,
+    /// currentSlashSuggestions automatically returns an empty array, so the suggestions also close.
     private func completeHighlightedSlash() -> Bool {
         let suggestions = currentSlashSuggestions
         guard !suggestions.isEmpty else { return false }
@@ -958,8 +957,8 @@ struct ChatView: View {
             .frame(maxHeight: 240)
             .background(Color.secondary.opacity(0.05))
             .onChange(of: slashHighlightIndex) { _, _ in
-                // 矢印キーで動かしたとき、ハイライト中の項目が常に画面内に
-                // 入るよう自動スクロールさせる。
+                // Auto-scroll so the highlighted item is always on screen when moved with arrow
+                // keys.
                 let clamped = min(max(slashHighlightIndex, 0), suggestions.count - 1)
                 guard clamped >= 0, clamped < suggestions.count else { return }
                 withAnimation(.easeInOut(duration: 0.1)) {
@@ -967,7 +966,7 @@ struct ChatView: View {
                 }
             }
             .onChange(of: inputText) {
-                // クエリが変わって候補が縮んだら highlight を先頭に戻す。
+                // Reset the highlight to the top when the query changes and candidates shrink.
                 slashHighlightIndex = 0
                 if let first = suggestions.first {
                     proxy.scrollTo(first.id, anchor: .top)
@@ -1006,8 +1005,9 @@ struct ChatView: View {
         return URL(string: "http://127.0.0.1:\(serverPort())/v1/chat/completions")
     }
 
-    /// 在アプリチャットは OpenAI 互換のままバックエンド (llama-server / mlx_lm.server) に直接接続する。
-    /// MLX Proxy (8888) は Anthropic 互換 (/v1/messages) なので経由しない。
+    /// In-app chat connects directly to the backend (llama-server / mlx_lm.server) as OpenAI
+    /// compatible. It does not go through the MLX Proxy (8888), which is Anthropic compatible
+    /// (/v1/messages).
     private func serverPort() -> Int {
         8080
     }
@@ -1016,8 +1016,8 @@ struct ChatView: View {
         "127.0.0.1:\(serverPort())"
     }
 
-    /// mlx_lm.server は起動時の --model 引数と一致する識別子を要求するため、
-    /// hfRepo もしくは modelPath を優先的に使う。
+    /// mlx_lm.server requires an identifier matching the --model argument given at startup, so
+    /// prefer hfRepo or modelPath.
     private func modelIdentifier() -> String {
         guard let model = configService.selectedModel() else { return "default" }
         if let hfRepo = model.hfRepo, !hfRepo.isEmpty {
@@ -1030,8 +1030,8 @@ struct ChatView: View {
     }
 }
 
-/// `ms` / `s` / `m s` の単位で経過時間を表示する。`TurnChromeView` 等の
-/// fileprivate サブ view からも使えるように ChatView の外に出してある。
+/// Formats elapsed time in `ms` / `s` / `m s` units. Placed outside ChatView so fileprivate sub
+/// views such as `TurnChromeView` can use it too.
 private func formatTurnElapsed(_ seconds: TimeInterval) -> String {
     if seconds < 1.0 {
         return "\(Int((seconds * 1000).rounded()))ms"
@@ -1044,11 +1044,10 @@ private func formatTurnElapsed(_ seconds: TimeInterval) -> String {
     }
 }
 
-/// `messagesArea` の下に挟まる「実行中… X.Xs」と「ツール呼び出し上限到達」
-/// バナー。両方とも `ChatTurnState` だけを購読し、`ChatSession` 全体や
-/// `messages` の変更には反応しない。`session.messages.append` で
-/// `ObservingSession` が再評価されるときも、この view の購読は別系統なので
-/// 不要な再評価が伝播しない。
+/// The "running… X.Xs" and "tool call limit reached" banners inserted below `messagesArea`. Both
+/// subscribe only to `ChatTurnState` and do not react to changes in the whole `ChatSession` or
+/// `messages`. Even when `session.messages.append` re-evaluates `ObservingSession`, this view's
+/// subscription is on a separate line so unnecessary re-evaluation does not propagate.
 private struct TurnChromeView: View {
     @ObservedObject var turnState: ChatTurnState
     let isStreaming: Bool
@@ -1091,8 +1090,8 @@ private struct TurnChromeView: View {
     }
 }
 
-/// 「実行中… X.Xs」をターン開始時刻基準で 0.5s ごとに更新する。`startedAt`
-/// だけを `let` で受けるので `TimelineView` の周期更新がこの view に閉じる。
+/// Updates "running… X.Xs" every 0.5s relative to the turn start time. Receives only `startedAt`
+/// as a `let`, so `TimelineView`'s periodic updates stay confined to this view.
 private struct LiveTurnTimerView: View {
     let startedAt: Date
 
@@ -1112,9 +1111,9 @@ private struct LiveTurnTimerView: View {
     }
 }
 
-/// `messagesArea` の `LazyVStack` 末尾に表示する「合計 X.Xs」フッタ。
-/// `ChatTurnState` を直接購読し、`session.messages` の append で
-/// `ObservingSession` 全体が再評価されてもこの view は影響を受けない (逆も同じ)。
+/// The "total X.Xs" footer shown at the end of `messagesArea`'s `LazyVStack`. Subscribes directly
+/// to `ChatTurnState`, so this view is unaffected even when an append to `session.messages`
+/// re-evaluates the whole `ObservingSession` (and vice versa).
 private struct FinalTurnFooterView: View {
     @ObservedObject var turnState: ChatTurnState
     let isStreaming: Bool
@@ -1140,15 +1139,17 @@ private struct FinalTurnFooterView: View {
 struct ChatTextEditor: NSViewRepresentable {
     @Binding var text: String
     var onSend: () -> Void
-    /// true の間、矢印キー上下と Enter は親の slash サジェスト操作にハイジャック
-    /// される。サジェストが消えてる時は通常のキー挙動 (cursor 移動・送信) に戻る。
+    /// While true, the up/down arrow keys and Enter are hijacked for the parent's slash suggestion
+    /// operations. When the suggestions are gone, normal key behavior (cursor move / send) returns.
     var slashActive: Bool = false
-    /// delta = -1 (Up) / +1 (Down)。
+    /// delta = -1 (Up) / +1 (Down).
     var onSlashMove: (Int) -> Void = { _ in }
-    /// Enter で確定。true を返したら親が消費したと見なし、textView を空にする。
+    /// Commit on Enter. If it returns true, the parent is considered to have consumed it and the
+    /// textView is cleared.
     var onSlashCommit: () -> Bool = { false }
-    /// Tab で入力欄に補完。true を返したら親が消費したと見なす。textView の中身は
-    /// 親側 (binding) で書き換える前提なので、updateNSView の同期に任せる。
+    /// Complete into the input field on Tab. If it returns true, the parent is considered to have
+    /// consumed it. The textView's content is rewritten on the parent side (binding), so leave it
+    /// to updateNSView's sync.
     var onSlashTab: () -> Bool = { false }
 
     func makeCoordinator() -> Coordinator {
@@ -1183,21 +1184,21 @@ struct ChatTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        // SwiftUI は state 変更ごとにこの struct を作り直すが、Coordinator は
-        // makeCoordinator() の時の古い参照を保持し続ける。slashActive や
-        // onSlashCommit などの最新クロージャを反映させるため毎フレーム
-        // 上書きしないと矢印キー / Enter のハイジャックが効かない。
+        // SwiftUI recreates this struct on every state change, but the Coordinator keeps holding
+        // the old reference from makeCoordinator(). Unless we overwrite it every frame to reflect
+        // the latest closures such as slashActive and onSlashCommit, the arrow key / Enter hijack
+        // does not work.
         context.coordinator.parent = self
 
         guard let textView = scrollView.documentView as? NSTextView else { return }
-        // IME変換中は書き戻しを止める（marked text を破壊して文字消失するため）
+        // Stop writing back during IME composition (it would destroy marked text and lose chars).
         if textView.hasMarkedText() { return }
         if textView.string != text {
             textView.string = text
-            // 親側 binding からテキストを差し替えた直後は cursor を末尾に置く。
-            // デフォルトだと先頭に戻ってしまい、Tab 補完で "/cmd " を入れた直後に
-            // 続けて args をタイプすると `args/cmd ` のように前方挿入されて
-            // スラッシュコマンドとして認識されなくなる。
+            // Place the cursor at the end right after replacing text from the parent-side binding.
+            // By default it returns to the front, so typing args right after Tab-completing
+            // "/cmd " would insert them in front like `args/cmd ` and no longer be recognized as a
+            // slash command.
             textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
         }
     }
@@ -1211,13 +1212,13 @@ struct ChatTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            // IME変換中はバインディングへ反映しない
+            // Do not reflect to the binding during IME composition.
             if textView.hasMarkedText() { return }
             parent.text = textView.string
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            // サジェスト表示中は矢印キー / Enter / Tab を親に流す。
+            // While suggestions are shown, route arrow keys / Enter / Tab to the parent.
             if parent.slashActive {
                 switch commandSelector {
                 case #selector(NSResponder.moveUp(_:)):
@@ -1474,17 +1475,16 @@ private struct ToolCallView: View {
     @State private var expanded: Bool
     @Environment(\.chatZoom) private var chatZoom
 
-    /// Write 系のツールは差分プレビューを即見せたいので、デフォルトで開いた
-    /// 状態にする。それ以外 (read/grep/git inspection 等) は折りたたみが既定。
+    /// Write-family tools should show the diff preview immediately, so default to expanded.
+    /// Others (read/grep/git inspection, etc.) default to collapsed.
     private static let defaultExpandedTools: Set<String> = ["Write", "Edit", "git_commit"]
 
-    /// auto-expand の対象になるツールでも、結果がこのサイズを超える時は
-    /// default-collapse にする。ユーザーが履歴を上スクロールで戻ってきた時に
-    /// LazyVStack が大量のセルを同時 realize して、各セルの中の MonospacedTextView
-    /// (NSTextView 生成 + 初期 layout 走行) がメインスレッドを飽和させて
-    /// 「応答なし」になるのを防ぐ。
-    /// 結果が小さい時 (1〜数十行のシンプルな edit) は引き続き auto-expand。
-    /// ストリーミング中は resultText がまだ無いので length=0 → auto-expand 継続。
+    /// Even for auto-expand tools, default to collapsed when the result exceeds this size. This
+    /// prevents the "not responding" state where, when the user scrolls back up through history,
+    /// LazyVStack realizes a large number of cells simultaneously and the MonospacedTextView
+    /// inside each cell (NSTextView creation + initial layout run) saturates the main thread.
+    /// When the result is small (a simple edit of 1 to a few dozen lines), keep auto-expanding.
+    /// During streaming, resultText does not exist yet, so length=0 → auto-expand continues.
     private static let autoExpandResultThreshold = 2000
 
     init(call: ToolInvocation) {
@@ -1534,11 +1534,11 @@ private struct ToolCallView: View {
     }
 
     private func resultView(_ result: String) -> some View {
-        // ユーザー判断による拒否 (`[USER_DENIED]`) はツール故障とは区別して
-        // 「赤 xmark」ではなく「オレンジ hand.raised」で表示する。LLM への
-        // tool_result は `Error: [USER_DENIED]` 始まりなので、isError 自体は
-        // true のまま (dedup invalidation / clearReason の分類はそのまま生きる)
-        // が、画面上の意味論だけ別レーンに寄せる。
+        // Distinguish user-decided denial (`[USER_DENIED]`) from tool failure and display it with
+        // an "orange hand.raised" instead of a "red xmark". The tool_result sent to the LLM begins
+        // with `Error: [USER_DENIED]`, so isError itself stays true (dedup invalidation /
+        // clearReason classification keep working), but the on-screen semantics move to a separate
+        // lane.
         let isUserDenied = call.isError && WriteApprovalService.isUserDeniedToolResult(result)
         let iconName: String = {
             if isUserDenied { return "hand.raised.fill" }
@@ -1581,14 +1581,14 @@ private struct ToolCallView: View {
                             .chatFont(.caption, design: .monospaced)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        // grep / read_file / MCP 結果など長文を返すツールは
-                        // 高さ上限つき `BoundedMonospacedTextView` に逃がす。
-                        // - 短い結果: テキスト高さで自然に収まる
-                        // - 長い結果: 上限 400pt の内側スクロールで読む
-                        // この上限が無いと、最下部ジャンプ時に LazyVStack が
-                        // セルを realize する過程で TextKit が全文を同期
-                        // layout してメインスレッドが固まる。上限を切ることで
-                        // 1 セルの layout コストが viewport 周辺だけに留まる。
+                        // Tools that return long text such as grep / read_file / MCP results are
+                        // offloaded to the height-capped `BoundedMonospacedTextView`.
+                        // - Short results: fit naturally at text height
+                        // - Long results: read via internal scroll capped at 400pt
+                        // Without this cap, on a jump to the bottom, while LazyVStack realizes
+                        // cells, TextKit synchronously lays out the full text and the main thread
+                        // freezes. Setting a cap keeps a single cell's layout cost limited to
+                        // around the viewport.
                         BoundedMonospacedTextView(
                             attributedText: Self.plainResultAttributed(result, scale: chatZoom.scale),
                             maxHeight: 400
@@ -1604,18 +1604,17 @@ private struct ToolCallView: View {
         text.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 
-    /// 書き込み系ツール (`Write`/`Edit`/`git_commit`) の結果は diff を含むので
-    /// `DiffBlockView` で背景色付きに描画する。他のツール (grep / read / MCP 経由)
-    /// は markdown のリスト記号 `-` 等を誤って赤背景にしないよう、素のテキストの
-    /// ままにする。
+    /// Results of write-family tools (`Write`/`Edit`/`git_commit`) contain a diff, so render them
+    /// with background colors via `DiffBlockView`. Other tools (grep / read / via MCP) are kept as
+    /// plain text so markdown list markers like `-` are not mistakenly given a red background.
     fileprivate static let diffColorizedTools: Set<String> = ["Write", "Edit", "git_commit"]
 
-    /// 非 diff ツール結果用の素のモノスペース属性付き文字列。`MonospacedTextView`
-    /// に渡して TextKit 描画に逃がし、grep / read_file / MCP の長文結果を展開
-    /// した時にメインスレッドが詰まらないようにする。
-    /// `scale` (= `chatZoom.scale`) を NSFont サイズに乗算してフォントスケール
-    /// 機能と整合させる。キャッシュキーには scale を含めて、倍率違いを別エントリ
-    /// 化する (倍率は 0.7〜2.0 の 14 値程度なのでメモリ膨張は許容範囲)。
+    /// Plain monospace attributed string for non-diff tool results. Passed to `MonospacedTextView`
+    /// to offload TextKit rendering so the main thread does not stall when expanding long grep /
+    /// read_file / MCP results.
+    /// Multiplies `scale` (= `chatZoom.scale`) into the NSFont size to stay consistent with the
+    /// font-scale feature. Include scale in the cache key to make different scales separate
+    /// entries (scale is ~14 values from 0.7 to 2.0, so memory growth is acceptable).
     fileprivate static func plainResultAttributed(_ text: String, scale: CGFloat) -> NSAttributedString {
         let key = "\(scale)|\(text)" as NSString
         if let hit = plainResultCache.object(forKey: key) {
@@ -1640,11 +1639,11 @@ private struct ToolCallView: View {
     }()
 }
 
-/// Claude Code 風の diff 表示。TextKit (`MonospacedTextView`) を使って
-/// `NSAttributedString` を 1 個渡すだけにすることで、SwiftUI の per-line VStack
-/// が招くレイアウト爆発 (4 ファイル連続編集で「応答なし」フリーズ) を回避する。
-/// 行末まで広がる背景色は `LineBackgroundLayoutManager` の `drawBackground`
-/// オーバーライドで実現していて、Claude Code 風の見た目はそのまま維持。
+/// Claude Code-style diff display. By using TextKit (`MonospacedTextView`) and passing just a
+/// single `NSAttributedString`, it avoids the layout explosion caused by SwiftUI's per-line VStack
+/// (a "not responding" freeze on 4 consecutive file edits). The background color extending to the
+/// end of the line is achieved via `LineBackgroundLayoutManager`'s `drawBackground` override,
+/// keeping the Claude Code-style look intact.
 private struct DiffBlockView: View {
     let text: String
     @Environment(\.chatZoom) private var chatZoom
@@ -1654,10 +1653,10 @@ private struct DiffBlockView: View {
     }
 
     var body: some View {
-        // diff も grep / read 結果と同じく長文になりうるので、`BoundedMonospacedTextView`
-        // で高さ上限を切る。tool 結果側 (400pt) より少しだけ大きい 500pt にしたのは、
-        // diff は周囲の context 行も同時に見えてた方が読みやすいため。長大な diff は
-        // 内側スクロールで読む。
+        // A diff can also become long text like grep / read results, so cap the height with
+        // `BoundedMonospacedTextView`. 500pt is slightly larger than the tool result side (400pt)
+        // because a diff is easier to read when the surrounding context lines are visible at the
+        // same time. A huge diff is read via internal scroll.
         BoundedMonospacedTextView(
             attributedText: Self.cachedAttributed(text, scale: chatZoom.scale),
             maxHeight: 500
@@ -1671,8 +1670,8 @@ private struct DiffBlockView: View {
         return cache
     }()
 
-    /// `scale` (= `chatZoom.scale`) を NSFont サイズに乗算。キャッシュキーに含めて
-    /// 倍率違いを別エントリ化する。
+    /// Multiplies `scale` (= `chatZoom.scale`) into the NSFont size. Included in the cache key to
+    /// make different scales separate entries.
     private static func cachedAttributed(_ source: String, scale: CGFloat) -> NSAttributedString {
         let key = "\(scale)|\(source)" as NSString
         if let hit = attributedCache.object(forKey: key) {
@@ -1699,8 +1698,8 @@ private struct DiffBlockView: View {
             }
             result.append(NSAttributedString(string: str, attributes: attrs))
             if idx < lines.count - 1 {
-                // 改行も同じ属性で append しておくと、空行や改行直前まで背景が
-                // ちゃんと伸びてくれる。
+                // Appending the newline with the same attributes makes the background extend
+                // properly up to empty lines and just before line breaks.
                 result.append(NSAttributedString(string: "\n", attributes: attrs))
             }
         }
@@ -1742,28 +1741,26 @@ private struct DiffBlockView: View {
 
 // MARK: - Message row (per-message observation scope)
 
-/// 1 メッセージ単位の表示。`@ObservedObject var message` を持つことで、token
-/// 追加 (`message.content += text`) が来たときにこの row だけが再評価される
-/// 構造になる。`session.messages` 配列自体は変わらないので、他の row や
-/// `ConversationView` 全体は invalidation されない。
+/// Per-message display. By holding `@ObservedObject var message`, only this row is re-evaluated
+/// when a token append (`message.content += text`) arrives. The `session.messages` array itself
+/// does not change, so other rows and the whole `ConversationView` are not invalidated.
 private struct MessageRowView: View {
     @ObservedObject var message: ChatMessage
     let isStreaming: Bool
     let isLastAssistant: Bool
-    /// `ThinkingIndicator` に渡すための turnState 参照。`@ObservedObject` では
-    /// なく `let` で受けることで、`turnState.awaitingFirstByteSince` 等が変わっても
-    /// この row 自身は再評価されない (子の `ThinkingIndicator` だけが observe する)。
-    /// クラス参照は同一性で比較されるので SwiftUI 的にも値の差分は出ない。
+    /// turnState reference to pass to `ThinkingIndicator`. By receiving it as a `let` rather than
+    /// `@ObservedObject`, this row itself is not re-evaluated even when
+    /// `turnState.awaitingFirstByteSince` etc. change (only the child `ThinkingIndicator`
+    /// observes). A class reference is compared by identity, so SwiftUI sees no value diff either.
     let turnState: ChatTurnState
 
     var body: some View {
-        // 旧コードは body 評価ごとに `message.content.trimmingCharacters(...)` で
-        // 全文コピーを 2 回作っていた。streaming で content が伸びるたびに
-        // O(n) コピーが積み上がるのでカクつき要因になる。代わりに「先頭から
-        // 最初の非空白文字を探すだけ」の軽量判定に置換し、トリム済み文字列の
-        // 構築は `MarkdownText` / `StreamingMarkdownText` 内部のキャッシュ /
-        // インクリメンタル経路に任せる (どちらも内部で text segment ごとに
-        // trim する)。
+        // The old code made two full-text copies per body evaluation via
+        // `message.content.trimmingCharacters(...)`. Each time content grows during streaming the
+        // O(n) copies pile up and cause stutter. Replaced with a lightweight check that "just
+        // scans for the first non-whitespace char from the front", and left building the trimmed
+        // string to the cache / incremental paths inside `MarkdownText` / `StreamingMarkdownText`
+        // (both trim per text segment internally).
         let hasContent = message.content.contains(where: { !$0.isWhitespace })
         let hasCalls = (message.toolCalls?.isEmpty ?? true) == false
         let isThinking = isStreaming && isLastAssistant && !hasContent && !hasCalls
@@ -1795,10 +1792,10 @@ private struct MessageRowView: View {
                             .cornerRadius(10)
                     } else {
                         if hasContent {
-                            // Streaming 中 (`completedAt == nil`) はフル Markdown
-                            // パースを避けて、コードフェンスだけ検出する軽量描画に
-                            // 倒す。完了後は通常の `MarkdownText` に切替えてリスト
-                            // / 見出し / 強調等を解釈する二段階描画。
+                            // During streaming (`completedAt == nil`), avoid full Markdown parsing
+                            // and fall back to lightweight rendering that only detects code
+                            // fences. After completion, switch to the normal `MarkdownText`: a
+                            // two-stage render that interprets lists / headings / emphasis, etc.
                             Group {
                                 if message.completedAt == nil {
                                     StreamingMarkdownText(content: message.content)
@@ -1823,15 +1820,15 @@ private struct MessageRowView: View {
     }
 }
 
-/// 「考え中…」インジケータ。`turnState.awaitingFirstByteSince` を自前で
-/// `@ObservedObject` で購読することで、`MessageRowView` 自体は turnState 変化に
-/// 反応せず、変わったのが「考え中」状態だけのときに会話リスト全体を
-/// 再評価しないようにする (購読範囲をこのインジケータに閉じる)。
+/// "Thinking…" indicator. By subscribing to `turnState.awaitingFirstByteSince` itself with
+/// `@ObservedObject`, `MessageRowView` itself does not react to turnState changes, so the whole
+/// conversation list is not re-evaluated when only the "thinking" state changes (the subscription
+/// scope is confined to this indicator).
 ///
-/// 待ちが閾値 (60s) を超えたら「プロンプト処理中… 〇.〇s」に切り替えて、
-/// KV cache 再構築や warm-up で長くなっている局面をユーザーに可視化する。
-/// 閾値到達までは静的表示のままにして、その間 `TimelineView` の periodic
-/// 駆動を走らせない (見た目が変わらないのに 0.5s 刻みで body 評価する無駄を回避)。
+/// When the wait exceeds the threshold (60s), switch to a "processing prompt… N.Ns" label to make the
+/// situation where KV cache rebuild or warm-up is taking long visible to the user. Stay static
+/// until the threshold is reached, and during that time do not run `TimelineView`'s periodic
+/// driving (avoiding the waste of evaluating the body every 0.5s when nothing changes visually).
 private struct ThinkingIndicator: View {
     @ObservedObject var turnState: ChatTurnState
 
@@ -1853,9 +1850,9 @@ private struct ThinkingIndicator: View {
         }
     }
 
-    /// 閾値到達後だけ `TimelineView(.periodic)` を起動するサブ view。
-    /// `.task(id: startedAt)` で待機開始時刻が変わるたびにスリープをやり直すので、
-    /// 同一ターン内で `awaitingFirstByteSince` が変わらない限り wakeup は 1 回だけ。
+    /// Sub view that starts `TimelineView(.periodic)` only after the threshold is reached.
+    /// `.task(id: startedAt)` redoes the sleep each time the wait start time changes, so within
+    /// the same turn there is only one wakeup as long as `awaitingFirstByteSince` does not change.
     private struct ActiveIndicator: View {
         let startedAt: Date
         @State private var thresholdReached: Bool = false
@@ -1890,18 +1887,17 @@ private struct ThinkingIndicator: View {
     }
 }
 
-/// preassembly で注入されたチャンクを「context: ...」と小さく表示するチップ。
-/// ホバーするとどの CLAUDE.md/AGENTS.md からどの行範囲が使われたか tooltip で
-/// 出る。これでローカル LLM が preassembly に支えられて即答できたことが
-/// ユーザーに伝わる (Mac アプリの付加価値の見える化)。
-/// 「直前ラウンドが空応答だったので自動再開した」ことを assistant の上に
-/// 小さい capsule で見せる。データ源は `ChatMessage.recoveryMetadata` で、
-/// ChatService が auto-retry 復帰側の最も新しい assistant にだけ projection する。
-/// tool call を経由して復帰した場合でも最終可視 assistant に貼り直されるので、
-/// ユーザーには「retry が確定的に届いた行」だけがマークされる形になる。
-/// help (tooltip) では JSONL の `retry_event_id` と同じ ID を出して、UI 上の
-/// この行と JSONL `empty_response_auto_retry_resolved` を 1:1 で突合できる
-/// ようにする。
+/// A chip that displays chunks injected by preassembly compactly as "context: ...". On hover, a
+/// tooltip shows which line ranges from which CLAUDE.md/AGENTS.md were used. This conveys to the
+/// user that the local LLM could answer immediately backed by preassembly (making the Mac app's
+/// added value visible).
+/// Shows "auto-resumed because the previous round was an empty response" as a small capsule above
+/// the assistant. The data source is `ChatMessage.recoveryMetadata`, which ChatService projects
+/// only onto the newest assistant on the auto-retry recovery side. Even when recovery went through
+/// a tool call, it is re-attached to the final visible assistant, so the user sees only "the row
+/// where the retry definitively landed" marked. The help (tooltip) emits the same ID as the JSONL
+/// `retry_event_id`, so this row in the UI can be matched 1:1 with the JSONL
+/// `empty_response_auto_retry_resolved`.
 private struct AutoRetryRecoveryChip: View {
     let metadata: RecoveryMetadata
 
@@ -1967,23 +1963,23 @@ private struct PreassemblyChip: View {
 
 // MARK: - Session list row (per-session observation scope)
 
-/// セッション 1 行の表示。`@ObservedObject` を行単位で持つことで、`session.title`
-/// や他のフィールド更新があった行だけが再評価される。親 `ChatView` の body は
-/// `chatService.sessions` 配列の追加・削除・並べ替えで再評価されるので、ここでは
-/// それ以外のフィールド更新を狭い範囲で吸収する役割を担う。
+/// Single session row display. By holding `@ObservedObject` per row, only the row whose
+/// `session.title` or other fields updated is re-evaluated. The parent `ChatView` body is
+/// re-evaluated on add/remove/reorder of the `chatService.sessions` array, so here it plays the
+/// role of absorbing other field updates within a narrow scope.
 private struct SessionRow: View {
     @ObservedObject var session: ChatSession
     let chatService: ChatService
-    /// ベンチ実行中はベンチ自身が新規セッションを作っているので、ユーザーが
-    /// 任意のセッションを削除できると bench 専用セッションも巻き込まれて
-    /// 状態観測が不安定になる。実行中だけ削除メニューを抑止する。
+    /// While a bench is running, the bench itself creates new sessions, so if the user could
+    /// delete arbitrary sessions, the bench-only session would get caught up and state observation
+    /// would become unstable. Suppress the delete menu only while running.
     @ObservedObject var benchRunner: BenchRunnerService = .shared
-    /// セッション行 2 行目に「対象プロジェクト / ブランチ」を出すために観測する。
-    /// session.targetIDs や branches 更新のたびに該当行だけ再評価される。
+    /// Observed to show "target project / branch" on the second line of the session row. Only the
+    /// relevant row is re-evaluated on each session.targetIDs or branches update.
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var gitBranches: GitBranchService = .shared
 
-    /// hover 時だけ「タイトル再生成」ボタンを出すためのフラグ。
+    /// Flag to show the "regenerate title" button only on hover.
     @State private var isHovered: Bool = false
 
     var body: some View {
@@ -1992,9 +1988,9 @@ private struct SessionRow: View {
                 Text(session.title)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                // 2 行目には選択中プロジェクト / ブランチを出す。未選択時も同じ
-                // 行高を保ちたいので空文字ではなく半角スペースを出して描画する
-                // (`Text("")` だと SwiftUI が行高を計算せず行詰めしてしまう)。
+                // Show the selected project / branch on the second line. To keep the same line
+                // height even when nothing is selected, render a single space instead of an empty
+                // string (`Text("")` makes SwiftUI not compute line height and collapse the line).
                 Text(projectSubtitle.isEmpty ? " " : projectSubtitle)
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -2029,17 +2025,19 @@ private struct SessionRow: View {
         }
     }
 
-    /// 「タイトル再生成」を有効化できる条件。user message が無い空セッションでは
-    /// 要約対象が無いので無効化。inFlight 中も二重起動防止で無効化する。
-    /// (補助 LLM 未起動でも有効: 押すと `.queued` に落ちて、起動完了時の backfill
-    /// で拾われる経路で実行される。)
+    /// Condition under which "regenerate title" can be enabled. Disabled for an empty session with
+    /// no user message since there is nothing to summarize. Also disabled while inFlight to prevent
+    /// double-launch.
+    /// (Enabled even if the auxiliary LLM is not running: pressing it drops to `.queued` and is
+    /// executed via the path picked up by backfill on launch completion.)
     private var canRegenerateTitle: Bool {
         guard session.messages.contains(where: { $0.role == .user }) else { return false }
         return session.titleGenerationState != .inFlight
     }
 
-    /// 「my-app / main」「my-app / main 他2件」のように、
-    /// 最初に選ばれている target の name + branch を要約して返す。未選択は空文字。
+    /// Returns a summary of the first selected target's name + branch, like
+    /// "my-app / main" (plus a "+N more" suffix when several are selected). Empty string
+    /// if nothing is selected.
     private var projectSubtitle: String {
         let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
         guard let first = selected.first else { return "" }
@@ -2058,15 +2056,14 @@ private struct SessionRow: View {
 
 // MARK: - Title regeneration affordance (own observation scope)
 
-/// `SessionRow` の右端に出すタイトル再生成アフォーダンスを切り出したもの。
-/// `AuxiliaryLLMService.shared.status` の観測をこの小ビューに閉じ込めることで、
-/// モデル DL 進捗 (`.downloading(progress:)` が ~100ms 間隔で publish) が
-/// サイドバー全行を巻き込んで再評価するのを防ぐ (codex review 2 nd pass: 観測の
-/// scope を局所化)。
+/// The title regeneration affordance shown at the right edge of `SessionRow`, factored out.
+/// By confining the observation of `AuxiliaryLLMService.shared.status` to this small view, it
+/// prevents model download progress (`.downloading(progress:)` published at ~100ms intervals) from
+/// re-evaluating every row in the sidebar (codex review 2nd pass: localize the observation scope).
 ///
-/// `session` は SessionRow 側で `@ObservedObject` 済みのため、ここでは class
-/// reference として受け取り、再描画は親 SessionRow の re-evaluation か
-/// `auxiliary` の publish のどちらかで駆動される。
+/// `session` is already `@ObservedObject` on the SessionRow side, so here it is received as a class
+/// reference, and redraws are driven by either the parent SessionRow's re-evaluation or
+/// `auxiliary`'s publish.
 private struct RegenerateTitleAffordance: View {
     let session: ChatSession
     let chatService: ChatService
@@ -2117,7 +2114,7 @@ private struct RegenerateTitleAffordance: View {
         }
     }
 
-    /// `.queued` バッジの help テキスト。補助 LLM の起動状況に応じて文言を変える。
+    /// Help text for the `.queued` badge. Changes wording based on the auxiliary LLM launch status.
     private var queuedHelpText: String {
         switch auxiliary.status {
         case .running: "補助 LLM 応答待ち"
@@ -2130,8 +2127,8 @@ private struct RegenerateTitleAffordance: View {
         }
     }
 
-    /// 通常時の再生成ボタンの help テキスト。補助 LLM が動いてないときは
-    /// 押した結果 `.queued` になることを事前に伝える。
+    /// Help text for the regenerate button in the normal case. When the auxiliary LLM is not
+    /// running, tell in advance that pressing it results in `.queued`.
     private var regenerateHelpText: String {
         if case .running = auxiliary.status {
             return "タイトルを再生成"
@@ -2142,11 +2139,10 @@ private struct RegenerateTitleAffordance: View {
 
 // MARK: - Session-scoped re-render wrapper
 
-/// 渡された `ChatSession` を `@ObservedObject` で購読しつつ、内側の content
-/// クロージャだけを session 更新時に再評価するためのラッパー。`ChatView` 本体は
-/// session class インスタンスへの参照を持っているだけで session の `@Published`
-/// は購読しないので、ストリーミングトークンによる `session.messages` 更新は
-/// この wrapper の body だけを再評価して済む構造になる。
+/// Wrapper that subscribes to the passed `ChatSession` with `@ObservedObject` while re-evaluating
+/// only the inner content closure on session updates. The `ChatView` body only holds a reference
+/// to the session class instance and does not subscribe to the session's `@Published`, so a
+/// `session.messages` update from a streaming token re-evaluates only this wrapper's body.
 private struct ObservingSession<Content: View>: View {
     @ObservedObject var session: ChatSession
     @ViewBuilder let content: () -> Content
@@ -2158,8 +2154,8 @@ private struct ObservingSession<Content: View>: View {
 
 // MARK: - Stats Bar (own observation scope)
 
-/// `BackendStatsService` をこの View だけで購読することで、ストリーミング中の
-/// stats 更新が `ChatView` 全体の body 再評価を引き起こさないようにする。
+/// By subscribing to `BackendStatsService` only in this View, stats updates during streaming do
+/// not cause a body re-evaluation of the whole `ChatView`.
 private struct StatsBarView: View {
     @ObservedObject var statsService: BackendStatsService = .shared
 
@@ -2202,8 +2198,8 @@ private struct StatsBarView: View {
 
 // MARK: - Indexing Banner (own observation scope)
 
-/// indexing 中の進捗を表示する compact banner。`SemanticIndexProgress` だけを
-/// 購読するので、ファイル毎・チャンク毎の更新で `ChatView` 全体が再評価されない。
+/// A compact banner displaying progress during indexing. Since it subscribes only to
+/// `SemanticIndexProgress`, per-file / per-chunk updates do not re-evaluate the whole `ChatView`.
 private struct IndexingBannerView: View {
     let targetName: String?
     @ObservedObject var progress: SemanticIndexProgress
@@ -2250,16 +2246,15 @@ private struct IndexingBannerView: View {
 
 // MARK: - Inline approval panel
 
-/// 入力欄を置き換える形で表示する承認 UI。Claude Code のようにモーダルでなく
-/// チャット下部に常時可視化することで、フォーカスを奪わずに承認待ちが見える。
-/// `onDeny` には任意の拒否理由 (`String?`) を渡せるようにしてあり、「理由付き
-/// で却下」ボタンを押すと TextField がインライン展開する。理由なしの単純な
-/// 却下は `nil` を渡し、Service 側のフォーマッタが「(none)」と差し込む。
+/// Approval UI displayed by replacing the input field. Rather than being modal like Claude Code,
+/// it stays persistently visible at the bottom of the chat so the pending approval is visible
+/// without stealing focus. `onDeny` can be passed an optional denial reason (`String?`); pressing
+/// the "deny with reason" button expands a TextField inline. A simple denial without a reason
+/// passes `nil`, and the Service-side formatter substitutes "(none)".
 ///
-/// 入力中フォーカスを `@FocusState` で保持するため `pending.id` を View の
-/// `id(_:)` に渡して同一承認内では state を保ち、別の承認が来たら state を
-/// リセットする (デフォルトでは pending.id が変わると親側で View が再構築
-/// されるが、念のため明示しておく)。
+/// To preserve input focus with `@FocusState`, pass `pending.id` to the View's `id(_:)` so state
+/// is kept within the same approval and reset when a different approval arrives (by default the
+/// View is rebuilt on the parent side when pending.id changes, but make it explicit just in case).
 private struct InlineApprovalPanel: View {
     let pending: WriteApprovalService.PendingApproval
     let onApprove: () -> Void

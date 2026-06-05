@@ -60,9 +60,9 @@ per_run_json="$(jq -c -s --arg slug "$slug" '
           turn_id: $g[0].turn_id,
           rounds: ($g | length),
           max_ttft_ms: ($sorted | last // 0),
-          # p95 = ceil(0.95 * n) - 1 で「上から 5% に入る最初の値」を取る。
-          # n=1: index 0 (= 唯一の値)。n=2: index 1 (= 大きい方)。n=20: index 18。
-          # 旧実装は floor((n-1)*95/100) で、n<10 だと最小値付近を返す不具合あり。
+          # p95 = ceil(0.95 * n) - 1 takes "the first value in the top 5%".
+          # n=1: index 0 (= the only value). n=2: index 1 (= the larger). n=20: index 18.
+          # The old implementation used floor((n-1)*95/100), which had a bug of returning near the minimum for n<10.
           p95_ttft_ms: (if $n >= 1 then $sorted[((($n * 95) + 99) / 100 | floor) - 1] else 0 end),
           median_ttft_ms: (if $n >= 1 then $sorted[($n / 2 | floor)] else 0 end),
           spike_rounds_over_30s: ($ttfts_present | map(select(. > 30000)) | length),
@@ -97,10 +97,12 @@ echo "$per_run_json" | jq -r '
 
 echo
 echo "== aggregate across runs =="
-# core metric (中央寄りの典型値) と pathology metric (発生率・分布) を分けて出す。
-# Before/After 比較は core で見つつ、pathology は隠さずに追う方針 (= 暴走 run を
-# 集計から除外しない)。`spike rate` と `empty rate` が改善前後で増えてないかを
-# median 改善と同等に重視する。
+# Print core metrics (central, typical values) and pathology metrics
+# (occurrence rates / distributions) separately. The policy is to read
+# Before/After comparisons off the core metrics while still tracking pathology
+# openly (= don't exclude runaway runs from the aggregate). Weight whether
+# `spike rate` and `empty rate` grew across the change as heavily as a median
+# improvement.
 echo "$per_run_json" | jq -r '
   (length) as $n
   | (map(.rounds) | add) as $total_rounds

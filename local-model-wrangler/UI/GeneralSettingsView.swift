@@ -12,9 +12,10 @@ struct GeneralSettingsView: View {
     @State private var editDefaultSessionMode: SessionMode = AppSettings.defaultDefaultSessionMode
     @State private var editWebSearchMaxCalls: Int = AppSettings.defaultWebSearchMaxCallsPerSession
     @State private var editWebSearchModel: String = AppSettings.defaultWebSearchModel
-    /// 入力中の API キー。空文字 = 「ユーザーが触っていない」状態として扱い、
-    /// 保存ボタンでは Keychain を上書きしない。明示的なクリア操作は専用ボタンで
-    /// 行うことで、誤って空白を保存して既存キーを潰す事故を避ける。
+    /// The API key being typed. An empty string is treated as "the user hasn't
+    /// touched it", so the Save button won't overwrite the Keychain. Explicit
+    /// clearing is done via a dedicated button, avoiding the accident of saving
+    /// a blank and wiping an existing key.
     @State private var editGeminiAPIKey: String = ""
     @State private var hasStoredGeminiAPIKey: Bool = false
     @State private var hasGeminiAPIKeyEnvVar: Bool = false
@@ -194,12 +195,13 @@ struct GeneralSettingsView: View {
     }
 
     private func saveSettings() {
-        // モデル名は他フィールドより先に検証する。不正なら lastError を出して
-        // save 自体を中断 — disk と memory に変な値を残さない。
+        // Validate the model name before the other fields. If invalid, set
+        // lastError and abort the save itself, leaving no bad values on disk or
+        // in memory.
         let trimmedModel = editWebSearchModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel: String
         if trimmedModel.isEmpty {
-            // 空欄保存は「default に戻したい」意思表示として扱う。
+            // Saving a blank is treated as intent to "revert to default".
             resolvedModel = AppSettings.defaultWebSearchModel
         } else if BuiltinWebSearchTool.isValidModelName(trimmedModel) {
             resolvedModel = trimmedModel
@@ -213,19 +215,20 @@ struct GeneralSettingsView: View {
         appSettingsService.settings.uvPath = editUvPath
         appSettingsService.settings.mlxVenvPath = editMlxVenvPath
         appSettingsService.settings.statusBarDisplayMode = editStatusBarDisplayMode
-        // 異常値で詰まないよう 1 以上にクランプ。上限は UI の Stepper 側で 200。
+        // Clamp to at least 1 to avoid getting stuck on a bad value. The upper bound is 200 on the UI Stepper.
         let clampedMaxToolRounds = max(1, editMaxToolRounds)
         appSettingsService.settings.maxToolRounds = clampedMaxToolRounds
         appSettingsService.settings.enableCodeAutoRAG = editEnableCodeAutoRAG
         appSettingsService.settings.defaultSessionMode = editDefaultSessionMode
-        // 0 を許容することで「web_search を一時的に無効化」できる運用を残す。
-        // 上限は Stepper 側で 500。
+        // Allow 0 to keep the option of "temporarily disabling web_search".
+        // The upper bound is 500 on the Stepper.
         let clampedWebSearchMaxCalls = max(0, editWebSearchMaxCalls)
         appSettingsService.settings.webSearchMaxCallsPerSession = clampedWebSearchMaxCalls
         appSettingsService.settings.webSearchModel = resolvedModel
         appSettingsService.save()
-        // 正規化 / クランプ後の値を UI state に書き戻す。負数や空文字を入力した
-        // 際に「保存はされたが TextField の表示はそのまま」というズレを防ぐ。
+        // Write the normalized / clamped values back to UI state. Prevents the
+        // mismatch where, on entering a negative or empty value, "it was saved
+        // but the TextField still shows the old input".
         editMaxToolRounds = clampedMaxToolRounds
         editWebSearchMaxCalls = clampedWebSearchMaxCalls
         editWebSearchModel = resolvedModel

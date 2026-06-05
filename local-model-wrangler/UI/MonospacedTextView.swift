@@ -1,55 +1,56 @@
 import AppKit
 import SwiftUI
 
-/// SwiftUI から AppKit/TextKit を呼び出すための共通モノスペース表示ビュー。
+/// Shared monospace display view for calling AppKit/TextKit from SwiftUI.
 ///
-/// SwiftUI の `Text` を行ごとに `VStack` で積むと、ストリーミング再描画と巨大
-/// テキストでメインスレッドが詰まって「応答なし」を引き起こすため、ホットパス
-/// (diff 表示・サーバーログなど) は TextKit に逃がす。`NSTextView` 1 つの中で
-/// レイアウトが完結するので、行数が増えてもレイアウトコストが線形に膨らまない。
+/// Stacking SwiftUI `Text` per line in a `VStack` stalls the main thread and causes "not
+/// responding" with streaming re-draw and huge text, so offload hot paths (diff display, server
+/// logs, etc.) to TextKit. Since layout is completed inside a single `NSTextView`, the layout cost
+/// does not grow super-linearly as the number of lines increases.
 ///
-/// 行末まで広がる背景色 (Claude Code 風 diff) は `NSLayoutManager` のサブクラス
-/// で `drawBackground(forGlyphRange:at:)` をオーバーライドして実現する —
-/// `NSAttributedString.Key.backgroundColor` だと文字幅しか塗らない問題を回避。
+/// The background color extending to the end of the line (Claude Code-style diff) is achieved by
+/// subclassing `NSLayoutManager` and overriding `drawBackground(forGlyphRange:at:)` — avoiding the
+/// problem that `NSAttributedString.Key.backgroundColor` only paints the character width.
 ///
 /// ## host-managed sizing
 ///
-/// 当初は `NSTextView` を `isVerticallyResizable = true` + `autoresizingMask = .width`
-/// で self-sizing にしていたが、SwiftUI 側で `scaleEffect` 等で frame が高頻度に
-/// 揺れる構成と組み合わせると、TextKit の draw 中の layout fill から
-/// `_resizeTextViewForTextContainer:` → `setFrameSize:` → autoresizing constraint
-/// 更新 → 親 view への `setNeedsLayout:` 経路で AppKit display cycle 整合性
-/// チェック (`_postWindowNeedsLayout`) が abort する事象が再現した。
+/// Initially `NSTextView` was made self-sizing with `isVerticallyResizable = true` +
+/// `autoresizingMask = .width`, but combined with a setup where the SwiftUI-side frame fluctuates
+/// at high frequency (e.g. `scaleEffect`), a case reproduced where AppKit's display cycle
+/// consistency check (`_postWindowNeedsLayout`) aborted via the path layout fill during TextKit's
+/// draw → `_resizeTextViewForTextContainer:` → `setFrameSize:` → autoresizing constraint update →
+/// `setNeedsLayout:` to the parent view.
 ///
-/// 対処として、`NSTextView` を **non-resizable** にして専用の host view
-/// (`TextKitHostView` / `BoundedTextKitHostView`) がサイズ責務を持つ構成にした。
-/// host が `textContainer.containerSize` の更新と `intrinsicContentSize` 計算を
-/// 一手に引き受けるため、TextKit が draw 中に view geometry を触る経路が消える。
+/// As a fix, `NSTextView` was made **non-resizable** and a dedicated host view
+/// (`TextKitHostView` / `BoundedTextKitHostView`) takes on the sizing responsibility. Since the
+/// host single-handedly takes over updating `textContainer.containerSize` and computing
+/// `intrinsicContentSize`, the path where TextKit touches view geometry during draw disappears.
 ///
-/// 使い方:
-/// - 呼び出し側で `NSAttributedString` を組み立て、行背景を出したい範囲に
-///   `.lineBackgroundColor` 属性を付ける
-/// - host view 経由で SwiftUI に embed する。intrinsic content size がテキスト
-///   高さになるので、SwiftUI 側の縦レイアウトで自然に伸びる
+/// Usage:
+/// - The caller builds the `NSAttributedString` and adds the `.lineBackgroundColor` attribute to
+///   ranges where a line background should appear
+/// - Embed it into SwiftUI via the host view. Since the intrinsic content size becomes the text
+///   height, it grows naturally in the SwiftUI-side vertical layout
 extension NSAttributedString.Key {
-    /// 行末まで広がる背景色を指定するカスタム属性。値は `NSColor`。
-    /// `LineBackgroundLayoutManager` がこの属性を見て描画する。
+    /// Custom attribute specifying a background color that extends to the end of the line. The
+    /// value is `NSColor`. `LineBackgroundLayoutManager` reads this attribute and draws it.
     static let lineBackgroundColor = NSAttributedString.Key("monospacedLineBackgroundColor")
 }
 
 // MARK: - LineBackgroundLayoutManager
 
-/// `.lineBackgroundColor` 属性が付いた範囲を、行末まで広がる帯としてペイント
-/// する `NSLayoutManager`。標準の `.backgroundColor` は文字グリフの幅しか塗
-/// らないので、Claude Code 風の diff 表示には自前 draw が必要。
+/// An `NSLayoutManager` that paints ranges with the `.lineBackgroundColor` attribute as a band
+/// extending to the end of the line. The standard `.backgroundColor` only paints the width of the
+/// character glyphs, so a Claude Code-style diff display needs custom drawing.
 ///
-/// host-managed sizing にしたので `_resizeTextViewForTextContainer:` 経路の
-/// crash は本来発火しないはずだが、念のため belt-and-suspenders として draw 中
-/// `invalidateDisplay...` を no-op に倒す保護を残している。layout fill が draw
-/// 内で起きた場合の二次的 setNeedsDisplay を抑止する。
+/// Since we switched to host-managed sizing, the crash via the `_resizeTextViewForTextContainer:`
+/// path should not fire in principle, but as a belt-and-suspenders measure we keep protection that
+/// turns `invalidateDisplay...` into a no-op during draw. This suppresses the secondary
+/// setNeedsDisplay if layout fill happens inside draw.
 final class LineBackgroundLayoutManager: NSLayoutManager {
-    /// 自身の draw 系メソッドが呼び出し中かを示すカウンタ。再入対策で Int。
-    /// `invalidateDisplay...` の override がここを見て、draw 中なら何もしない。
+    /// Counter indicating whether one of its own draw-family methods is in progress. Int to guard
+    /// against re-entry. The `invalidateDisplay...` override reads this and does nothing while in
+    /// draw.
     private var drawCycleDepth: Int = 0
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
@@ -71,8 +72,8 @@ final class LineBackgroundLayoutManager: NSLayoutManager {
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             color.setFill()
             enumerateLineFragments(forGlyphRange: glyphs) { _, usedRect, container, _, _ in
-                // usedRect は実テキストの bounds。背景は container の幅一杯に広げる
-                // ことで「行末まで色」を表現する。
+                // usedRect is the actual text bounds. Express "color to the end of the line" by
+                // expanding the background to the full width of the container.
                 let drawRect = NSRect(
                     x: origin.x,
                     y: origin.y + usedRect.origin.y,
@@ -103,16 +104,16 @@ final class LineBackgroundLayoutManager: NSLayoutManager {
 
 // MARK: - TextKitHostView (unbounded)
 
-/// 自前で `NSTextView` をマウントし、サイズ計算を host 側で完結させる NSView。
+/// An NSView that mounts `NSTextView` itself and completes the size calculation on the host side.
 ///
-/// `NSTextView` は `isVerticallyResizable = false` / `isHorizontallyResizable = false`
-/// にして self-sizing を完全に止める。host が `layout()` で
-/// `textContainer.containerSize` を bounds 幅に設定し、`ensureLayout` →
-/// `usedRect` で測った高さを `intrinsicContentSize` で SwiftUI に返す。
+/// `NSTextView` is set to `isVerticallyResizable = false` / `isHorizontallyResizable = false` to
+/// fully stop self-sizing. In `layout()`, the host sets `textContainer.containerSize` to the
+/// bounds width, then returns the height measured by `ensureLayout` → `usedRect` to SwiftUI via
+/// `intrinsicContentSize`.
 ///
-/// テキスト変更時は `remeasure()` を明示的に呼ぶ運用 (representable の
-/// `updateNSView` から)。これにより view geometry 変更が「draw の外」に必ず
-/// 起きるので、AppKit display cycle と衝突しない。
+/// On text change, the policy is to call `remeasure()` explicitly (from the representable's
+/// `updateNSView`). This ensures view geometry changes always happen "outside of draw", so they do
+/// not collide with the AppKit display cycle.
 final class TextKitHostView: NSView {
     let textView: NSTextView
     private var measuredHeight: CGFloat = 0
@@ -132,9 +133,8 @@ final class TextKitHostView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// テキスト or 幅が変わった後に、measuredHeight を再計算して
-    /// `intrinsicContentSize` を invalidate する。`layout()` と `updateNSView`
-    /// から呼ばれる。
+    /// After the text or width changes, recompute measuredHeight and invalidate
+    /// `intrinsicContentSize`. Called from `layout()` and `updateNSView`.
     func remeasure() {
         guard let tc = textView.textContainer, let lm = textView.layoutManager else { return }
         lm.ensureLayout(for: tc)
@@ -167,18 +167,17 @@ final class TextKitHostView: NSView {
 
 // MARK: - BoundedTextKitHostView (max-height + scroll)
 
-/// 高さ上限つき host view。`NSScrollView` の中に non-resizable `NSTextView` を
-/// 埋めて、内部スクロールで巨大テキストを「viewport ぶん + α」だけ layout する
-/// ようにする。
+/// Height-capped host view. Embeds a non-resizable `NSTextView` inside an `NSScrollView` so huge
+/// text is laid out only "viewport's worth + α" with internal scrolling.
 ///
-/// なぜ要るか:
-/// - unbounded `TextKitHostView` だと intrinsic 高さが全文分になり、SwiftUI の
-///   親レイアウトが要素ごとに長大になりすぎる
-/// - こちらは `intrinsicContentSize` を `min(measuredHeight, maxHeight)` で頭
-///   打ちにし、超過分は内側スクロールで読む構造にする
+/// Why it is needed:
+/// - With the unbounded `TextKitHostView`, the intrinsic height becomes the full text, making the
+///   SwiftUI parent layout far too long per element
+/// - This one caps `intrinsicContentSize` at `min(measuredHeight, maxHeight)` and reads the
+///   overflow via internal scroll
 ///
-/// `NSTextView` 自身は self-sizing しないので、TextKit の draw 中 layout fill
-/// 経由でクラッシュする経路は発火しない。
+/// `NSTextView` itself does not self-size, so the path that crashes via layout fill during
+/// TextKit's draw does not fire.
 final class BoundedTextKitHostView: NSView {
     let scrollView: NSScrollView
     let textView: NSTextView
@@ -193,9 +192,9 @@ final class BoundedTextKitHostView: NSView {
     private var measuredHeight: CGFloat = 0
     private var lastWidth: CGFloat = -1
 
-    /// 長文閾値。これを超えるテキストは intrinsic 計算で全文 layout を走らせず、
-    /// `maxHeight` を即返す。LazyVStack 同時 realize でメインスレッド秒単位
-    /// ブロックを防ぐためのガード。
+    /// Long-text threshold. Text exceeding this does not run a full-text layout in the intrinsic
+    /// calculation and immediately returns `maxHeight`. A guard to prevent multi-second main-thread
+    /// blocking from simultaneous LazyVStack realize.
     private static let cheapMeasureLimit = 4000
 
     init(textView: NSTextView, scrollView: NSScrollView) {
@@ -220,17 +219,17 @@ final class BoundedTextKitHostView: NSView {
 
         let newHeight: CGFloat
         if storageLength > Self.cheapMeasureLimit {
-            // 長文: 実 layout を走らせず `maxHeight` を即返す。`intrinsicContentSize`
-            // は `min(measuredHeight, maxHeight)` でクリップされるので intrinsic 側は
-            // 上限ぴったりに収まる。
+            // Long text: do not run a real layout; immediately return `maxHeight`.
+            // `intrinsicContentSize` is clipped at `min(measuredHeight, maxHeight)`, so the
+            // intrinsic side fits exactly at the cap.
             //
-            // documentView (`textView.frame.height`) は scroll range として機能する
-            // ので、過小に見積もると末尾まで scroll で到達できなくなる。「文字数 =
-            // pt」では改行多めの極端なケース (例: 短い行が大量にある diff) で実 layout
-            // 高さを大きく下回る。安全側に倒すため、改行数 × generous lineHeight (22pt)
-            // をベースに、word-wrap 分の余裕として storage length の半分を加算する。
-            // `allowsNonContiguousLayout` で実 layout は viewport 周辺だけ走るので、
-            // 多めに見積もっても layout コストは増えない。
+            // documentView (`textView.frame.height`) functions as the scroll range, so
+            // underestimating it makes scrolling to the end unreachable. "char count = pt" falls
+            // well below the real layout height in extreme cases with many newlines (e.g. a diff
+            // with lots of short lines). To err on the safe side, base it on newline count ×
+            // generous lineHeight (22pt) and add half the storage length as slack for word-wrap.
+            // With `allowsNonContiguousLayout`, the real layout runs only around the viewport, so
+            // overestimating does not increase the layout cost.
             newHeight = maxHeight
             var newlineCount = 0
             if let utf8 = textView.textStorage?.string.utf8 {
@@ -296,7 +295,7 @@ struct MonospacedTextView: NSViewRepresentable {
         let textContainer = NSTextContainer(
             size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         )
-        // host が containerSize を直接管理するので widthTracksTextView は false。
+        // The host manages containerSize directly, so widthTracksTextView is false.
         textContainer.widthTracksTextView = false
         textContainer.lineFragmentPadding = 0
         layoutManager.addTextContainer(textContainer)
@@ -313,10 +312,10 @@ struct MonospacedTextView: NSViewRepresentable {
 
     func updateNSView(_ host: TextKitHostView, context: Context) {
         guard let storage = host.textView.textStorage else { return }
-        // 親 View が他の理由で再評価されただけでも updateNSView は呼ばれる。
-        // 呼び出し側 (`MarkdownText` / `DiffBlockView` / `ToolCallView`) は NSCache で
-        // キャッシュした同一インスタンスを返すので、Coordinator に直近適用した
-        // インスタンスを保持して identity 比較 (===) で早期 return できる。
+        // updateNSView is called even when the parent View is merely re-evaluated for other
+        // reasons. The caller (`MarkdownText` / `DiffBlockView` / `ToolCallView`) returns the same
+        // instance cached in NSCache, so by holding the last-applied instance in the Coordinator we
+        // can early-return on identity comparison (===).
         if context.coordinator.lastApplied === attributedText {
             return
         }
@@ -334,8 +333,8 @@ struct MonospacedTextView: NSViewRepresentable {
 
 struct BoundedMonospacedTextView: NSViewRepresentable {
     let attributedText: NSAttributedString
-    /// 高さの上限。これを超える長文は内側スクロールで読む。短文ではこの値より
-    /// テキスト高さの方が小さいので、その時はテキスト高さに自動で収まる。
+    /// The height cap. Long text exceeding it is read via internal scroll. For short text the text
+    /// height is smaller than this value, in which case it fits automatically at the text height.
     let maxHeight: CGFloat
 
     func makeCoordinator() -> Coordinator {
@@ -351,7 +350,8 @@ struct BoundedMonospacedTextView: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         let layoutManager = LineBackgroundLayoutManager()
-        // viewport ぶんだけ同期 layout し、残りは遅延 fill。これがバウンド版の本丸。
+        // Synchronously lay out just the viewport's worth and lazily fill the rest. This is the
+        // heart of the bounded version.
         layoutManager.allowsNonContiguousLayout = true
         let textStorage = NSTextStorage()
         textStorage.addLayoutManager(layoutManager)
@@ -392,13 +392,13 @@ struct BoundedMonospacedTextView: NSViewRepresentable {
     }
 }
 
-/// 行配列を受け取って `NSTextStorage` に増分 append するログ専用ビュー。
+/// Log-only view that takes an array of lines and incrementally appends to `NSTextStorage`.
 ///
-/// 既存の `MonospacedTextView` は毎回 `setAttributedString` で全文置換するので、
-/// 数百行のログに 1 行追加されるたびに O(total log size) の再構築が走る。
-/// このビューは `Coordinator` に「直近に同期した先頭行と件数」を保持しておき、
-/// 受け取った lines の先頭が同じで件数だけが増えた場合は末尾差分だけを append
-/// する。先頭が変わった (= rotate / truncate / clear) ときだけフル更新する。
+/// The existing `MonospacedTextView` replaces the full text via `setAttributedString` every time,
+/// so an O(total log size) rebuild runs each time a line is added to a several-hundred-line log.
+/// This view holds "the most recently synced first line and count" in the `Coordinator`, and when
+/// the received lines have the same first line and only the count increased, it appends just the
+/// tail diff. It does a full update only when the first line changed (= rotate / truncate / clear).
 struct IncrementalLogTextView: NSViewRepresentable {
     let lines: [String]
 
@@ -439,11 +439,12 @@ struct IncrementalLogTextView: NSViewRepresentable {
 
     func updateNSView(_ host: TextKitHostView, context: Context) {
         let coord = context.coordinator
-        // 同一スナップショットなら早期 return。先頭行 + 件数で代表させる。
+        // Early-return on the same snapshot. Represented by the first line + count.
         if lines.count == coord.lastCount, lines.first == coord.lastFirst {
             return
         }
-        // append-only: 先頭行が同じで件数だけ増えた場合は末尾差分だけ append。
+        // append-only: if the first line is the same and only the count increased, append just the
+        // tail diff.
         if let firstLine = lines.first,
            let lastFirst = coord.lastFirst,
            firstLine == lastFirst,
@@ -452,7 +453,7 @@ struct IncrementalLogTextView: NSViewRepresentable {
             appendLines(newLines, host: host, coord: coord)
             return
         }
-        // それ以外は rotation / truncation / clear としてフル再構築。
+        // Otherwise do a full rebuild as rotation / truncation / clear.
         applyFullReset(host: host, coord: coord)
     }
 

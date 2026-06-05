@@ -15,21 +15,22 @@ enum StatusBarDisplayMode: String, Codable, CaseIterable {
 }
 
 enum SemanticSearchState: String, Codable {
-    case undecided // まだ提案していない (デフォルト)
-    case enabled // モデル DL 済み + 有効
-    case declined // ユーザーが「使わない」を選択
+    case undecided // not yet proposed (default)
+    case enabled // model downloaded + enabled
+    case declined // user chose "don't use"
 }
 
-/// PoC #1 用のツール定義フィルタ。動的ツールロード設計を入れる前の検証として、
-/// 同じプロンプトで `tools[]` の量を変えて TTFT (first byte) を比較するためのスイッチ。
-/// 通常は `.full` で運用、計測時だけ削減モードに切り替える。
+/// Tool definition filter for PoC #1. As a check before introducing the dynamic
+/// tool-loading design, this switch compares TTFT (first byte) for the same
+/// prompt while varying the size of `tools[]`.
+/// Normally runs as `.full`; switch to a reduced mode only when measuring.
 enum ToolBenchmarkMode: String, Codable, CaseIterable {
-    /// 全ツールを送る (本番動作)
+    /// Send all tools (production behavior).
     case full
-    /// 探索系コア + Write/Edit。git・gh・MCP は外す。書き込み系タスクを完遂
-    /// させながら計測したい場合に使う。
+    /// Exploration core + Write/Edit. Excludes git/gh/MCP. Use when you want to
+    /// measure while still completing write-type tasks.
     case coreOnly = "core_only"
-    /// 極小: read_file 1 個だけ。tools 自体ほぼゼロ近似でベースライン取る用。
+    /// Minimal: only read_file. For taking a baseline with tools near zero.
     case minimal
 
     var label: String {
@@ -59,36 +60,39 @@ enum EmbeddingModelVariant: String, Codable, CaseIterable {
     }
 
     var downloadURL: URL {
-        // second-state ミラーから複数 variant をまとめて取得できる
+        // The second-state mirror lets us fetch multiple variants from one place.
         URL(string: "https://huggingface.co/second-state/embeddinggemma-300m-GGUF/resolve/main/\(fileName)")!
     }
 }
 
-/// 補助 LLM (タイトル生成・将来の slash 補完 / 要約用) のオプトイン状態。
-/// SemanticSearchState と完全同形に揃えて UI 実装を対称にする。
+/// Opt-in state for the auxiliary LLM (title generation, future slash completion /
+/// summarization). Kept exactly isomorphic to SemanticSearchState to make the UI
+/// implementation symmetric.
 enum AuxiliaryLLMState: String, Codable {
-    case undecided // まだ提案していない (デフォルト)
-    case enabled // モデル DL 済み + 有効
-    case declined // ユーザーが「使わない」を選択
+    case undecided // not yet proposed (default)
+    case enabled // model downloaded + enabled
+    case declined // user chose "don't use"
 }
 
-/// 補助 LLM のモデル variant。embedding と同じく「標準 / 高品質 / 最小」の 3 枠で、
-/// 「標準」を既定にする。1B は今日 (2026-05-17) のサンプル評価で日本語タイトル生成
-/// に不適格 (system prompt 漏洩 / format 崩壊 / 拒否応答が頻発) と判明したため、
-/// 4B を中心に据えて 1B は「実験的・英語中心」枠に降格した。
+/// Auxiliary LLM model variant. Like embedding, three slots ("standard / high
+/// quality / minimal") with "standard" as the default. As of today (2026-05-17),
+/// sample evaluation found 1B unsuitable for Japanese title generation (frequent
+/// system-prompt leakage / format breakdown / refusal responses), so 4B is the
+/// center choice and 1B was demoted to the "experimental, English-centric" slot.
 enum AuxiliaryModelVariant: String, Codable, CaseIterable {
-    /// Unsloth Dynamic 2.0 量子化の Q4 系。同サイズ帯の標準 Q4 より format 遵守と
-    /// instruction-following が強い、tile 生成タスクとの相性が良い。
+    /// Q4 of the Unsloth Dynamic 2.0 quantization. Stronger format adherence and
+    /// instruction-following than the standard Q4 of the same size band; good fit
+    /// for the title generation task.
     case udQ4KXL = "UD-Q4_K_XL"
-    /// 標準 Q5_K_M。UD-Q4 より精度に余裕が欲しい用途向け。
+    /// Standard Q5_K_M. For uses that want more accuracy headroom than UD-Q4.
     case q5KM = "Q5_K_M"
-    /// 1B-Q4_K_M。実験用フォールバック。4B が CPU で遅すぎる環境向けの逃げ道で、
-    /// 日本語タイトル品質は劣化することを UI で明示する。
+    /// 1B-Q4_K_M. Experimental fallback. An escape hatch for environments where 4B
+    /// is too slow on CPU; the UI makes clear that Japanese title quality degrades.
     case q4kM1BExperimental = "1B-Q4_K_M-EXPERIMENTAL"
 
-    /// `/v1/chat/completions` の `model` フィールドに渡すエイリアス。
-    /// llama-server の `--alias` と一致させて、リクエスト側のモデル名と
-    /// llama-server 内部の identifier をズラさない。
+    /// Alias passed to the `model` field of `/v1/chat/completions`. Kept in sync
+    /// with llama-server's `--alias` so the request-side model name and
+    /// llama-server's internal identifier don't drift apart.
     var serverAlias: String {
         switch self {
         case .udQ4KXL, .q5KM: "gemma-3-4b-it"
@@ -131,90 +135,92 @@ struct AppSettings: Codable {
     var statusBarDisplayMode: StatusBarDisplayMode
     var semanticSearchState: SemanticSearchState
     var embeddingModelVariant: EmbeddingModelVariant
-    /// 1 ターン (= ユーザー発話 → 最終回答) で許容するツール呼び出しラウンド数。
-    /// ローカル LLM は frontier モデルに比べてループ計画が弱く、思ったより
-    /// 多めに必要なケースもあるので設定で上書きできるようにする。
+    /// Number of tool-call rounds allowed in one turn (= user utterance → final
+    /// answer). Local LLMs plan loops more weakly than frontier models and
+    /// sometimes need more rounds than expected, so allow overriding via settings.
     var maxToolRounds: Int
-    /// チャットの各ターンで、ユーザー発話に対して semantic_search を自動的にかけ、
-    /// ヒットしたコードチャンクを system message として注入するかどうか。
-    /// LLM がツールを叩いて探索する手数を減らせる一方、関係薄いチャンクが混じると
-    /// コンテキストを圧迫するので minScore 等で厳しめに濾している。
-    /// 切り戻しできるようトグルにしておく。
+    /// Whether, on each chat turn, to automatically run semantic_search against the
+    /// user's utterance and inject the matching code chunks as a system message.
+    /// This cuts the number of tool-driven exploration steps the LLM has to take,
+    /// but loosely-related chunks crowd the context, so we filter strictly via
+    /// minScore etc. Kept as a toggle so it can be rolled back.
     var enableCodeAutoRAG: Bool
-    /// 計測 / デバッグ用に `tools[]` を絞り込むスイッチ。`.full` 以外は本番動作と
-    /// 違うのでチャットの正常動作は壊れる前提 (LLM が呼びたいツールが無い)。
-    /// PoC のサンプル取得が終わったら必ず `.full` に戻すこと。
+    /// Switch to narrow `tools[]` for measurement / debugging. Anything other than
+    /// `.full` differs from production, so normal chat operation is expected to
+    /// break (the LLM lacks tools it wants to call).
+    /// Always return to `.full` once PoC sample collection is done.
     var toolBenchmarkMode: ToolBenchmarkMode
-    /// 新規セッション作成時に snapshot される既定のセッション権限モード。
-    /// 「探索 / 編集 / コマンド実行」のいずれか。`runConversation` や `ChatView`
-    /// は **必ず `session.mode` を参照** し、この値を直接読むのは
-    /// `ChatService.newSession()` の中だけにすること: 既存セッションへ
-    /// retroactive に効かせると、進行中の prompt cache prefix と権限境界を
-    /// 同時に壊してしまう。
+    /// Default session permission mode snapshotted when creating a new session.
+    /// One of "explore / edit / command". `runConversation` and `ChatView` MUST
+    /// reference `session.mode`; only `ChatService.newSession()` should read this
+    /// value directly: applying it retroactively to an existing session would break
+    /// the in-flight prompt cache prefix and the permission boundary at the same time.
     var defaultSessionMode: SessionMode
 
-    /// 1 セッション (= ChatSession 単位) で許可する `web_search` ツールの呼び出し
-    /// 回数上限。Gemini API は 1 リクエストあたり grounding 課金が発生する有償
-    /// サービスなので、LLM がループで暴走したときの実費被害を抑える上限として
-    /// 機能する。0 以下に設定すると web_search は事実上無効化される。
-    /// 環境変数 `GEMINI_API_KEY` が未設定なら、この上限とは別にツール側で
-    /// 「キー未設定」エラーを返してそもそも API を叩かない。
+    /// Cap on `web_search` tool calls allowed per session (= per ChatSession). The
+    /// Gemini API is a paid service that charges grounding per request, so this acts
+    /// as a cap to limit real-cost damage when the LLM runs away in a loop. Setting
+    /// it to 0 or below effectively disables web_search.
+    /// If the `GEMINI_API_KEY` environment variable is unset, the tool returns a
+    /// "key not configured" error and never hits the API, independent of this cap.
     var webSearchMaxCallsPerSession: Int
 
-    /// `web_search` で叩く Gemini モデル ID。`generateContent` エンドポイントの
-    /// パスに埋め込まれる。default は公式の grounding 対応モデル一覧に載って
-    /// いる `gemini-2.5-flash`。新しいモデルを試したい時に書き換えられるが、
-    /// preview モデル (`*-preview`) は grounding の free 枠対象外で 429 が
-    /// 早期に返るケースが観測されているので注意。grounding 未対応モデルを
-    /// 指定すると `groundingChunks` が空のまま返ってきて、ツール側で
-    /// UNGROUNDED 警告付き出力にフォールバックする (= 安全側に倒れる)。
+    /// Gemini model ID used by `web_search`. Embedded in the path of the
+    /// `generateContent` endpoint. Default is `gemini-2.5-flash`, which is on the
+    /// official list of grounding-capable models. Can be rewritten to try newer
+    /// models, but note that preview models (`*-preview`) are outside the free
+    /// grounding tier and 429s have been observed returning early. Specifying a
+    /// model without grounding support returns empty `groundingChunks`, and the
+    /// tool falls back to UNGROUNDED-warning output (= fails safe).
     var webSearchModel: String
 
-    /// `web_fetch` ツールが `sandbox-exec` を介さずに curl を起動するのを許可
-    /// するかどうか。default は `false` (= sandbox-exec が無い / 失敗するなら
-    /// web_fetch 自体を unavailable にする fail-closed 方針)。
-    /// `true` にするのは「sandbox-exec が将来 macOS から完全削除されたが
-    /// それでも web_fetch を使いたい」上級者向けエスケープハッチ。プロセス
-    /// 単位の sandboxing が外れる代わりに、Swift 側の URL 検証 / SSRF block /
-    /// curl の引数ガード / 出力サニタイズだけが防御層になる。
+    /// Whether to allow the `web_fetch` tool to launch curl without going through
+    /// `sandbox-exec`. Default is `false` (= fail-closed: if sandbox-exec is absent
+    /// or fails, make web_fetch itself unavailable).
+    /// Set to `true` only as an advanced-user escape hatch for "sandbox-exec has
+    /// been fully removed from a future macOS but I still want web_fetch". Process-
+    /// level sandboxing is dropped, leaving only the Swift-side URL validation /
+    /// SSRF block / curl argument guard / output sanitization as defense layers.
     var webFetchAllowUnsandboxed: Bool
 
-    /// ベンチマーク run のタグ。`stream_round` JSONL に `bench_slug` として乗る。
-    /// 値を user message に混ぜると `user_bytes` 等の計測値を汚すので、別経路で
-    /// 渡してログにだけ出す設計。`bench/` 配下のプロンプトを実行する前に
-    /// `settings.yaml` で `bench_slug: bench-shallow` のように設定し、計測完了後に
-    /// 空文字に戻す運用を想定。空文字 / nil の通常運用では JSONL に出さない。
+    /// Benchmark run tag. Carried into `stream_round` JSONL as `bench_slug`. Mixing
+    /// the value into user messages would pollute measurements like `user_bytes`,
+    /// so it's passed via a separate path and only emitted to logs. Expected usage:
+    /// set `bench_slug: bench-shallow` in `settings.yaml` before running prompts
+    /// under `bench/`, and reset to empty string once measurement is done. Not
+    /// emitted to JSONL during normal operation (empty string / nil).
     var benchSlug: String?
 
-    /// 補助 LLM 機能 (タイトル自動生成・将来の slash 補完 / 要約) のオプトイン状態。
-    /// SemanticSearchState と対称。
+    /// Opt-in state for the auxiliary LLM feature (automatic title generation,
+    /// future slash completion / summarization). Symmetric with SemanticSearchState.
     var auxiliaryLLMState: AuxiliaryLLMState
 
-    /// 補助 LLM のモデル variant。default は `.udQ4KXL` (Gemma 3 4B Unsloth Dynamic)。
+    /// Auxiliary LLM model variant. Default is `.udQ4KXL` (Gemma 3 4B Unsloth Dynamic).
     var auxiliaryModelVariant: AuxiliaryModelVariant
 
-    /// 直近の補助 LLM サーバー起動失敗の理由 (UI 表示 / バックオフ判定用)。
-    /// 成功すると nil にリセットされる。永続化することで、アプリ再起動を跨いだ
-    /// 失敗状態の継続を表現できる。
+    /// Reason for the most recent auxiliary LLM server start failure (for UI display
+    /// / backoff decisions). Reset to nil on success. Persisting it lets the failure
+    /// state survive across app restarts.
     var auxiliaryLastStartFailureReason: String?
 
-    /// 補助 LLM サーバーの自動起動を抑制するクールダウン期限。
-    /// 起動失敗が連続したときに `AuxiliaryLLMService` が設定する。この期限を過ぎる
-    /// まで `refreshStatus()` は自動 start を skip して `.backoffCoolingDown` に
-    /// 留まる。codex review (M4) の起動ループ防止策。
+    /// Cooldown deadline that suppresses auto-start of the auxiliary LLM server.
+    /// Set by `AuxiliaryLLMService` when starts fail consecutively. Until this
+    /// deadline passes, `refreshStatus()` skips auto start and stays in
+    /// `.backoffCoolingDown`. Start-loop prevention from codex review (M4).
     var auxiliaryStartBackoffUntil: Date?
 
-    /// `run_command` の labeled 出力で末尾に表示する行数 (`tail`)。ローカル LLM の
-    /// プロンプト膨張を抑えるための調整ノブ。handler が呼び出しごとに live 読みする
-    /// ので、`yq` で書き換えればアプリ再起動なしで次回呼び出しから反映される。
+    /// Number of trailing lines (`tail`) to show in `run_command`'s labeled output.
+    /// A tuning knob to curb prompt bloat for local LLMs. The handler reads it live
+    /// on each call, so rewriting via `yq` takes effect from the next call without
+    /// an app restart.
     var runCommandTailLines: Int
 
-    /// `run_command` の labeled 出力に inline 表示する error/warning マッチ行の最大数。
-    /// これを超えたマッチ行はフルログ (`read_command_log`) 側に回す。
+    /// Max number of error/warning match lines shown inline in `run_command`'s
+    /// labeled output. Match lines beyond this go to the full log (`read_command_log`).
     var runCommandErrorLineCap: Int
 
-    /// `run_command` のフルログ (`logs/commands/cmd-*.log`) の保持日数。
-    /// 呼び出しごとに best-effort で古いログを掃除する閾値。
+    /// Retention days for `run_command` full logs (`logs/commands/cmd-*.log`).
+    /// Threshold for best-effort cleanup of old logs on each call.
     var runCommandLogRetentionDays: Int
 
     static let defaultBaseDirectory = "~/.local-model-wrangler"
@@ -225,23 +231,23 @@ struct AppSettings: Codable {
     static let defaultToolBenchmarkMode: ToolBenchmarkMode = .full
     static let defaultDefaultSessionMode: SessionMode = .explore
     static let defaultWebSearchMaxCallsPerSession = 50
-    /// `gemini-2.5-flash` を default に採用。理由:
-    /// - 公式の grounding 対応モデル一覧に掲載されている安定版
+    /// Use `gemini-2.5-flash` as the default. Reasons:
+    /// - It's a stable release on the official grounding-capable model list
     ///   (https://ai.google.dev/gemini-api/docs/grounding)
-    /// - preview モデル (`*-preview`) は AI Studio のレート制限表示上は RPD が
-    ///   大きく見えても、grounding 経由で叩くと free tier だと 429
-    ///   RESOURCE_EXHAUSTED が早期に返るケースが実機で確認されている。
-    ///   free 枠の grounding 対象から外れている可能性が高く、billing 設定
-    ///   なしの運用には向かない
-    /// - 万一 grounding が外された / 動かなくなった場合も、UNGROUNDED 警告
-    ///   付き出力にフォールバックするので安全側に倒れる
+    /// - Even though preview models (`*-preview`) appear to have large RPD in AI
+    ///   Studio's rate-limit display, calling them via grounding on the free tier
+    ///   has been observed on real hardware to return 429 RESOURCE_EXHAUSTED early.
+    ///   They're likely excluded from the free grounding tier and unsuitable for
+    ///   use without billing configured.
+    /// - Even if grounding is removed / stops working, it falls back to
+    ///   UNGROUNDED-warning output, so it fails safe.
     ///
-    /// NOTE: Gemini API のレート制限値 (RPM / TPM / RPD) と grounding の課金
-    /// 構造 (free 枠 / 超過時単価) は Google が予告なく変更しうる。最新値は
-    /// AI Studio の「レート制限」ページと公式 pricing ドキュメントで確認する
-    /// こと。実用的に web_search を回したい場合は AI Studio で billing を
-    /// 有効化して Tier 1+ にするのが無難 (free tier だとモデル全体の RPD が
-    /// 厳しく、grounding 専用の free 枠も実質使えない構造)。
+    /// NOTE: Gemini API rate-limit values (RPM / TPM / RPD) and the grounding
+    /// billing structure (free tier / overage unit price) may change without
+    /// notice from Google. Check the latest values on AI Studio's "rate limits"
+    /// page and the official pricing docs. To run web_search practically, enabling
+    /// billing in AI Studio to reach Tier 1+ is safest (on the free tier, overall
+    /// model RPD is tight and the grounding-only free tier is effectively unusable).
     static let defaultWebSearchModel = "gemini-2.5-flash"
     static let defaultWebFetchAllowUnsandboxed = false
     static let defaultBenchSlug: String? = nil
@@ -324,13 +330,13 @@ struct AppSettings: Codable {
     }
 
     init(from decoder: Decoder) throws {
-        // 全フィールドを `decodeIfPresent ?? デフォルト` で読む。1 フィールドでも
-        // 失敗すると `init(from:)` が throw して `AppSettingsService.load` が
-        // `settings = .default` で全体を巻き戻す挙動になっていた。例えば新しい enum 値
-        // が追加された後に古い YAML を開くと `embeddingModelVariant` で失敗 →
-        // `maxToolRounds: 50` も含めて全部 default に戻る、という事故が起きる。
-        // 各フィールドが個別にデフォルトに落ちるだけにして、無関係な設定が
-        // 巻き添えで消えないようにする。
+        // Read every field as `decodeIfPresent ?? default`. Previously, if even one
+        // field failed, `init(from:)` threw and `AppSettingsService.load` rolled the
+        // whole thing back with `settings = .default`. For example, opening an old
+        // YAML after a new enum value was added would fail on `embeddingModelVariant`
+        // → everything including `maxToolRounds: 50` reverts to default. Make each
+        // field fall back to its own default instead, so unrelated settings aren't
+        // wiped as collateral damage.
         let c = try decoder.container(keyedBy: CodingKeys.self)
         baseDirectory = (try? c.decodeIfPresent(String.self, forKey: .baseDirectory))
             .flatMap { $0 } ?? Self.defaultBaseDirectory
@@ -354,9 +360,10 @@ struct AppSettings: Codable {
             .flatMap { $0 } ?? Self.defaultDefaultSessionMode
         webSearchMaxCallsPerSession = (try? c.decodeIfPresent(Int.self, forKey: .webSearchMaxCallsPerSession))
             .flatMap { $0 } ?? Self.defaultWebSearchMaxCallsPerSession
-        // 空文字 / 空白だけでなく path injection 候補文字も decode 時点で弾いて
-        // default に救済する。`BuiltinWebSearchTool.isValidModelName` の runtime
-        // 検証と同じ判定を共有することで、不正値が memory に載らない。
+        // Reject not only empty / whitespace-only but also path-injection candidate
+        // characters at decode time, falling back to default. Sharing the same check
+        // as `BuiltinWebSearchTool.isValidModelName`'s runtime validation keeps
+        // invalid values from ever loading into memory.
         let rawWebSearchModel = (try? c.decodeIfPresent(String.self, forKey: .webSearchModel))
             .flatMap { $0 }?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -367,7 +374,7 @@ struct AppSettings: Codable {
         }
         webFetchAllowUnsandboxed = (try? c.decodeIfPresent(Bool.self, forKey: .webFetchAllowUnsandboxed))
             .flatMap { $0 } ?? Self.defaultWebFetchAllowUnsandboxed
-        // 空文字も nil 扱いに正規化 (settings.yaml で空文字を書いた場合の救済)。
+        // Normalize empty string to nil (rescue for an empty string written in settings.yaml).
         let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
             .flatMap { $0 }
         benchSlug = (rawSlug?.isEmpty ?? true) ? nil : rawSlug
@@ -380,9 +387,9 @@ struct AppSettings: Codable {
         auxiliaryLastStartFailureReason = (rawFailureReason?.isEmpty ?? true) ? nil : rawFailureReason
         auxiliaryStartBackoffUntil = (try? c.decodeIfPresent(Date.self, forKey: .auxiliaryStartBackoffUntil))
             .flatMap { $0 }
-        // run_command の出力調整ノブ。暴走値 (負数 / 0 / 過大) を sane 範囲に
-        // クランプして、labeled 結果が空になったり外側 16KB cap を超えたりしない
-        // ように守る。
+        // run_command output tuning knobs. Clamp runaway values (negative / 0 /
+        // excessive) into a sane range so the labeled result can't become empty or
+        // exceed the outer 16KB cap.
         let rawTailLines = (try? c.decodeIfPresent(Int.self, forKey: .runCommandTailLines))
             .flatMap { $0 } ?? Self.defaultRunCommandTailLines
         runCommandTailLines = min(max(rawTailLines, 0), 500)

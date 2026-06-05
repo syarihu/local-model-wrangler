@@ -1,15 +1,17 @@
 import Foundation
 import SwiftUI
 
-/// `bench/` 配下の手動運用 (warmup → bench_slug 設定 → N 回ループ → analyze.sh) を
-/// アプリ内で 1 ボタン化するための駆動役。`AppSettingsService.benchSlug` を切り替え
-/// つつ `ChatService.send` を回し、最後に `BenchAnalyzer` を叩いて結果ファイルに
-/// 出力する。chat.isStreaming が立っている間はベンチ開始を拒否し、ベンチ実行中は
-/// `isRunning` を見て UI 側でユーザー入力をロックする (= 競合回避)。
+/// Driver that turns the manual `bench/` workflow (warmup → set bench_slug →
+/// N-iteration loop → analyze.sh) into a single in-app button. It toggles
+/// `AppSettingsService.benchSlug` while running `ChatService.send`, then finally
+/// invokes `BenchAnalyzer` to write the result file. It refuses to start a bench
+/// while `chat.isStreaming` is set, and during a bench run the UI locks user input
+/// based on `isRunning` (= contention avoidance).
 ///
-/// llama-server の KV cache は warmup を維持するためにアプリと同居しているため、
-/// アプリは再起動しない。`benchSlug` だけは `settings.yaml` に書き出して
-/// `AgentMetricsLogger.logStreamRound` のホットリロード経路で反映する。
+/// llama-server's KV cache lives in the same process as the app to preserve
+/// warmup, so the app is not restarted. Only `benchSlug` is written out to
+/// `settings.yaml` and applied via the hot-reload path in
+/// `AgentMetricsLogger.logStreamRound`.
 @MainActor
 final class BenchRunnerService: ObservableObject {
     static let shared = BenchRunnerService()
@@ -24,15 +26,17 @@ final class BenchRunnerService: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var lastResultPath: URL?
     @Published private(set) var lastError: String?
-    /// 「ベンチは完走したけど run 数不一致など要注意の状態」を伝えるチャネル。
-    /// `lastError` (= 失敗 alert) と分けることで、成功完了 alert と競合させずに
-    /// 「結果ファイルはある + 警告も出す」を 1 経路で表現できる。
+    /// Channel for conveying "bench finished but needs attention, e.g. run-count
+    /// mismatch" states. Separating it from `lastError` (= failure alert) lets us
+    /// express "result file exists + also show a warning" in one path without
+    /// conflicting with the success-completion alert.
     @Published private(set) var lastWarning: String?
-    /// ベンチ実行中の `bench_slug` を runtime で持つチャネル。`AgentMetricsLogger`
-    /// がこの値を優先して JSONL に乗せる (settings.yaml 由来は CLI / yq 経路の
-    /// フォールバック)。`writeBenchSlugToDisk` が失敗して disk に古い slug が
-    /// 残ったまま `reloadBenchSlugFromDisk` 経由で復活しても、こちらの runtime
-    /// 値で上書き / 抑止できる設計にして、cleanup 失敗時の誤タグ付けを潰す。
+    /// Channel holding the running bench's `bench_slug` at runtime.
+    /// `AgentMetricsLogger` prefers this value when writing JSONL (the
+    /// settings.yaml origin is a fallback for the CLI / yq path). Even if
+    /// `writeBenchSlugToDisk` fails and a stale slug remains on disk and revives
+    /// via `reloadBenchSlugFromDisk`, this runtime value can override / suppress
+    /// it, eliminating mis-tagging on cleanup failure.
     var activeBenchSlug: String?
 
     var isRunning: Bool {
@@ -55,15 +59,16 @@ final class BenchRunnerService: ObservableObject {
             return
         }
         guard !SemanticIndexService.shared.isIndexing else {
-            // フル indexing 中は埋め込みサーバーが GPU を握っており llama-server は
-            // 停止状態。通常チャットの送信ガードと整合させる。
+            // During full indexing the embedding server holds the GPU and
+            // llama-server is stopped. Keep this consistent with the normal chat
+            // send guard.
             lastError = "インデックス処理中はベンチを開始できません"
             return
         }
         guard !SemanticIndexService.shared.isReindexingIncremental else {
-            // 差分 reindex (FSEvents janitor 経由) 中も embedding 呼び出しが
-            // 走っていて GPU が競合する。短時間で終わる処理なのでユーザーは
-            // すぐリトライできる前提でブロックする。
+            // During incremental reindex (via the FSEvents janitor), embedding
+            // calls are also running and contend for the GPU. It finishes quickly,
+            // so block on the assumption the user can retry shortly.
             lastError = "差分インデックス処理中です (数秒待って再実行してください)"
             return
         }
@@ -72,31 +77,34 @@ final class BenchRunnerService: ObservableObject {
         lastWarning = nil
         lastResultPath = nil
 
-        // この実行単位を識別する run_id。AgentMetricsLogger が `stream_round` の
-        // JSONL に乗せて、BenchAnalyzer がこの ID で集計境界を切る。
+        // run_id identifying this execution unit. AgentMetricsLogger writes it into
+        // the `stream_round` JSONL, and BenchAnalyzer uses this ID to delimit
+        // aggregation boundaries.
         let benchRunID = UUID()
         AgentMetricsLogger.shared.currentBenchRunID = benchRunID
 
-        // ベンチは内部で `chat.newSession()` を毎 run 呼ぶので、UI の選択セッションが
-        // 最後の bench session に取り残される。完走 / 中断 / 失敗どのパスでも
-        // 元の選択に戻すため、開始時のスナップショットを取っておく。
+        // The bench calls `chat.newSession()` internally each run, so the UI's
+        // selected session gets stranded on the last bench session. Snapshot it at
+        // start so we can restore the original selection on any path (completion /
+        // cancel / failure).
         let originalSessionID = chat.currentSessionID
 
-        // **同期部で `phase` を遷移**させて `isRunning = true` を即時に立てる。
-        // 旧コードは Task 本体が `phase = .warmup` を立てるまで `phase == .idle`
-        // のままで、その間に `IndexJanitorService.tick` が走ると `isRunning` を
-        // false と判断して dirtyFiles を drain してしまう race があった。
-        // 同期で先に立てておけば、Task 起動前の任意のタイミングで janitor が
-        // 走っても drain せず持ち越せる。
+        // Transition `phase` in the **synchronous section** to set
+        // `isRunning = true` immediately. The old code stayed at `phase == .idle`
+        // until the Task body set `phase = .warmup`; if `IndexJanitorService.tick`
+        // ran during that window it would judge `isRunning` as false and drain
+        // dirtyFiles — a race. Setting it synchronously first means the janitor can
+        // run at any time before the Task starts and will carry over instead of
+        // draining.
         phase = .warmup
 
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                // どの経路で抜けても run_id / runtime slug クリア + UI セッション
-                // 復元 + phase リセット。`activeBenchSlug` を defer で必ず nil に
-                // することで、cleanup 側 `setBenchSlug(nil)` が write 失敗で
-                // throw されても、`stream_round` 誤タグ付けの runtime 経路を遮断する。
+                // On every exit path: clear run_id / runtime slug + restore the UI
+                // session + reset phase. Always setting `activeBenchSlug` to nil in
+                // defer blocks the runtime mis-tagging path for `stream_round` even
+                // if the cleanup `setBenchSlug(nil)` throws on a write failure.
                 AgentMetricsLogger.shared.currentBenchRunID = nil
                 self.activeBenchSlug = nil
                 if let originalSessionID, chat.session(id: originalSessionID) != nil {
@@ -106,8 +114,9 @@ final class BenchRunnerService: ObservableObject {
                 self.task = nil
             }
             do {
-                // 1) warmup は bench_slug 空のまま回す → JSONL に bench_slug が乗らない
-                //    → analyze.sh / BenchAnalyzer の集計対象から自動除外。
+                // 1) Run warmup with bench_slug empty → bench_slug isn't written to
+                //    the JSONL → auto-excluded from analyze.sh / BenchAnalyzer
+                //    aggregation.
                 try await self.setBenchSlug(nil)
                 let warmup = config.warmupPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !warmup.isEmpty {
@@ -122,12 +131,13 @@ final class BenchRunnerService: ObservableObject {
                 }
                 try self.checkCancel()
 
-                // 2) 本番ループ用の slug をセット
+                // 2) Set the slug for the main loop
                 try await self.setBenchSlug(config.slug)
 
-                // 3) 各 run は新規セッションで実行 (履歴汚染を避ける)。完走の検証は
-                //    `BenchAnalyzer` 側で `expectedRuns vs 実 run 数` を見るので、
-                //    ここでは個別の turnID を保持しない。
+                // 3) Run each run in a new session (avoid history pollution).
+                //    Completion is verified on the `BenchAnalyzer` side via
+                //    `expectedRuns vs actual run count`, so we don't retain
+                //    individual turnIDs here.
                 for runIndex in 1 ... config.iterations {
                     try self.checkCancel()
                     self.phase = .running(currentRun: runIndex, totalRuns: config.iterations)
@@ -140,13 +150,15 @@ final class BenchRunnerService: ObservableObject {
                     )
                 }
 
-                // 4) 後始末: 運用ログを汚さないように bench_slug を空に戻す
+                // 4) Cleanup: reset bench_slug to empty so operational logs aren't
+                //    polluted
                 try await self.setBenchSlug(nil)
 
-                // 5) 集計してファイルに書き出し。run_id でフィルタするので
-                //    過去ベンチや別 slug の累積に巻き込まれない。
-                //    iterations vs 実 run 数の不一致は警告として lastError 経路で
-                //    surface する (= レポート自体は出力するが、UI には注意を出す)。
+                // 5) Aggregate and write to file. Filtering by run_id avoids being
+                //    caught up in past benches or accumulation under a different
+                //    slug. An iterations vs actual run-count mismatch is surfaced as
+                //    a warning via the lastError path (= the report is still
+                //    written, but a caution is shown in the UI).
                 self.phase = .analyzing
                 let baseDir = AppSettingsService.shared.baseDirectoryURL
                 let result = try await BenchAnalyzer.analyzeAndWrite(
@@ -157,10 +169,11 @@ final class BenchRunnerService: ObservableObject {
                 )
                 self.lastResultPath = result.outURL
                 if result.hasMismatch {
-                    // レポート冒頭の WARNING ヘッダだけだと「結果ファイルを開いた人にしか
-                    // 見えない」ので、UI にも通知する。ただし完走自体は成功なので
-                    // `lastError` (失敗系) ではなく `lastWarning` 経路に出して、
-                    // 完了 alert と競合しないようにする。
+                    // A WARNING header at the top of the report alone is "only
+                    // visible to whoever opens the result file," so notify the UI
+                    // too. But since completion itself succeeded, surface it via the
+                    // `lastWarning` path rather than `lastError` (failure) so it
+                    // doesn't conflict with the completion alert.
                     self.lastWarning = "期待 \(config.iterations) run / 実 \(result.observedRuns) run (一部 run が JSONL に書かれていない可能性)"
                 }
             } catch is CancellationError {
@@ -175,12 +188,14 @@ final class BenchRunnerService: ObservableObject {
     func cancel() {
         guard isRunning else { return }
         cancelRequested = true
-        // 進行中ストリームがあれば即時中断 (runOneSession の wait ループが解ける)
+        // Abort any in-progress stream immediately (releases runOneSession's wait
+        // loop)
         if ChatService.shared.isStreaming {
             ChatService.shared.cancelStreaming()
         }
-        // 分析フェーズ (BenchAnalyzer.analyzeAndWrite) は polling を介さず Task の
-        // cancellation を素直に伝播させたいので task 自体も cancel する。
+        // The analysis phase (BenchAnalyzer.analyzeAndWrite) doesn't go through
+        // polling; we want Task cancellation to propagate straightforwardly, so
+        // cancel the task itself too.
         task?.cancel()
     }
 
@@ -192,8 +207,9 @@ final class BenchRunnerService: ObservableObject {
         lastWarning = nil
     }
 
-    /// 1 run = 新規セッション + send + 完了待ち。完走したターンの `turnID` を返す
-    /// (= `stream_round` を書いたはずの ID)。`send` が guard で弾かれた場合は nil。
+    /// 1 run = new session + send + wait for completion. Returns the `turnID` of
+    /// the completed turn (= the ID that should have written `stream_round`).
+    /// Returns nil if `send` was rejected by a guard.
     @discardableResult
     private func runOneSession(
         prompt: String,
@@ -203,18 +219,19 @@ final class BenchRunnerService: ObservableObject {
         targets: [ExplorationTarget]
     ) async throws -> UUID? {
         let newSessionID = chat.newSession()
-        // 新規セッションは `targetIDs` が空で作られるので、ベンチで使う target を
-        // 明示的に紐付ける。`ChatService.executeToolCalls` は session.targetIDs を
-        // 直接見て `semantic_search` の scope を決めているので、ここで設定しない
-        // と「対象なし」状態で走って tool が空振りする (= ベンチプロンプトが
-        // local-model-wrangler 配下のコードを探せない)。
+        // New sessions are created with empty `targetIDs`, so explicitly bind the
+        // targets the bench uses. `ChatService.executeToolCalls` reads
+        // session.targetIDs directly to decide the `semantic_search` scope, so
+        // without setting it here the run proceeds with "no targets" and the tool
+        // whiffs (= the bench prompt can't search code under local-model-wrangler).
         if let session = chat.session(id: newSessionID) {
             session.targetIDs = targets.map(\.id)
         }
-        // ChatService.send は同期的に isStreaming = true を立ててから Task を spawn
-        // するので、戻り値が non-nil なら直後の polling が「未開始」と誤判定する
-        // 心配はない。nil の場合は send が guard (currentSessionID 不在 / 既に
-        // streaming 中) で弾いた = この run は数えない。
+        // ChatService.send synchronously sets isStreaming = true before spawning
+        // the Task, so a non-nil return means there's no risk the immediately
+        // following polling misjudges it as "not started." A nil means send was
+        // rejected by a guard (no currentSessionID / already streaming) = this run
+        // isn't counted.
         guard let turnID = chat.send(
             message: prompt,
             baseURL: baseURL,
@@ -223,7 +240,8 @@ final class BenchRunnerService: ObservableObject {
         ) else {
             return nil
         }
-        // streaming 終了まで待機。`send` 同期化で最初の polling は必ず true を見る。
+        // Wait until streaming ends. Thanks to `send` being synchronous, the first
+        // poll always sees true.
         while chat.isStreaming {
             try await Task.sleep(nanoseconds: 250_000_000)
             try checkCancel()
@@ -233,13 +251,14 @@ final class BenchRunnerService: ObservableObject {
 
     private func setBenchSlug(_ slug: String?) async throws {
         let normalized: String? = (slug?.isEmpty ?? true) ? nil : slug
-        // 1) runtime channel を先に更新する。disk write が失敗しても、
-        //    `AgentMetricsLogger` はこの runtime 値を優先するので「cleanup
-        //    失敗 → 古い disk 値が reload で復活 → 誤タグ付け」を防げる。
+        // 1) Update the runtime channel first. Even if the disk write fails,
+        //    `AgentMetricsLogger` prefers this runtime value, preventing
+        //    "cleanup failure → stale disk value revives on reload → mis-tagging."
         activeBenchSlug = normalized
-        // 2) disk にも書く。settings.yaml の bench_slug だけを差分書き込みする
-        //    専用経路。`save()` だと in-memory snapshot で全フィールドを上書きして
-        //    裏で `yq` 等で編集された他フィールドを巻き戻す事故が起きるので使わない。
+        // 2) Write to disk too. A dedicated path that diff-writes only
+        //    settings.yaml's bench_slug. `save()` overwrites all fields from the
+        //    in-memory snapshot and can revert other fields edited out-of-band (via
+        //    `yq` etc.), so don't use it.
         if !AppSettingsService.shared.writeBenchSlugToDisk(slug) {
             throw NSError(
                 domain: "BenchRunner",
@@ -247,9 +266,10 @@ final class BenchRunnerService: ObservableObject {
                 userInfo: [NSLocalizedDescriptionKey: "settings.yaml への保存に失敗"]
             )
         }
-        // AgentMetricsLogger は logStreamRound 直前に disk から再読込する設計だが、
-        // 保存直後にすぐ次の send() を呼ぶと FS 反映前に reload が走るリスクが
-        // ほんのわずかにあるので 50ms だけ待つ (人間には感知できない遅延)。
+        // AgentMetricsLogger reloads from disk just before logStreamRound, but
+        // calling the next send() immediately after saving carries a tiny risk that
+        // reload runs before the FS reflects the write, so wait just 50ms (a delay
+        // imperceptible to humans).
         try await Task.sleep(nanoseconds: 50_000_000)
     }
 
@@ -258,17 +278,17 @@ final class BenchRunnerService: ObservableObject {
     }
 }
 
-/// ベンチ開始ダイアログで設定する 1 回分のパラメータ。`prompt` は default を slug
-/// 毎にプリセットしておくが、ユーザーが書き換えても可。`warmupPrompt` 空 = warmup
-/// スキップ (cold start を含めて測りたい時用)。
+/// Parameters for one bench run, configured in the bench-start dialog. `prompt`
+/// has a default preset per slug, but the user may edit it. Empty `warmupPrompt`
+/// = skip warmup (for when you want to measure including cold start).
 struct BenchConfig: Equatable {
     var slug: String
     var iterations: Int
     var prompt: String
     var warmupPrompt: String
-    /// ベンチ実行時に新規セッションへ紐付ける target ID 群。空だと
-    /// `semantic_search` などが scope なしで走るので、デフォルトプロンプトの
-    /// 動作を担保するためダイアログ側で 1 件以上選ばせる前提。
+    /// Target IDs bound to the new session at bench time. If empty,
+    /// `semantic_search` etc. run without a scope, so the dialog requires selecting
+    /// at least one to guarantee the default prompt's behavior.
     var targetIDs: [UUID]
 
     static let defaultSlug = "bench-medium"

@@ -4,9 +4,10 @@ struct ExplorationTarget: Identifiable, Codable, Hashable {
     var id: UUID
     var name: String
     var path: String
-    /// 親 target の id。nil = top-level、非 nil = `WorktreeRegistrarService` が
-    /// `git worktree list` から自動検出したサブ target (worktree)。
-    /// optional + decodeIfPresent で旧 yaml との互換維持。
+    /// The parent target's id. nil = top-level; non-nil = a sub target
+    /// (worktree) auto-detected by `WorktreeRegistrarService` from
+    /// `git worktree list`. Optional + decodeIfPresent keeps compatibility with
+    /// older yaml.
     var parentID: UUID?
 
     enum CodingKeys: String, CodingKey {

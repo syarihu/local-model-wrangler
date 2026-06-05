@@ -343,11 +343,11 @@ enum BuiltinWriteTools {
     }
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
-        // 第二防衛線: `executeToolCalls` の advertised allowlist が第一防衛線
-        // でモード境界を守るが、将来別経路から callTool が直接叩かれた場合
-        // にも write が `.explore` で実行されないよう、ツール入口でも
-        // `_session_mode` を再チェックする。`.command` 限定のツールも併せて
-        // 弾く。
+        // Second line of defense: `executeToolCalls`'s advertised allowlist
+        // guards the mode boundary as the first line, but re-check
+        // `_session_mode` at the tool entry point so that if `callTool` is ever
+        // invoked directly via some future path, writes still can't run in
+        // `.explore`. Also rejects `.command`-only tools here.
         if let modeError = enforceSessionMode(toolName: name, arguments: arguments) {
             return modeError
         }
@@ -373,23 +373,26 @@ enum BuiltinWriteTools {
         }
     }
 
-    /// `_session_mode` がこのツールの最低必要モードを満たしてるかチェック。
-    /// 第二防衛線として `BuiltinToolProvider.minimumSessionMode(for:)` を
-    /// 単一ソースとして参照し、不足モード + メタデータ欠落の双方を
-    /// fail-closed で拒否する。
+    /// Checks whether `_session_mode` satisfies this tool's minimum required
+    /// mode. As a second line of defense, it references
+    /// `BuiltinToolProvider.minimumSessionMode(for:)` as the single source of
+    /// truth and fail-closed rejects both insufficient modes and missing
+    /// metadata.
     ///
-    /// `BuiltinWriteTools` が扱うツールは全 write 系で `.edit` 以上が必要なので、
-    /// `_session_mode` 不在 = ChatService 経由でない不正経路とみなして拒否するの
-    /// が安全側 (= unit test や将来の直接呼びで `_session_mode` を渡し忘れたら
-    /// すぐ気づける)。
+    /// All tools handled by `BuiltinWriteTools` are write-side and require
+    /// `.edit` or higher, so absence of `_session_mode` is treated as an
+    /// illegitimate path not going through ChatService and rejected — the safe
+    /// side (i.e. a unit test or future direct call that forgets to pass
+    /// `_session_mode` is caught immediately).
     private static func enforceSessionMode(toolName: String, arguments: [String: Any]) -> String? {
         guard let minimum = BuiltinToolProvider.minimumSessionMode(for: toolName) else {
-            // builtin として認識されないツール — 呼び出し経路のバグなので拒否する。
+            // Tool not recognized as a builtin — a bug in the call path, so reject.
             return "Error: tool '\(toolName)' is not a recognized builtin tool."
         }
-        // この関数は BuiltinWriteTools 入口専用なので、最低 `.edit` 以上のはず。
-        // 万一 `.explore` 用ツールがここに来たら呼び出し側のバグなので素通しさせず
-        // に上位で reject される想定 (BuiltinToolProvider.callTool 経路で済む)。
+        // This function is exclusive to the BuiltinWriteTools entry point, so the
+        // minimum should be `.edit` or higher. If an `.explore` tool ever reaches
+        // here it's a caller bug, so rather than letting it pass through it's
+        // expected to be rejected upstream (the BuiltinToolProvider.callTool path).
         guard minimum >= .edit else { return nil }
 
         guard let modeRaw = arguments["_session_mode"] as? String,
@@ -421,9 +424,10 @@ enum BuiltinWriteTools {
         return (sessionID, turnID)
     }
 
-    /// 引数経由で渡された `_session_mode` を `SessionMode` に復元する。値が
-    /// 不明 / 不正なら保守的に `.command` を返す (= 承認 UI 必須)。auto モードで
-    /// 承認 skip するかの判断に使う。
+    /// Restores the `_session_mode` passed via arguments into a `SessionMode`.
+    /// If the value is unknown / invalid, conservatively returns `.command`
+    /// (i.e. approval UI required). Used to decide whether to skip approval in
+    /// auto mode.
     private static func sessionMode(from arguments: [String: Any]) -> SessionMode {
         if let raw = arguments["_session_mode"] as? String,
            let mode = SessionMode(rawValue: raw) {
@@ -561,11 +565,12 @@ enum BuiltinWriteTools {
         guard let ctx = approvalContext(arguments: arguments) else {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
-        // **`.autoCommand` でも承認継続**: `git commit` は `pre-commit` /
-        // `commit-msg` / `prepare-commit-msg` hook を実行するので、実態は
-        // 「revert 容易なローカル操作」ではなく **任意コード実行の入口**。
-        // auto モードでも承認 skip は危険なので、deny-list 経路を経由しない
-        // こちらは常に承認 UI を出す。
+        // **Keep requiring approval even in `.autoCommand`**: `git commit` runs
+        // `pre-commit` / `commit-msg` / `prepare-commit-msg` hooks, so it is
+        // really an entry point for arbitrary code execution, not an
+        // "easily reverted local operation". Skipping approval is dangerous even
+        // in auto mode, and since this path does not go through the deny-list,
+        // it always shows the approval UI.
         let approval = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
@@ -632,9 +637,10 @@ enum BuiltinWriteTools {
             : ["checkout", "-b", branchName, base]
         let resolvedCommand = (["git"] + gitArgs).map(shellEscape).joined(separator: " ")
 
-        // **`.autoCommand` でも承認継続**: `git checkout -b` は `post-checkout`
-        // hook を実行するので、`git_commit` と同様に任意コード実行の経路。
-        // auto モードでも承認 skip は危険なので常に承認 UI を出す。
+        // **Keep requiring approval even in `.autoCommand`**: `git checkout -b`
+        // runs the `post-checkout` hook, so like `git_commit` it is a path to
+        // arbitrary code execution. Skipping approval is dangerous even in auto
+        // mode, so always show the approval UI.
         let approval = await WriteApprovalService.shared.requestApproval(
             sessionID: ctx.sessionID,
             turnID: ctx.turnID,
@@ -986,52 +992,58 @@ enum BuiltinWriteTools {
 
     // MARK: - run_command
 
-    /// 任意 shell コマンドを `zsh -lc` で実行する。`.command` mode 限定で、
-    /// 毎回 `WriteApprovalService` の承認パネルを通る。出力は head/tail 形式で
-    /// `runCommandMaxResultChars` (16KB) に切り詰める — ビルドログは末尾の
-    /// エラー行が重要なので、頭 4KB + 末尾 12KB の組み合わせを採る。
+    /// Runs an arbitrary shell command via `zsh -lc`. Limited to `.command`
+    /// mode and always goes through `WriteApprovalService`'s approval panel.
+    /// Output is truncated to `runCommandMaxResultChars` (16KB) in head/tail
+    /// form — since build logs care most about the trailing error lines, it
+    /// uses a head 4KB + tail 12KB combination.
     private static let runCommandDefaultTimeoutSec = 300
     private static let runCommandMinTimeoutSec = 30
     private static let runCommandMaxTimeoutSec = 1800
     private static let runCommandMaxResultChars = 16 * 1024
     private static let runCommandHeadChars = 4 * 1024
     private static let runCommandTailChars = 12 * 1024
-    /// labeled 結果 (exit_code + error_lines + tail + marker) 全体の上限。外側
-    /// `BuiltinToolProvider.truncateResult` (16KB) より十分小さくして、末尾の
-    /// drill-in marker が切られないことを保証する。ローカル LLM の prompt 膨張を
-    /// 抑えるため、旧 16KB head+tail blob から大幅に削る。
+    /// Upper bound for the whole labeled result (exit_code + error_lines + tail
+    /// + marker). Kept comfortably below the outer
+    /// `BuiltinToolProvider.truncateResult` (16KB) to guarantee the trailing
+    /// drill-in marker isn't cut. Significantly reduced from the old 16KB
+    /// head+tail blob to curb prompt bloat on local LLMs.
     private static let runCommandLabeledMaxChars = 6 * 1024
-    /// この byte 数以下の出力は label 足場を省き、`exit_code` 一行 + ほぼ生で返す
-    /// (自明コマンドを label で溺れさせない)。
+    /// Output at or below this byte count skips the label scaffolding and is
+    /// returned nearly raw with a single `exit_code` line (don't drown trivial
+    /// commands in labels).
     private static let runCommandTinyOutputBytes = 1024
-    /// labeled 結果内 error_lines セクションの byte 予算。
+    /// Byte budget for the error_lines section inside the labeled result.
     private static let runCommandErrorLinesMaxBytes = 2 * 1024
-    /// labeled 結果内 tail セクションの byte 予算。
+    /// Byte budget for the tail section inside the labeled result.
     private static let runCommandTailMaxBytes = 3 * 1024
-    /// 表示 1 行あたりの最大文字数 (巨大な単一行で予算が吹き飛ぶのを防ぐ)。
-    /// `BuiltinToolProvider.maxLineChars` (500) と揃える。
+    /// Max characters per displayed line (prevents a huge single line from
+    /// blowing the budget). Matched with `BuiltinToolProvider.maxLineChars` (500).
     private static let runCommandDisplayLineMaxChars = 500
-    /// `read_command_log` の 1 回あたり出力上限 (外側 16KB cap 未満を保証)。
+    /// Per-call output cap for `read_command_log` (guaranteed below the outer 16KB cap).
     private static let readCommandLogMaxChars = 8 * 1024
-    /// フルログ保持件数の上限 (日数 retention と併用)。
+    /// Cap on the number of retained full logs (combined with day-based retention).
     private static let runCommandLogCountCap = 200
-    /// 同時書き込みレース回避: この秒数より新しいログは prune 対象にしない。
+    /// Avoid concurrent-write races: never prune logs newer than this many seconds.
     private static let runCommandLogMinPruneAgeSec: TimeInterval = 300
 
-    /// error_lines プレフィルタの 3 階層正規表現。compiler marker → hard-error →
-    /// warning の順に優先表示し、余った予算を下位 tier で埋める。`static let` で
-    /// 一度だけコンパイルする。
+    /// Three-tier regexes for the error_lines prefilter. Displayed in priority
+    /// order compiler marker → hard-error → warning, filling leftover budget
+    /// with lower tiers. Compiled once via `static let`.
     ///
-    /// 行頭 (インデント許容) `e:` / `w:` は Kotlin コンパイラ (Gradle) のエラー /
-    /// 警告マーカー。本文に error/fail 等の英単語を含まないため、単語マッチだけだと
-    /// 取りこぼす (例: `e: Foo.kt:1:1 Argument type mismatch`)。Windows ドライブ
-    /// レター (`E:\\path`) との誤爆を避けるため `e:` の直後に空白を要求する
-    /// (`E:\\` は `:` の直後が `\\` なので非マッチ)。
+    /// `e:` / `w:` at line start (indentation allowed) are Kotlin compiler
+    /// (Gradle) error / warning markers. Since their text contains no English
+    /// words like error/fail, word matching alone would miss them (e.g.
+    /// `e: Foo.kt:1:1 Argument type mismatch`). To avoid false-firing on
+    /// Windows drive letters (`E:\\path`), a space is required right after `e:`
+    /// (`E:\\` has `\\` after the `:`, so it does not match).
     ///
-    /// `e:` マーカーはコンパイル失敗の真の原因行である確度が最も高いので、独立した
-    /// 最優先 tier にする。hard tier 内を行番号順で埋めると、依存解決ノイズ等の
-    /// error 含み行が件数 cap / byte 予算を先に食い尽くして後方の原因行が押し出される
-    /// (tail にも入らなければ labeled 結果から完全に消える) ため。
+    /// The `e:` marker has the highest likelihood of being the true root-cause
+    /// line of a compile failure, so it gets its own top-priority tier. If the
+    /// hard tier were filled in line-number order, error-containing lines like
+    /// dependency-resolution noise would eat the count cap / byte budget first
+    /// and push out later root-cause lines (which would vanish entirely from the
+    /// labeled result if they also don't make the tail).
     private static let runCommandCompilerErrorMarkerRegex = try! NSRegularExpression(
         pattern: "(?i)^\\s*e:\\s"
     )
@@ -1041,134 +1053,147 @@ enum BuiltinWriteTools {
     private static let runCommandWarningRegex = try! NSRegularExpression(
         pattern: "(?i)(^\\s*w:\\s|\\b(warning|warnings|warn)\\b)"
     )
-    /// 承認パネル上部の resolvedCommand は 1 行に圧縮して表示する都合上、
-    /// 巨大な command が来ると panel が縦に伸びすぎる。LLM が誤って 10KB の
-    /// payload を投げても「最初の 400 字 + 中略」だけ見える形にする。
-    /// 詳細表示 (`detail`) は ScrollView で受けるので 4KB まで許す。
+    /// The resolvedCommand at the top of the approval panel is displayed
+    /// compressed to a single line, so a huge command would stretch the panel
+    /// too tall vertically. Even if the LLM mistakenly sends a 10KB payload,
+    /// only "first 400 chars + ellipsis" is shown. The detail view (`detail`)
+    /// is hosted in a ScrollView, so it allows up to 4KB.
     private static let runCommandApprovalSingleLineMax = 400
     private static let runCommandApprovalDetailMax = 4 * 1024
 
-    // `.autoCommand` モードでも **必ず承認 UI を出す** コマンドのパターン集合。
-    // LLM 判断 (`requires_approval`) を上書きする最終防衛線で、ユーザーが
-    // 「危険判定をミスっても catastrophic な事故にならない」ことを保証する。
+    // Set of command patterns that **always force the approval UI** even in
+    // `.autoCommand` mode. The last line of defense that overrides LLM judgment
+    // (`requires_approval`), guaranteeing the user that "even if the danger
+    // assessment is wrong, no catastrophic accident results".
     //
-    // 検出カテゴリ:
-    // 1. **権限昇格** (`sudo` を command position で)
-    // 2. **リモートコード実行** (`curl|sh`, `bash <(curl)`, `wget|sh` 等)
-    // 3. **catastrophic recursive delete** (`rm -[rRfF...]` で root/home/wildcard)
-    // 4. **raw disk / filesystem 破壊** (`dd`, `mkfs*`, `diskutil eraseDisk`)
-    // 5. **system path への破壊的権限変更** (`chmod -R` / `chown -R` on / /System /usr /etc)
+    // Detection categories:
+    // 1. **Privilege escalation** (`sudo` in command position)
+    // 2. **Remote code execution** (`curl|sh`, `bash <(curl)`, `wget|sh`, etc.)
+    // 3. **catastrophic recursive delete** (`rm -[rRfF...]` of root/home/wildcard)
+    // 4. **raw disk / filesystem destruction** (`dd`, `mkfs*`, `diskutil eraseDisk`)
+    // 5. **destructive permission change on a system path** (`chmod -R` / `chown -R` on / /System /usr /etc)
     // 6. **fork bomb**
-    // 7. **inline interpreter 実行** (`python -c`, `perl -e`, `ruby -e`,
-    //    `node -e`, `osascript -e` 等) — 任意コードを文字列で渡すので、
-    //    内側の sudo / rm -rf 等の検出が効かない。auto モードでは一律承認
-    //    必須にする。
-    // 8. **`env -S` / `env --split-string` argv 注入** — macOS
-    //    `/usr/bin/env` の `-S "str"` は str を shell-like に分割して
-    //    **追加の argv** として注入する機能 (実機検証で
-    //    `env -S '-i sudo ls'` が動作することを確認済み)。env プレフィックス
-    //    の allowlist で吸収させると `sudo` / inline interpreter の検出を
-    //    完全に bypass できるので、`-S` / `--split-string` を見た時点で
-    //    blanket deny する。`-S` 自身に値を持つ benign な使い方
-    //    (`env -S 'PRINTF=hello' printf ...` 等) もまとめて承認に倒す。
+    // 7. **inline interpreter execution** (`python -c`, `perl -e`, `ruby -e`,
+    //    `node -e`, `osascript -e`, etc.) — passes arbitrary code as a string,
+    //    so detection of inner sudo / rm -rf etc. doesn't work. In auto mode,
+    //    require approval uniformly.
+    // 8. **`env -S` / `env --split-string` argv injection** — macOS
+    //    `/usr/bin/env`'s `-S "str"` splits str shell-like and injects it as
+    //    **additional argv** (verified on a real machine that
+    //    `env -S '-i sudo ls'` works). Absorbing it via the env prefix
+    //    allowlist would completely bypass detection of `sudo` / inline
+    //    interpreters, so blanket-deny on sight of `-S` / `--split-string`.
+    //    Benign uses where `-S` itself carries a value
+    //    (`env -S 'PRINTF=hello' printf ...` etc.) are also funneled to approval.
     //
-    // 残余リスク (deny-list の意図的な範囲外):
-    // - `git config --global` 等の永続的な環境改変は LLM 判断に委ねる
-    //   (即時 catastrophic ではないため)。
-    // - `python script.py` のようなスクリプトファイル経由の実行は中身が
-    //   見えないため検出不可。
+    // Residual risk (intentionally out of scope for the deny-list):
+    // - Persistent environment changes like `git config --global` are left to
+    //   LLM judgment (not immediately catastrophic).
+    // - Execution via a script file like `python script.py` can't be detected
+    //   because its contents are invisible.
     //
-    // 範囲拡大は実害ベースで慎重に: 「あと 1 つ追加するか」迷ったらまずは
-    // LLM 判断 (`requires_approval`) に委ねるのが筋。
+    // Expand scope cautiously and based on real harm: when in doubt about
+    // "should I add one more", the right move is to first defer to LLM judgment
+    // (`requires_approval`).
 
-    /// `env` プレフィックスが受理する 1 token の表現 (regex の片方向断片)。
-    /// top-level sudo / inline interpreter / child shell wrapper の 3 箇所
-    /// から共有して、片方だけ修正漏れする事故を防ぐ。
-    /// 受理する形:
-    /// - assignment: `NAME=val`、`"NAME=val"`、`'NAME=val'`
-    /// - value-taking short opt (allowlist): `-u NAME`、`-C dir`、`-P utilpath`。
-    ///   **attached 形式 (`-C/tmp`, `-P/bin`) と、束の末尾に value-taking opt
-    ///   が混ざる形 (`-uvC /tmp` の末尾 `C`) も許容**。
-    ///   `-P` は macOS `/usr/bin/env` 固有の utilpath option (PATH の
-    ///   override) なので忘れずに含める。
-    /// - value-taking long opt: `--unset NAME` / `--unset=NAME` 等
-    /// - 一般 long opt: `--name` / `--name=value`
-    /// - 短 opt 束: `-i`, `-0`, `-iv` 等 (value-less のみ。`S` を **含まない**)
+    /// Expression for one token accepted by the `env` prefix (one directional
+    /// fragment of the regex). Shared by all three sites — top-level sudo /
+    /// inline interpreter / child shell wrapper — to prevent fixing only one
+    /// and missing the others.
+    /// Accepted forms:
+    /// - assignment: `NAME=val`, `"NAME=val"`, `'NAME=val'`
+    /// - value-taking short opt (allowlist): `-u NAME`, `-C dir`, `-P utilpath`.
+    ///   **Also allows the attached form (`-C/tmp`, `-P/bin`) and a value-taking
+    ///   opt mixed at the tail of a bundle (the trailing `C` in `-uvC /tmp`)**.
+    ///   `-P` is a utilpath option (PATH override) specific to macOS
+    ///   `/usr/bin/env`, so don't forget to include it.
+    /// - value-taking long opt: `--unset NAME` / `--unset=NAME` etc.
+    /// - general long opt: `--name` / `--name=value`
+    /// - short opt bundle: `-i`, `-0`, `-iv` etc. (value-less only; does **not**
+    ///   include `S`)
     /// - terminator: `--`
     ///
-    /// **`-S` / `--split-string` は意図的に除外**: macOS `/usr/bin/env` の
-    /// `-S "str"` は str を shell-like に分割して **追加の argv** として注入
-    /// する機能 (`env -S '-i sudo ls'` で sudo を起動できる)。これを env
-    /// プレフィックスに含めると bypass 経路ができてしまうので、`envPrefixToken`
-    /// の allowlist には入れず、`alwaysDangerousPatterns` 側で `env -S` /
-    /// `env --split-string` を見たら直ちに deny に倒す形にしている。
-    /// 結果: 短 opt 束 `-[A-Za-z0-9-]+` に `S` が含まれても、後段の `-S` deny
-    /// rule が同じ command 文字列の別の部分から発火するので bypass にならない。
+    /// **`-S` / `--split-string` is intentionally excluded**: macOS
+    /// `/usr/bin/env`'s `-S "str"` splits str shell-like and injects it as
+    /// **additional argv** (`env -S '-i sudo ls'` can launch sudo). Including it
+    /// in the env prefix would create a bypass path, so it is kept out of the
+    /// `envPrefixToken` allowlist and instead `alwaysDangerousPatterns`
+    /// immediately denies on sight of `env -S` / `env --split-string`.
+    /// Result: even if a short opt bundle `-[A-Za-z0-9-]+` contains `S`, the
+    /// later `-S` deny rule fires from another part of the same command string,
+    /// so it isn't a bypass.
     ///
-    /// `env A=1 echo sudo` のように本体が assignment / option ではない token
-    /// で始まる場合、env block はその直前で停止し、`\s+sudo` を要求する後段
-    /// regex で false negative になる (= 安全側)。
-    /// 注意: alternation 順序が重要。value-taking short opt (`-uvC /tmp` 等)
-    /// を先に試行しないと、一般 short opt 束 (`-[A-RT-Za-rt-z0-9-]+`) が `-uvC`
-    /// 全体を greedy に消費して value (`/tmp`) を消費できなくなる。regex
-    /// engine の backtracking で `-uv` だけ短 opt prefix として残し、
-    /// `C` で value-taking option として match する形に倒す。
+    /// When the body starts with a token that is not an assignment / option,
+    /// like `env A=1 echo sudo`, the env block stops just before it and the
+    /// later regex requiring `\s+sudo` yields a false negative (i.e. the safe
+    /// side).
+    /// Note: alternation order matters. Unless the value-taking short opt
+    /// (`-uvC /tmp` etc.) is tried first, the general short opt bundle
+    /// (`-[A-RT-Za-rt-z0-9-]+`) would greedily consume all of `-uvC` and fail
+    /// to consume the value (`/tmp`). The regex engine's backtracking is steered
+    /// so only `-uv` remains as the short-opt prefix and `C` matches as a
+    /// value-taking option.
     ///
-    /// **短 opt 束から `S` / `s` を意図的に除外** (`-[A-RT-Za-rt-z0-9-]+`):
-    /// `-S` を env block で吸収すると `alwaysDangerousPatterns #8` (`env -S`
-    /// blanket deny) が後段で発火できなくなり bypass を許す。`S` を含む
-    /// 任意の短 opt 束 (`-S`、`-vS`、`-Sv`) は env block で受理されず、
-    /// env block が `-S` の手前で停止 → そのまま env -S rule の trigger 部分
-    /// に流れて検出される。lowercase `s` は `/usr/bin/env` の有効な flag では
-    /// ないが、対称性のため一緒に除外しておく (case 区別バグ予防)。
+    /// **`S` / `s` is intentionally excluded from the short opt bundle**
+    /// (`-[A-RT-Za-rt-z0-9-]+`): absorbing `-S` in the env block would prevent
+    /// `alwaysDangerousPatterns #8` (`env -S` blanket deny) from firing later
+    /// and allow a bypass. Any short opt bundle containing `S` (`-S`, `-vS`,
+    /// `-Sv`) is not accepted by the env block → the env block stops before `-S`
+    /// → it flows straight into the trigger part of the env -S rule and is
+    /// detected. Lowercase `s` is not a valid `/usr/bin/env` flag, but it's
+    /// excluded too for symmetry (to prevent case-distinction bugs).
     private static let envPrefixToken: String = #"""
     (?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*'|-[A-Za-z0-9]*[uCP](?:\s+\S+|\S+)|--(?:unset|chdir)(?:=\S+|\s+\S+)|--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-RT-Za-rt-z0-9][A-RT-Za-rt-z0-9-]*|--)
     """#.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    /// `envPrefixToken` から `--` (terminator) を除外した版。`env -S` rule
-    /// 専用: `env -- -S 'sudo'` のように `--` 後に `-S` が現れた場合、shell
-    /// 上では `--` 以降が positional argument として扱われる (実機で
-    /// `/usr/bin/env -- -S printf ok` は `env: -S: No such file or directory`
-    /// になり argv 注入は発生しない) ので rule #8 は **match させたくない**。
-    /// env block の走査を `--` の手前で停止させるため、token alternation から
-    /// `--` を抜いた変種を使う (codex 10R 指摘 L1 対応)。
-    /// sudo / inline interpreter rule は元の `envPrefixToken` を使うので影響
-    /// なし (`env -- sudo` は引き続き sudo rule の env block 経由で検出)。
+    /// Version of `envPrefixToken` with `--` (terminator) excluded. Exclusive to
+    /// the `env -S` rule: when `-S` appears after `--`, like `env -- -S 'sudo'`,
+    /// the shell treats everything after `--` as positional arguments (on a real
+    /// machine `/usr/bin/env -- -S printf ok` becomes
+    /// `env: -S: No such file or directory` and no argv injection occurs), so
+    /// rule #8 should **not match**. To stop the env-block scan before `--`,
+    /// this uses a variant with `--` removed from the token alternation
+    /// (addresses codex 10R finding L1).
+    /// The sudo / inline interpreter rules use the original `envPrefixToken`, so
+    /// they are unaffected (`env -- sudo` is still detected via the sudo rule's
+    /// env block).
     private static let envPrefixTokenNoTerminator: String = #"""
     (?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*'|-[A-Za-z0-9]*[uCP](?:\s+\S+|\S+)|--(?:unset|chdir)(?:=\S+|\s+\S+)|--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-RT-Za-rt-z0-9][A-RT-Za-rt-z0-9-]*)
     """#.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    /// `env(?:\s+token)*\s+` の繰り返し。env プレフィックスが 0..N 個。
+    /// Repetition of `env(?:\s+token)*\s+`. 0..N env prefixes.
     private static var envPrefixOptional: String {
         #"(?:env(?:\s+\#(envPrefixToken))*\s+)*"#
     }
 
     private static let alwaysDangerousPatterns: [(NSRegularExpression, String)] = {
         let raw: [(String, String)] = [
-            // 1. sudo / su / doas: 権限昇格は command position に出るときだけ
-            //    検出 (`echo sudo` のような benign literal を誤検知しない)。
-            //    command position = 文字列の先頭、`;` `&` `|` `&&` `||` の直後、
-            //    `(` (subshell 開始) の直後、`\` (backslash escape) の直後。
-            //    `env` プレフィックスは `envPrefixToken` 経由で assignment +
-            //    option + value-taking option + terminator の任意組み合わせ
-            //    を許容: `env FOO=bar sudo` / `env -i sudo` / `env -u FOO sudo`
-            //    / `env --unset=FOO sudo` / `env --unset FOO sudo` 全部拾う。
-            //    `(sudo ls)` (subshell) や `\sudo ls` (PATH エイリアス回避)
-            //    も command position として扱う。
+            // 1. sudo / su / doas: privilege escalation is detected only when it
+            //    appears in command position (don't false-positive on a benign
+            //    literal like `echo sudo`). command position = start of the
+            //    string, right after `;` `&` `|` `&&` `||`, right after `(`
+            //    (subshell start), right after `\` (backslash escape).
+            //    The `env` prefix, via `envPrefixToken`, allows any combination
+            //    of assignment + option + value-taking option + terminator:
+            //    `env FOO=bar sudo` / `env -i sudo` / `env -u FOO sudo`
+            //    / `env --unset=FOO sudo` / `env --unset FOO sudo` are all caught.
+            //    `(sudo ls)` (subshell) and `\sudo ls` (PATH alias evasion) are
+            //    also treated as command position.
             //
-            //    `[\"']` (引用符直後) は意図的に **含めない**: `echo "sudo ls"`
-            //    のような literal が誤検知される副作用があり、本来カバーすべき
-            //    `bash -c "sudo ls"` 経由は `childShellWrapperRegex` が引用符
-            //    内側を抽出して再帰チェックする (内側では sudo が `^` 起点に
-            //    なるので command position 判定が効く) ため冗長。
+            //    `[\"']` (right after a quote) is intentionally **not** included:
+            //    it has the side effect of false-positiving on a literal like
+            //    `echo "sudo ls"`, and the `bash -c "sudo ls"` path it should
+            //    cover is redundant because `childShellWrapperRegex` extracts the
+            //    quoted inside and re-checks recursively (where sudo is anchored
+            //    at `^`, so the command-position check applies).
             (
                 #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\#(envPrefixOptional)(?:sudo|doas|pkexec|su)(\s|$)"#,
                 "Privilege escalation (`sudo` / `su` / `doas` / `pkexec`) — must be approved explicitly even in auto mode."
             ),
-            // 2. リモートコード実行: `curl ... | sh`, `wget ... | bash`,
+            // 2. Remote code execution: `curl ... | sh`, `wget ... | bash`,
             //    `bash <(curl ...)`, `eval "$(curl ...)"`, `source <(curl ...)`,
-            //    `. <(curl ...)` 等。パイプ先が sh/bash/zsh/python/ruby/node
-            //    なら危険。
+            //    `. <(curl ...)` etc. Dangerous when the pipe target is
+            //    sh/bash/zsh/python/ruby/node.
             (
                 #"(?i)(?:curl|wget|fetch)\s+[^|]*\|\s*(?:sh|bash|zsh|python|ruby|node|perl)(\s|$)"#,
                 "Remote code execution (download piped into shell interpreter) — must be approved."
@@ -1177,27 +1202,28 @@ enum BuiltinWriteTools {
                 #"(?i)(?:bash|sh|zsh)\s+<\s*\(\s*(?:curl|wget|fetch)"#,
                 "Remote code execution via process substitution (`<(curl ...)`) — must be approved."
             ),
-            // `eval "$(curl ...)"`, `eval $(curl ...)` のような command
-            // substitution + eval の組み合わせ。`source <(curl ...)` /
-            // `. <(curl ...)` も同類 (任意コードを current shell で実行する)。
-            // `eval` / `source` / `.` (dot command) を全部カバーする。
+            // Command substitution + eval combinations like
+            // `eval "$(curl ...)"`, `eval $(curl ...)`. `source <(curl ...)` /
+            // `. <(curl ...)` are the same kind (run arbitrary code in the
+            // current shell). Covers `eval` / `source` / `.` (dot command) all.
             (
                 #"(?i)(?:^|[\s;&|])\s*(?:eval|source|\.)\s+[^;&|]*(?:\$\(\s*(?:curl|wget|fetch)|<\s*\(\s*(?:curl|wget|fetch))"#,
                 "Remote code execution via `eval`/`source`/`.` of `curl`/`wget` output — must be approved."
             ),
-            // 3. rm -rf 破壊的: フラグ束に `r` と `f` が両方含まれるパターンを
-            //    順序非依存で検出 (`-rf` / `-fr` / `-rfv` / `-Rfv` 全てマッチ)。
-            //    target は root / home / wildcard。`rm -rf path/under/repo` は
-            //    誤検知させない。
+            // 3. Destructive rm -rf: detects, order-independently, patterns where
+            //    the flag bundle contains both `r` and `f` (`-rf` / `-fr` /
+            //    `-rfv` / `-Rfv` all match). Targets are root / home / wildcard.
+            //    `rm -rf path/under/repo` is not false-positived.
             (
                 #"(?i)\brm\s+(?:-\S*r\S*f\S*|-\S*f\S*r\S*)\b[^|;&]*\s+(/|/\*|~|~/?\*?|\$HOME|\$\{HOME\})(\s|$)"#,
                 "Catastrophic recursive delete (`rm -rf` of /, ~, or $HOME) — must be approved."
             ),
-            // 4. raw disk / filesystem 破壊系。`dd` は `of=` の literal path を
-            //    解析しても symlink 経由 (`ln -s /dev/disk0 ~/safe && dd of=~/safe`)
-            //    で迂回されうる。auto モードでは `dd` 全体を承認必須に倒す方が
-            //    安全 (= file copy 用の `dd if=foo of=bar` 等も承認になるが、
-            //    auto モードは「便利さより安全」を選ぶ設計)。
+            // 4. Raw disk / filesystem destruction. Even parsing `dd`'s `of=`
+            //    literal path can be circumvented via a symlink
+            //    (`ln -s /dev/disk0 ~/safe && dd of=~/safe`). In auto mode it's
+            //    safer to require approval for all of `dd` (i.e. file-copy uses
+            //    like `dd if=foo of=bar` also need approval, but auto mode is
+            //    designed to choose "safety over convenience").
             (
                 #"(?i)\bdd\s+"#,
                 "Raw disk / file copy via `dd` — symlink bypass risk; must be approved in auto mode."
@@ -1210,101 +1236,114 @@ enum BuiltinWriteTools {
                 #"(?i)\bdiskutil\s+(?:eraseDisk|eraseVolume|secureErase|partitionDisk|reformat)\b"#,
                 "Disk destruction via `diskutil eraseDisk` etc. — must be approved."
             ),
-            // 5. system path への recursive 権限変更
+            // 5. Recursive permission change on a system path
             (
                 #"(?i)\b(?:chmod|chown|chgrp)\s+(?:-\S*[rR]\S*\s+)+[^|;&]*?\s(/|/System|/usr|/etc|/Library|/bin|/sbin|/private)(?:\s|/|$)"#,
                 "Recursive permission/ownership change on a system path — must be approved."
             ),
-            // 6. fork bomb: `:(){ :|:& };:` 系の自己増殖関数。簡略マッチ。
+            // 6. fork bomb: self-replicating function of the `:(){ :|:& };:`
+            //    kind. Simplified match.
             (
                 #":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"#,
                 "Fork bomb pattern — must be approved."
             ),
-            // 7. inline interpreter 実行: `python -c "..."` / `perl -e "..."` /
+            // 7. Inline interpreter execution: `python -c "..."` / `perl -e "..."` /
             //    `ruby -e "..."` / `node -e "..."` / `osascript -e "..."` /
-            //    `php -r "..."` / `Rscript -e "..."` 等。引数の文字列は任意の
-            //    プログラムなので、内部の sudo / rm -rf / curl|sh は静的解析
-            //    では追えない (= deny-list が無力化される)。auto モードでは
-            //    これらの -c / -e / -r フラグ付き起動を一律承認必須に倒す。
-            //    `python script.py` のようなファイル経由は中身が見えない別問題
-            //    で、deny-list の対象外 (= LLM judgment + ユーザー責任)。
+            //    `php -r "..."` / `Rscript -e "..."` etc. The argument string is
+            //    an arbitrary program, so inner sudo / rm -rf / curl|sh can't be
+            //    tracked by static analysis (i.e. the deny-list is neutralized).
+            //    In auto mode, uniformly require approval for these launches
+            //    with -c / -e / -r flags. File-based invocations like
+            //    `python script.py` are a separate problem with invisible
+            //    contents, out of scope for the deny-list (i.e. LLM judgment +
+            //    user responsibility).
             //
-            //    bypass 耐性のため:
-            //    - executable 名は `(?:\S*/)?` で絶対 / 相対 path を許容
-            //      (`/usr/bin/python3`, `/opt/homebrew/bin/python3.12` 等)
-            //    - version suffix `[23](?:\.\d+)?` で `python3` /
-            //      `python3.12` 等を許容
-            //    - 前置 option は
+            //    For bypass resistance:
+            //    - The executable name allows absolute / relative paths via
+            //      `(?:\S*/)?` (`/usr/bin/python3`, `/opt/homebrew/bin/python3.12` etc.)
+            //    - The version suffix `[23](?:\.\d+)?` allows `python3` /
+            //      `python3.12` etc.
+            //    - Leading options are absorbed by
             //      `(?:(?!-[A-Za-z]*[cer][A-Za-z]*\b)-\S+(?:\s+(?:'[^']*'|"[^"]*"|[^-\s]\S*))?\s+)*`
-            //      で「`-opt` 単独」と「`-opt value`」両方を **無制限反復吸収**。
-            //      arbitrary な上限 (`{0,8}`) を撤廃した (codex 10R 指摘 H3:
-            //      `python -W ignore ×9 -c '...'` で実機 bypass 確認のため)。
-            //      **先頭の negative lookahead `(?!-[A-Za-z]*[cer][A-Za-z]*\b)`
-            //      が必須**: これがないと `python -W "-c print" -c "real"` の
-            //      本物の `-c` を「次の前置 option」として greedy に消費して
-            //      trigger に届かなくなり bypass する。lookahead で「次が
-            //      trigger ならループに入らない」ことを保証する。**value 部分
-            //      に quoted 形式を許容**: `python -W "-c print" -c "real"`
-            //      のように value が `-` 開始 quoted string でも吸収できる
-            //      ようにする (codex 9R 指摘 H4 対応)。
+            //      which **absorbs unbounded repetitions** of both "`-opt` alone"
+            //      and "`-opt value`". The arbitrary cap (`{0,8}`) was removed
+            //      (codex 10R finding H3: real-machine bypass confirmed with
+            //      `python -W ignore ×9 -c '...'`).
+            //      **The leading negative lookahead
+            //      `(?!-[A-Za-z]*[cer][A-Za-z]*\b)` is required**: without it,
+            //      the real `-c` in `python -W "-c print" -c "real"` would be
+            //      greedily consumed as "the next leading option", never reaching
+            //      the trigger, and bypass. The lookahead guarantees "don't enter
+            //      the loop if the next token is the trigger". **The value part
+            //      allows a quoted form**: so that a value that is a `-`-starting
+            //      quoted string, like `python -W "-c print" -c "real"`, can be
+            //      absorbed (addresses codex 9R finding H4).
             //
-            //      ReDoS 安全性: 各 iter は最低 `-X<space>` = 3 字消費 ⇒ 全
-            //      iter 数は string_length / 3 で線形上限。lookahead は
-            //      O(token_length) で各 iter で評価されるが、合計で
-            //      O(n) (各 char は 1 回しか scan されない) なので全体線形。
-            //    - 末尾 flag は `-[A-Za-z]*[cer][A-Za-z]*` で **flag 束に
-            //      c/e/r が含まれていれば** 検出 (`python -uc "..."` /
-            //      `perl -nle` のような単一 flag 束も拾う)
-            //    - env プレフィックスは `envPrefixOptional` を共有
+            //      ReDoS safety: each iteration consumes at least `-X<space>` =
+            //      3 chars ⇒ total iterations are linearly bounded by
+            //      string_length / 3. The lookahead is O(token_length) evaluated
+            //      per iteration, but linear overall (each char is scanned only
+            //      once), so the whole thing is linear.
+            //    - The trailing flag `-[A-Za-z]*[cer][A-Za-z]*` detects **when the
+            //      flag bundle contains c/e/r** (also catches single flag bundles
+            //      like `python -uc "..."` / `perl -nle`)
+            //    - The env prefix shares `envPrefixOptional`
             //      (`env A=1 python -uc "..."` / `env -i python -c "..."` /
-            //      `env --unset=FOO python -c "..."` 等)
-            //    - `python script.py -c arg` のような script 経由は **value が
-            //      `-` で始まらない bare token なので前置 option として吸収不可**
-            //      (`-\S+` が `-` 開始要求) → loop 0 回 → `script.py` も
-            //      `-[cer]` で始まらない → no match で false positive 回避。
+            //      `env --unset=FOO python -c "..."` etc.)
+            //    - Script-based invocations like `python script.py -c arg`
+            //      **can't be absorbed as a leading option because the value is a
+            //      bare token not starting with `-`** (`-\S+` requires a `-`
+            //      start) → 0 loop iterations → `script.py` also doesn't start
+            //      with `-[cer]` → no match, avoiding a false positive.
             //
-            //    `[\"']` (引用符直後) は sudo rule と同様に意図的に外す:
-            //    `echo "python -c print"` のような literal を誤検知しないため。
+            //    `[\"']` (right after a quote) is intentionally left out as in the
+            //    sudo rule: to not false-positive on a literal like
+            //    `echo "python -c print"`.
             (
                 #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\#(envPrefixOptional)(?:\S*/)?(?:python(?:[23](?:\.\d+)?)?|perl(?:5)?|ruby|node|osascript|php|Rscript|deno|bun|tclsh|lua)\s+(?:(?!-[A-Za-z]*[cer][A-Za-z]*\b)-\S+(?:\s+(?:'[^']*'|"[^"]*"|[^-\s]\S*))?\s+)*-[A-Za-z]*[cer][A-Za-z]*\b"#,
                 "Inline interpreter execution (`python -c`, `perl -e`, `node -e`, etc.) — payload is opaque to deny-list, must be approved."
             ),
-            // 8. `env -S` / `env --split-string` argv 注入: macOS
-            //    `/usr/bin/env` の `-S "str"` は str を shell-like に分割して
-            //    追加の argv として注入する機能。`env -S '-i sudo ls'` で
-            //    `sudo` を起動できる (実機で `/usr/bin/env -S '-i printf foo'`
-            //    が動作することを確認済み)。これを通すと sudo / inline
-            //    interpreter の検出を完全に bypass できるので、`env` 系
-            //    コマンドの後に `-S` / `--split-string` が現れた時点で
-            //    blanket deny に倒す。
+            // 8. `env -S` / `env --split-string` argv injection: macOS
+            //    `/usr/bin/env`'s `-S "str"` splits str shell-like and injects it
+            //    as additional argv. `env -S '-i sudo ls'` can launch `sudo`
+            //    (verified on a real machine that `/usr/bin/env -S '-i printf foo'`
+            //    works). Allowing it would completely bypass detection of sudo /
+            //    inline interpreters, so blanket-deny the moment `-S` /
+            //    `--split-string` appears after an `env`-family command.
             //
-            //    検出条件:
+            //    Detection conditions:
             //    - command position (`^` / `;` / `&` / `|` / `(` / `` ` ``
-            //      / `$(` / `\`) — `sudo` rule と完全に揃える。`\s` 単独は
-            //      意図的に除外 (`echo env -S sudo` のような単なる引数文字列
-            //      で誤検知しないため。codex 9R 指摘 L1 対応)
-            //    - `\benv` (word boundary で `genv` のような誤検知回避)
-            //    - そこから **`envPrefixTokenNoTerminator` の繰り返し 0..N 回**
-            //      で env block を **上限なし** に走査。`(?:\S+\s+){0,16}` の
-            //      ような arbitrary な token 上限を置くと、攻撃側が合法 token
-            //      (`-u NAME`) を 17 個以上水増しするだけで bypass できる
-            //      (codex 9R 指摘 H1 で実機検証済み)。`envPrefixToken` の
-            //      短 opt 束は `S` / `s` を除外しているので、`-S` は env
-            //      block で吸収されず、必ず後段の trigger 部分に到達する。
-            //      **`--` (terminator) を env block tokenから除外**: `env -- -S`
-            //      は shell 上で `-S` が utility 名扱いになり argv 注入が
-            //      起きないので false positive にしないため (codex 10R 指摘 L1)
-            //    - その後 `-S` (短 opt 束に `S` を含む) または `--split-string`
-            //      が出現。**option name の周囲に `["']?` を許容**: shell の
-            //      quote removal で `env "-S" "..."` も `env -S ...` と同等の
-            //      argv 注入になる。実機で `/usr/bin/env "-S" "printf ok"` の
-            //      動作を確認済み (codex 10R 指摘 H1 対応)。
-            //    - `-S`/`--split-string` の **直後に値が必須** (空 `-S` は
-            //      意味がないし、benign な誤検知を避ける)
+            //      / `$(` / `\`) — fully aligned with the `sudo` rule. Bare `\s`
+            //      is intentionally excluded (to not false-positive on a mere
+            //      argument string like `echo env -S sudo`; addresses codex 9R
+            //      finding L1)
+            //    - `\benv` (word boundary avoids false-positiving on `genv` etc.)
+            //    - from there, scan the env block with **no upper bound** via
+            //      **0..N repetitions of `envPrefixTokenNoTerminator`**. An
+            //      arbitrary token cap like `(?:\S+\s+){0,16}` would let an
+            //      attacker bypass by simply padding with 17+ legal tokens
+            //      (`-u NAME`) (verified on a real machine, codex 9R finding H1).
+            //      Since the short opt bundle of `envPrefixToken` excludes `S` /
+            //      `s`, `-S` isn't absorbed by the env block and always reaches
+            //      the later trigger part.
+            //      **`--` (terminator) is excluded from the env block token**:
+            //      `env -- -S` treats `-S` as a utility name in the shell so no
+            //      argv injection occurs, hence not a false positive (codex 10R
+            //      finding L1)
+            //    - then `-S` (short opt bundle containing `S`) or
+            //      `--split-string` appears. **Allows `["']?` around the option
+            //      name**: with shell quote removal, `env "-S" "..."` produces the
+            //      same argv injection as `env -S ...`. Verified on a real machine
+            //      that `/usr/bin/env "-S" "printf ok"` works (addresses codex 10R
+            //      finding H1).
+            //    - a value is **required right after** `-S`/`--split-string`
+            //      (empty `-S` is meaningless, and this avoids a benign false
+            //      positive)
             //
-            //    benign な使い方 (`env -S '-i printf hi'`) もまとめて承認に
-            //    倒す: argv 注入経路として根本的に危険なので、auto モードでは
-            //    一律承認 UI を通すのが正しい trade-off。
+            //    Benign uses (`env -S '-i printf hi'`) are also funneled to
+            //    approval: it's fundamentally dangerous as an argv-injection path,
+            //    so uniformly routing through the approval UI in auto mode is the
+            //    correct trade-off.
             (
                 #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\benv(?:\s+\#(envPrefixTokenNoTerminator))*\s+(?:["']?-[A-Za-z0-9]*S["']?(?:\s+\S+|\S+)|["']?--split-string["']?(?:["']?=["']?\S+|\s+\S+))"#,
                 "`env -S` / `env --split-string` injects argv tokens (e.g. `env -S '-i sudo'`) — must be approved."
@@ -1316,77 +1355,85 @@ enum BuiltinWriteTools {
         }
     }()
 
-    /// `bash -c "..."` / `sh -c "..."` / `zsh -c "..."` の引用符内側を抽出
-    /// して再帰的に deny-list を適用するための簡易パターン検出。child shell
-    /// launcher 経由の bypass を抑える。shell parser を完全実装するわけ
-    /// ではない最小限の防衛で、引用符が複数あったり escape が複雑な場合は
-    /// 最初のシングル/ダブルクォート間だけ拾う。それでも `bash -c 'sudo ls'`
-    /// / `sh -c "rm -rf /"` のような典型的な bypass は塞げる。
+    /// Simplified pattern detection to extract the quoted inside of
+    /// `bash -c "..."` / `sh -c "..."` / `zsh -c "..."` and apply the deny-list
+    /// recursively. Curbs bypass via a child shell launcher. A minimal defense
+    /// that does not fully implement a shell parser; with multiple quotes or
+    /// complex escapes it only picks up the first single/double-quote span.
+    /// Still, it blocks typical bypasses like `bash -c 'sudo ls'` /
+    /// `sh -c "rm -rf /"`.
     ///
-    /// env プレフィックスは top-level sudo regex と同じ `envPrefixToken` を
-    /// 共有: assignment (un-quoted / DQ / SQ)、value-taking option
-    /// (`-u NAME`, `-C dir`, `--unset NAME`, `--unset=NAME` 等)、一般 long
-    /// opt、短 opt、`--` の任意組み合わせを許容。`env -i bash -c "rm -rf /"`
-    /// / `env --unset=FOO bash -c "rm -rf /"` のような env-prefixed wrapper
-    /// も拾う。
+    /// The env prefix shares the same `envPrefixToken` as the top-level sudo
+    /// regex: it allows any combination of assignment (un-quoted / DQ / SQ),
+    /// value-taking option (`-u NAME`, `-C dir`, `--unset NAME`, `--unset=NAME`
+    /// etc.), general long opt, short opt, and `--`. It also catches
+    /// env-prefixed wrappers like `env -i bash -c "rm -rf /"` /
+    /// `env --unset=FOO bash -c "rm -rf /"`.
     ///
-    /// shell の起動 option (`bash -l -c`、`bash --noprofile -c`、`zsh -f -c`、
-    /// `sh -euxc` 等) も任意個許容してから `-c` 含む短 option 束を要求する。
+    /// Shell launch options (`bash -l -c`, `bash --noprofile -c`, `zsh -f -c`,
+    /// `sh -euxc` etc.) are allowed in any number before requiring a short
+    /// option bundle containing `-c`.
     ///
-    /// 引用形式は **3 種類**:
-    /// - single-quote: `'...'` (escape 不可、shell 標準)
-    /// - double-quote: `"..."` (`$VAR` 展開はあるが、本regex は文字列抽出のみ)
-    /// - **ANSI-C quoting**: `$'...'` (bash 拡張で `\n` `\t` 等のエスケープを解釈)。
-    ///   `bash -c $'sudo ls'` のような実機で動作する形態を捕捉できないと、
-    ///   top-level sudo rule から `[\"']` を外した影響でそのまま bypass する
-    ///   (codex 9R 指摘 H3 対応)。本 regex では中身の escape は解釈せず raw
-    ///   文字列として抽出し、再帰的 deny-list 適用で `\\nsudo` のような
-    ///   literal 文字列にも反応させる方針 (false negative よりは false positive
-    ///   側に倒す)。
+    /// **Three quote forms**:
+    /// - single-quote: `'...'` (no escapes, shell standard)
+    /// - double-quote: `"..."` (`$VAR` expands, but this regex only extracts the
+    ///   string)
+    /// - **ANSI-C quoting**: `$'...'` (bash extension interpreting escapes like
+    ///   `\n` `\t`). Failing to capture forms that work on a real machine like
+    ///   `bash -c $'sudo ls'` would bypass outright due to dropping `[\"']` from
+    ///   the top-level sudo rule (addresses codex 9R finding H3). This regex
+    ///   does not interpret inner escapes and extracts the raw string, with the
+    ///   recursive deny-list applied so it also reacts to a literal string like
+    ///   `\\nsudo` (erring toward false positive over false negative).
     ///
-    /// **env プレフィックスは任意個** (`envPrefixOptional` 使用): `env A=1 env
-    /// B=2 bash -c $'sudo ls'` のような多重 `env` ラップでも wrapper を抽出
-    /// できるようにする (codex 10R 指摘 H2 対応、実機で多重ラップが動作する
-    /// ことを確認済み)。1 個までに絞っていた旧 `envPrefixSingleOptional` を
-    /// 廃止して top-level rules と同じ走査強度にした。
+    /// **Any number of env prefixes** (uses `envPrefixOptional`): so the wrapper
+    /// can be extracted even with multiple `env` wraps like
+    /// `env A=1 env B=2 bash -c $'sudo ls'` (addresses codex 10R finding H2;
+    /// verified on a real machine that multiple wraps work). The old
+    /// `envPrefixSingleOptional`, limited to one, was retired to match the same
+    /// scan strength as the top-level rules.
     private static let childShellWrapperRegex: NSRegularExpression? = {
         let pattern = #"(?i)\b\#(envPrefixOptional)(?:bash|sh|zsh|fish|ksh)(?:\s+(?:--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-Za-bd-z][A-Za-bd-z0-9-]*))*\s+-[A-Za-z]*c[A-Za-z]*\s+(?:'([^']*)'|"([^"]*)"|\$'([^']*)')"#
         return try? NSRegularExpression(pattern: pattern)
     }()
 
-    /// command 文字列を Unicode 正規化し、不可視・zero-width 文字を取り除いた
-    /// 正規化版を返す。`s\u{200B}udo` / `s\u{FEFF}udo` のような bypass を防ぐ。
-    /// NFKC は `sudo` ⇔ `ｓｕｄｏ` (全角) のような互換正規化も含むので、
-    /// shell が解釈するフォームに近い形で deny-list を当てられる。
+    /// Returns a normalized version of the command string with Unicode
+    /// normalization applied and invisible/zero-width characters stripped.
+    /// Prevents bypasses like `s\u{200B}udo` / `s\u{FEFF}udo`. NFKC also
+    /// includes compatibility normalization like `sudo` ⇔ `ｓｕｄｏ` (full-width),
+    /// so the deny-list can be applied in a form closer to what the shell
+    /// interprets.
     private static func normalizeForDangerCheck(_ command: String) -> String {
         let nfkc = command.precomposedStringWithCompatibilityMapping
         var result = ""
         result.reserveCapacity(nfkc.count)
         for scalar in nfkc.unicodeScalars {
-            // Cf (Format) カテゴリ全部除去 → BiDi 制御 / zero-width 系を消す
+            // Strip all Cf (Format) category → removes BiDi controls / zero-width
             if scalar.properties.generalCategory == .format { continue }
-            // 個別 zero-width / 非表示 (NBSP 等は除外しない、shell が扱える可能性)
+            // Don't exclude NBSP etc. (the shell may handle them)
             if scalar.value == 0xFEFF { continue } // BOM
             result.unicodeScalars.append(scalar)
         }
         return result
     }
 
-    /// command 文字列が `alwaysDangerousPatterns` のどれかに該当すれば理由を
-    /// 返す。auto モードでも承認 UI を強制発動するための判定。誤検知より
-    /// false negative (= 危険なのに通す) のリスクを優先するので、パターンは
-    /// 厳密目に書いてある。
+    /// Returns a reason if the command string matches any of
+    /// `alwaysDangerousPatterns`. The decision that force-triggers the approval
+    /// UI even in auto mode. It prioritizes the risk of a false negative (i.e.
+    /// letting something dangerous through) over false positives, so the
+    /// patterns are written somewhat strictly.
     ///
-    /// - Step 1: 文字列を NFKC + zero-width strip で正規化
-    /// - Step 2: top-level deny-list 適用
-    /// - Step 3: child shell wrapper (`bash -c '...'`) を検出したら、引用符
-    ///   内部を再帰的に deny-list に通す (`bash -c "sudo ls"` 等の bypass を塞ぐ)
+    /// - Step 1: normalize the string with NFKC + zero-width strip
+    /// - Step 2: apply the top-level deny-list
+    /// - Step 3: if a child shell wrapper (`bash -c '...'`) is detected, run the
+    ///   quoted inside recursively through the deny-list (blocks bypasses like
+    ///   `bash -c "sudo ls"`)
     private static func alwaysDangerousReason(forCommand command: String) -> String? {
         let normalized = normalizeForDangerCheck(command)
         if let reason = matchTopLevelDangerPattern(normalized) {
             return reason
         }
-        // Child shell wrapper の引用符内側を 1 階層だけ再帰チェック。
+        // Recursively check the quoted inside of a child shell wrapper, one level deep.
         if let wrapperRegex = childShellWrapperRegex {
             let nsString = normalized as NSString
             let range = NSRange(location: 0, length: nsString.length)
@@ -1424,24 +1471,26 @@ enum BuiltinWriteTools {
             return "Error: missing required argument 'cwd'"
         }
         let scopedTargetIDs = parseTargetIDs(arguments["_target_ids"])
-        // **Symlink 解決 (Medium-8 指摘)**: scope 内に置いた symlink が scope
-        // 外を指しているケース (例: `target/scope-symlink → /etc`) で「scope
-        // 内」と判定が通って実体は外、という UX 詐称が起きる。
-        // `resolvingSymlinksInPath()` で実体パスに正規化してから scope
-        // 判定する。承認パネルにも実体パスを表示する。
+        // **Symlink resolution (Medium-8 finding)**: a symlink placed inside the
+        // scope but pointing outside (e.g. `target/scope-symlink → /etc`) would
+        // cause UX spoofing where it passes as "inside scope" but the real
+        // target is outside. Normalize to the real path with
+        // `resolvingSymlinksInPath()` before the scope check. The approval panel
+        // also displays the real path.
         let cwdURL = resolveURL(cwd).resolvingSymlinksInPath()
         if let scopeError = await ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
 
-        // timeout はモデルの judgement に委ねる方針 (Claude Code と同じ流儀)。
-        // 値の妥当性だけはコード側でクランプして、暴走値や 0 / 負数で即 SIGKILL
-        // にならないよう守る。
-        // **NaN / Infinity ガード (Medium-9 指摘)**: `Int(Double.nan)` /
-        // `Int(Double.infinity)` は Swift で trap (program crash) する。LLM が
-        // 生成する JSON は基本 NaN を含まないが、`as? Double` で `1.0e308` の
-        // ような巨大値を喰らった時にもクラッシュしうる。`Int(exactly:)` で
-        // representable な値だけ受け取り、それ以外は default に倒す。
+        // The timeout is left to the model's judgment (same style as Claude
+        // Code). Only the value's validity is clamped in code to guard against
+        // runaway values or 0 / negatives that would immediately SIGKILL.
+        // **NaN / Infinity guard (Medium-9 finding)**: `Int(Double.nan)` /
+        // `Int(Double.infinity)` trap (crash the program) in Swift. JSON
+        // generated by the LLM basically never contains NaN, but `as? Double`
+        // could still crash on a huge value like `1.0e308`. Accept only
+        // representable values via `Int(exactly:)`, falling back to the default
+        // otherwise.
         let requestedTimeout: Int = {
             if let intVal = arguments["timeout_seconds"] as? Int { return intVal }
             if let doubleVal = arguments["timeout_seconds"] as? Double,
@@ -1457,14 +1506,14 @@ enum BuiltinWriteTools {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
 
-        // **承認要否の 3 段階判断 (auto モード対応)**:
-        // 1. **コード側 deny-list (最強)**: `sudo` / `rm -rf /` / fork bomb は
-        //    LLM 判断 / mode に関わらず必ず承認 UI を出す
-        // 2. **mode**: `.command` 以下では常に承認 (= LLM 判断を無視して
-        //    `requires_approval: true` 扱い)。`.autoCommand` でのみ LLM 判断
-        //    に従う
-        // 3. **LLM judgment**: `requires_approval: true` を LLM が指定したら
-        //    承認 UI を出す
+        // **3-stage approval decision (auto-mode aware)**:
+        // 1. **Code-side deny-list (strongest)**: `sudo` / `rm -rf /` / fork
+        //    bomb always show the approval UI regardless of LLM judgment / mode
+        // 2. **mode**: at `.command` or below, always approve (i.e. ignore LLM
+        //    judgment and treat as `requires_approval: true`). Only `.autoCommand`
+        //    follows LLM judgment
+        // 3. **LLM judgment**: if the LLM specifies `requires_approval: true`,
+        //    show the approval UI
         let denyListReason = alwaysDangerousReason(forCommand: command)
         let mode = sessionMode(from: arguments)
         let llmRequestedApproval = (arguments["requires_approval"] as? Bool) ?? false
@@ -1480,15 +1529,17 @@ enum BuiltinWriteTools {
                 : nil
         } else {
             needsApproval = true
-            approvalReasonNote = nil // .command モードのデフォルト挙動
+            approvalReasonNote = nil // .command mode default behavior
         }
 
-        // 承認パネル: 「コマンド + cwd + timeout」の 3 点を簡潔に提示する。
-        // 改行・制御文字を含む command で UI が崩れたり、`\r` で上書きされて
-        // 実コマンドとの差分が見落とされないように、表示用文字列は制御文字を
-        // 可視化したものに差し替える。
-        // `resolvedCommand` (パネル上部のメイン表示) は 1 行に圧縮、
-        // `detail` (折り畳まれた詳細) は複数行 OK だが制御文字は同じく可視化。
+        // Approval panel: concisely present three things — "command + cwd +
+        // timeout". So that a command containing newlines / control characters
+        // doesn't break the UI, or get overwritten by `\r` and hide the diff
+        // from the actual command, the display strings substitute visualized
+        // control characters.
+        // `resolvedCommand` (the main display at the top of the panel) is
+        // compressed to a single line; `detail` (the collapsed detail) allows
+        // multiple lines but visualizes control characters the same way.
         if needsApproval {
             let displayCommandSingleLine = sanitizeForApprovalDisplay(
                 command,
@@ -1523,8 +1574,6 @@ enum BuiltinWriteTools {
             }
         }
 
-        // 実行: `ShellHelper.runShell` の timeout 経路に流す。SIGTERM → 3 秒猶予
-        // → SIGKILL は ShellHelper 側で完結。stdout / stderr は merged で 1 buffer。
         let shellResult: ShellHelper.ShellResult
         do {
             shellResult = try await ShellHelper.runShell(
@@ -1533,20 +1582,21 @@ enum BuiltinWriteTools {
                 timeoutSeconds: timeoutSec
             )
         } catch let ShellHelperError.launchFailed(code) {
-            // 起動前のセットアップ失敗 (pipe / spawnattr / posix_spawn / fcntl)。
-            // ENOENT は `command` の typo / PATH 不在で頻発するので、原因の
-            // 切り分けがつくよう strerror と code 番号を併記し、「LLM が次に
-            // 何をすべきか」のヒント (PATH / cwd の確認) も付ける。
-            // wait 失敗は別 catch で文言を分けて、「launch error / wait error」
-            // の区別を保つ。
+            // Setup failure before launch (pipe / spawnattr / posix_spawn /
+            // fcntl). ENOENT is common from a `command` typo / missing PATH, so
+            // include both strerror and the code number to help diagnose, plus a
+            // hint on "what the LLM should do next" (check PATH / cwd). Wait
+            // failures use a separate catch with distinct wording to preserve the
+            // "launch error / wait error" distinction.
             let errnoMsg = String(cString: strerror(code))
             return "Error: failed to launch command (errno \(code): \(errnoMsg)). "
                 + "Check that the command name is correct and on PATH, "
                 + "and that cwd '\(cwdURL.path)' exists."
         } catch let ShellHelperError.waitFailed(code) {
-            // 子は起動したが waitpid で失敗。ECHILD (= 別経路で reap された /
-            // signal 設定で SIGCHLD が無視されてる等) が代表例。実害は小さい
-            // (子は走った可能性が高い) が、LLM には別文言で伝える。
+            // Child launched but waitpid failed. ECHILD (i.e. reaped via another
+            // path / SIGCHLD ignored by signal settings, etc.) is the typical
+            // case. The actual harm is small (the child likely ran), but tell the
+            // LLM with distinct wording.
             let errnoMsg = String(cString: strerror(code))
             return "Error: command was launched but reaping failed (errno \(code): "
                 + "\(errnoMsg)). The command may or may not have completed; "
@@ -1555,9 +1605,9 @@ enum BuiltinWriteTools {
             return "Error: failed to launch command: \(error.localizedDescription)"
         }
 
-        // フルログをファイルに退避し、labeled な小さい結果を組む。書き込みに
-        // 失敗したら従来の head+tail blob にフォールバックして degrade させる
-        // (throw せず現状動作を保つ)。
+        // Stash the full log to a file and build a small labeled result. If
+        // writing fails, degrade by falling back to the legacy head+tail blob
+        // (don't throw; preserve current behavior).
         let cfg = await commandLogConfig()
         let logID = writeFullLog(
             shellResult.output,
@@ -1583,13 +1633,15 @@ enum BuiltinWriteTools {
         )
     }
 
-    /// run_command の出力調整ノブ + ログ退避先を MainActor 上で一括取得する。
-    /// `AppSettings` は値型 (Sendable) なので actor 境界を跨いで安全に返せる。
+    /// Fetches run_command's output-tuning knobs + log stash directory in one
+    /// shot on the MainActor. `AppSettings` is a value type (Sendable), so it
+    /// can be returned safely across the actor boundary.
     @MainActor
     private static func commandLogConfig()
         -> (logsDir: URL, tailLines: Int, errorLineCap: Int, retentionDays: Int) {
-        // bench 中に `yq` で閾値を変えてもアプリ再起動なしで効くよう、disk から
-        // run_command caps だけ読み直す (bench_slug と同じ流儀)。
+        // Re-read just the run_command caps from disk so that changing
+        // thresholds with `yq` during a bench takes effect without an app
+        // restart (same style as bench_slug).
         AppSettingsService.shared.reloadRunCommandCapsFromDisk()
         let s = AppSettingsService.shared.settings
         return (
@@ -1600,15 +1652,16 @@ enum BuiltinWriteTools {
         )
     }
 
-    /// `read_command_log` 用に `log_id` からログファイル URL を MainActor で解決する。
+    /// Resolves the log file URL from `log_id` on the MainActor, for `read_command_log`.
     @MainActor
     private static func commandLogURL(forLogID logID: String) -> URL {
         PathResolver.commandLogURL(for: AppSettingsService.shared.settings, logID: logID)
     }
 
-    /// フルログを `logs/commands/cmd-<UUID>.log` に書き、`log_id` (UUID) を返す。
-    /// 書き込み前に古いログを best-effort で掃除する。ディレクトリ作成 / 書き込みに
-    /// 失敗したら nil を返し、呼び出し側は従来挙動にフォールバックする。
+    /// Writes the full log to `logs/commands/cmd-<UUID>.log` and returns the
+    /// `log_id` (UUID). Cleans up old logs best-effort before writing. Returns
+    /// nil if directory creation / writing fails, and the caller falls back to
+    /// the legacy behavior.
     private static func writeFullLog(_ output: String, logsDir: URL, retentionDays: Int) -> String? {
         let fm = FileManager.default
         do {
@@ -1627,9 +1680,10 @@ enum BuiltinWriteTools {
         }
     }
 
-    /// 古いコマンドログを日数 / 件数で掃除する。全て best-effort で、失敗は握り潰す。
-    /// 直近 `runCommandLogMinPruneAgeSec` 秒以内のファイルは並行書き込みレース回避の
-    /// ため絶対に消さない。`retentionDays == 0` のときは日数 prune を無効化する。
+    /// Cleans up old command logs by day count / file count. All best-effort,
+    /// swallowing failures. Files within the last `runCommandLogMinPruneAgeSec`
+    /// seconds are never deleted, to avoid concurrent-write races. When
+    /// `retentionDays == 0`, day-based pruning is disabled.
     private static func pruneOldCommandLogs(in dir: URL, retentionDays: Int) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
@@ -1654,7 +1708,7 @@ enum BuiltinWriteTools {
                 try? fm.removeItem(at: item.url)
             }
         }
-        // 件数 cap: 新しい順に残し、超過分のうち十分古いものを削る。
+        // Count cap: keep newest-first and delete the sufficiently-old ones among the excess.
         let sorted = withDates.sorted { $0.mtime > $1.mtime }
         if sorted.count > runCommandLogCountCap {
             for item in sorted[runCommandLogCountCap...]
@@ -1664,7 +1718,7 @@ enum BuiltinWriteTools {
         }
     }
 
-    /// ログ書き込み失敗時のフォールバック。旧来の head+tail blob 形式をそのまま返す。
+    /// Fallback when log writing fails. Returns the legacy head+tail blob format as-is.
     private static func legacyRunCommandResult(
         output: String,
         exitCode: Int32,
@@ -1686,9 +1740,10 @@ enum BuiltinWriteTools {
         return body
     }
 
-    /// 決定的な labeled 結果を組む。exit_code / status / error_lines / tail /
-    /// log_id を固定順のラベル付きで返し、ローカル LLM が label で辿れるようにする。
-    /// 全体は `runCommandLabeledMaxChars` (6KB) 予算内に収める。
+    /// Builds a deterministic labeled result. Returns exit_code / status /
+    /// error_lines / tail / log_id with fixed-order labels so a local LLM can
+    /// navigate by label. The whole thing fits within the
+    /// `runCommandLabeledMaxChars` (6KB) budget.
     private static func buildLabeledResult(
         fullOutput: String,
         exitCode: Int32,
@@ -1702,8 +1757,8 @@ enum BuiltinWriteTools {
         let status = timedOut ? "TIMEOUT" : (exitCode == 0 ? "OK" : "FAILED")
         let trimmedWhole = fullOutput.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // 極小出力: label 足場を省いてほぼ生で返す。全文が見えているので
-        // drill-in marker も不要。
+        // Tiny output: skip the label scaffolding and return nearly raw. The
+        // full text is visible, so no drill-in marker is needed either.
         if totalBytes <= runCommandTinyOutputBytes {
             var header = "exit_code: \(exitCode)"
             if timedOut { header += " (TIMEOUT after \(timeoutSec)s)" }
@@ -1716,7 +1771,7 @@ enum BuiltinWriteTools {
         let lines = fullOutput.split(separator: "\n", omittingEmptySubsequences: false)
         let totalLines = lines.count
 
-        // tail セクション (末尾 N 行を byte 予算で切る)。
+        // tail section (last N lines cut by byte budget).
         let tailCount = min(max(tailLines, 0), totalLines)
         let tailSlice = tailCount > 0 ? lines.suffix(tailCount) : []
         let tailJoined = tailSlice.joined(separator: "\n")
@@ -1724,7 +1779,7 @@ enum BuiltinWriteTools {
         let tailByteTruncated = tailText.utf8.count < tailJoined.utf8.count
         let coversAll = (tailCount == totalLines) && !tailByteTruncated
 
-        // error_lines プレフィルタ。
+        // error_lines prefilter.
         let errors = collectErrorLines(
             lines,
             cap: errorLineCap,
@@ -1775,9 +1830,9 @@ enum BuiltinWriteTools {
         return sections.joined(separator: "\n\n")
     }
 
-    /// 出力行から error/warning 行を 3 階層 (compiler marker → hard-error →
-    /// warning) で抽出する。件数 cap と byte 予算のどちらかに達したら表示打ち切り。
-    /// 総マッチ数は数え続ける。
+    /// Extracts error/warning lines from the output in three tiers (compiler
+    /// marker → hard-error → warning). Stops displaying once either the count
+    /// cap or the byte budget is reached, but keeps counting total matches.
     private static func collectErrorLines(
         _ lines: [Substring],
         cap: Int,
@@ -1812,7 +1867,7 @@ enum BuiltinWriteTools {
         return (displayed, totalMatched)
     }
 
-    /// 1 行を表示用に末尾空白除去 + 文字数 cap する。
+    /// Trims trailing whitespace and caps the character count of one line for display.
     private static func capLine(_ line: String) -> String {
         let trimmed = line.replacingOccurrences(
             of: "[ \\t\\r]+$",
@@ -1825,7 +1880,7 @@ enum BuiltinWriteTools {
         return head + "…[+\(extra) chars]"
     }
 
-    /// 複数行テキストの各行を 2 スペースインデントする (tail / output 表示用)。
+    /// Indents each line of multi-line text by 2 spaces (for tail / output display).
     private static func indentLines(_ text: String) -> String {
         text.split(separator: "\n", omittingEmptySubsequences: false)
             .map { "  " + $0 }
@@ -1838,16 +1893,16 @@ enum BuiltinWriteTools {
         return nil
     }
 
-    /// `read_command_log`: run_command のフルログを log_id で部分読みする。
-    /// substring `filter` か `offset`/`limit` 行窓で絞り、`readCommandLogMaxChars`
-    /// (8KB) 予算で byte cap する。
+    /// `read_command_log`: partially reads run_command's full log by log_id.
+    /// Narrows by a substring `filter` or an `offset`/`limit` line window, and
+    /// byte-caps at the `readCommandLogMaxChars` (8KB) budget.
     private static func runReadCommandLog(arguments: [String: Any]) async -> String {
         guard let logID = (arguments["log_id"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines), !logID.isEmpty
         else {
             return "Error: missing required argument 'log_id'"
         }
-        // UUID 形式を厳密検証 — 非 UUID は拒否して path traversal を構造的に封じる。
+        // Strictly validate UUID form — reject non-UUIDs to structurally seal off path traversal.
         guard UUID(uuidString: logID) != nil else {
             return "Error: invalid log_id '\(logID)' (must be a UUID from a prior run_command result)."
         }
@@ -1897,7 +1952,7 @@ enum BuiltinWriteTools {
             }
         }
 
-        // byte 予算で表示行を組む。
+        // Build the displayed lines within the byte budget.
         var body = ""
         var usedBytes = 0
         var bodyTruncated = false
@@ -1919,23 +1974,29 @@ enum BuiltinWriteTools {
         return body.isEmpty ? header : header + "\n\n" + body
     }
 
-    /// 承認パネル表示専用の文字列サニタイズ。改行・タブ・他制御文字を可視化
-    /// し、`singleLine` 時は改行も `\n` に置き換えて 1 行に畳む。最大文字数
-    /// `maxChars` で末尾を truncate する。
-    /// 目的:
-    /// - `\r` で行頭に戻って後ろを上書きする payload (例: `rm -rf /\r echo ok`)
-    ///   を承認パネルで見落とすのを防ぐ
-    /// - heredoc / 大量改行で panel UI が縦に伸びすぎるのを抑える
-    /// - BEL / ESC 等の制御シーケンスでターミナル風 UI が誤動作するのを防ぐ
-    /// - **Trojan Source 攻撃 (CVE-2021-42574) の防御** (Medium-7 指摘):
-    ///   U+202E RIGHT-TO-LEFT OVERRIDE / U+2066 LRI など Unicode カテゴリ
-    ///   `Cf` (Format) の不可視文字は、承認パネルで人間が見ているテキストと
-    ///   実際にシェルへ渡るテキストの解釈をズラす。zero-width 系
-    ///   (U+200B-200D, U+FEFF) も同じく見えない混入経路。これらを `\u{NNNN}`
-    ///   形式に escape して、承認者が「意図しない文字が紛れている」ことを
-    ///   気づけるようにする。
-    /// 注意: ここで出力した文字列は **実行されない**。あくまで人間向けの
-    /// 表示用。実行は `command` 引数の原文がそのまま `zsh -lc` に渡る。
+    /// String sanitization exclusively for approval-panel display. Visualizes
+    /// newlines / tabs / other control characters, and when `singleLine`, also
+    /// replaces newlines with `\n` to fold onto one line. Truncates the tail at
+    /// the max character count `maxChars`.
+    /// Purposes:
+    /// - Prevent missing, in the approval panel, a payload that uses `\r` to
+    ///   return to the start of the line and overwrite what follows (e.g.
+    ///   `rm -rf /\r echo ok`)
+    /// - Curb the panel UI stretching too tall vertically from a heredoc / many
+    ///   newlines
+    /// - Prevent control sequences like BEL / ESC from misbehaving the
+    ///   terminal-like UI
+    /// - **Defense against Trojan Source attacks (CVE-2021-42574)** (Medium-7
+    ///   finding): invisible characters in Unicode category `Cf` (Format), such
+    ///   as U+202E RIGHT-TO-LEFT OVERRIDE / U+2066 LRI, shift the interpretation
+    ///   between the text a human sees in the approval panel and the text
+    ///   actually passed to the shell. Zero-width characters (U+200B-200D,
+    ///   U+FEFF) are likewise an invisible injection route. Escape these to
+    ///   `\u{NNNN}` form so the approver can notice that "unintended characters
+    ///   are mixed in".
+    /// Note: the string output here is **not executed**. It's purely for human
+    /// display. Execution passes the original `command` argument verbatim to
+    /// `zsh -lc`.
     private static func sanitizeForApprovalDisplay(
         _ raw: String,
         singleLine: Bool,
@@ -1952,15 +2013,16 @@ enum BuiltinWriteTools {
                 result.append("\\r")
             case 0x09: // TAB
                 result.append(singleLine ? "\\t" : "\t")
-            case 0x00 ..< 0x20: // 他の C0 制御文字 (BEL, ESC, etc.)
+            case 0x00 ..< 0x20: // Other C0 control characters (BEL, ESC, etc.)
                 result.append(String(format: "\\x%02X", v))
-            case 0x7F ... 0x9F: // DEL + C1 制御文字
+            case 0x7F ... 0x9F: // DEL + C1 control characters
                 result.append(String(format: "\\x%02X", v))
             default:
                 if scalar.properties.generalCategory == .format {
-                    // Cf カテゴリ: BiDi 制御 (U+202A-202E, U+2066-2069) や
-                    // zero-width (U+200B-200F, U+FEFF) など Trojan Source の
-                    // 核心となる不可視文字。\u{NNNN} で見える形にする。
+                    // Cf category: invisible characters at the core of Trojan
+                    // Source, such as BiDi controls (U+202A-202E, U+2066-2069)
+                    // and zero-width (U+200B-200F, U+FEFF). Make them visible
+                    // with \u{NNNN}.
                     result.append(String(format: "\\u{%04X}", v))
                 } else {
                     result.unicodeScalars.append(scalar)
@@ -1968,8 +2030,8 @@ enum BuiltinWriteTools {
             }
         }
         if result.count > maxChars {
-            // marker を予算に含めて切り詰める。head 側を残し、末尾に
-            // 「(N chars truncated)」を付ける。
+            // Truncate with the marker counted in the budget. Keep the head side
+            // and append "(N chars truncated)" at the tail.
             let suffix = " … (\(result.count - maxChars + 30) chars truncated for display)"
             let headLen = max(0, maxChars - suffix.count)
             return String(result.prefix(headLen)) + suffix
@@ -1977,28 +2039,29 @@ enum BuiltinWriteTools {
         return result
     }
 
-    /// `run_command` 出力を head + tail 形式で 16KB **バイト** に切り詰める。
-    /// プロンプトキャッシュ予算を圧迫しないために `BuiltinToolProvider.maxResultChars`
-    /// と整合する上限にしているが、ビルドログは末尾のエラー行が重要なので
-    /// 単純な前方切り詰めではなく head N + 中略 + tail M の組み合わせにする
-    /// (Claude Code の Bash tool と同じ流儀)。
+    /// Truncates `run_command` output to 16KB **bytes** in head + tail form. The
+    /// cap is aligned with `BuiltinToolProvider.maxResultChars` so as not to
+    /// strain the prompt-cache budget, but since build logs care most about the
+    /// trailing error lines, it uses a head N + ellipsis + tail M combination
+    /// rather than simple forward truncation (same style as Claude Code's Bash
+    /// tool).
     ///
-    /// **UTF-8 bytes 基準で計算する** (Medium-10 指摘): 旧実装は
-    /// `String.count` (= grapheme cluster 数) で予算計算していたが、
-    /// `CLAUDE.md` の「tool result 累積 80KB 超で TTFT 50s」は LLM プロンプト
-    /// に乗る UTF-8 bytes 基準。日本語ビルドエラー (1 char ≒ 3 bytes) や
-    /// 絵文字 (1 char = 4 bytes) で実バイト長が cap を大きく超え、外側
-    /// `BuiltinToolProvider.truncateResult` (16KB cap) が再発火して tail が
-    /// 削られる。
+    /// **Computed in terms of UTF-8 bytes** (Medium-10 finding): the old
+    /// implementation budgeted by `String.count` (= grapheme cluster count), but
+    /// `CLAUDE.md`'s "TTFT 50s when tool result accumulation exceeds 80KB" is in
+    /// terms of UTF-8 bytes on the LLM prompt. With Japanese build errors
+    /// (1 char ≒ 3 bytes) or emoji (1 char = 4 bytes), the real byte length far
+    /// exceeds the cap, re-firing the outer
+    /// `BuiltinToolProvider.truncateResult` (16KB cap) and cutting the tail.
     ///
-    /// 重要: 中略 marker のバイト数も予算に含めて `head + marker + tail <=
-    /// runCommandMaxResultChars` を厳守する。
+    /// Important: count the ellipsis marker's bytes in the budget too, to
+    /// strictly enforce `head + marker + tail <= runCommandMaxResultChars`.
     private static func headTailTruncate(_ text: String) -> String {
         let textBytes = text.utf8.count
         if textBytes <= runCommandMaxResultChars { return text }
         let dropped = textBytes - runCommandHeadChars - runCommandTailChars
-        // marker は ASCII のみで構成するので char 数 == byte 数。`dropped`
-        // の桁数で marker 長が変動する分も予算に含める。
+        // The marker is ASCII-only so char count == byte count. Include the
+        // variation in marker length from the digit count of `dropped` in the budget too.
         let marker = "\n\n... (\(dropped) bytes truncated; head "
             + "\(runCommandHeadChars) + tail \(runCommandTailChars) "
             + "bytes preserved) ...\n\n"
@@ -2007,7 +2070,7 @@ enum BuiltinWriteTools {
         var headBytes = runCommandHeadChars
         var tailBytes = runCommandTailChars
         if headBytes + tailBytes > totalBudget {
-            // 比率を保ったまま縮める。1 byte ずれは tail に寄せて末尾保持を優先。
+            // Shrink while preserving the ratio. Bias a 1-byte rounding to the tail to prioritize tail retention.
             let ratio = Double(headBytes) / Double(headBytes + tailBytes)
             headBytes = max(0, Int(Double(totalBudget) * ratio))
             tailBytes = max(0, totalBudget - headBytes)
@@ -2017,14 +2080,14 @@ enum BuiltinWriteTools {
         return head + marker + tail
     }
 
-    /// UTF-8 バイト数ベースで先頭から最大 `byteLimit` バイト分を切り出す。
-    /// 切り口がコードポイント途中に来てしまった場合は手前の char 境界まで
-    /// 戻して valid UTF-8 を保つ。
+    /// Slices up to `byteLimit` bytes from the start, by UTF-8 byte count. If
+    /// the cut lands mid-codepoint, backs up to the preceding char boundary to
+    /// keep valid UTF-8.
     private static func sliceUTF8Prefix(_ text: String, byteLimit: Int) -> String {
         let utf8 = text.utf8
         if utf8.count <= byteLimit { return text }
-        // index(_:offsetBy:) で UTF-8 境界を探す。byteLimit ちょうどから
-        // 開始して、必要なら手前に戻りながら有効な String.Index を見つける。
+        // Find the UTF-8 boundary via index(_:offsetBy:). Start exactly at
+        // byteLimit and back up as needed to find a valid String.Index.
         var bytesUsed = byteLimit
         while bytesUsed > 0 {
             let start = utf8.startIndex
@@ -2037,9 +2100,9 @@ enum BuiltinWriteTools {
         return ""
     }
 
-    /// UTF-8 バイト数ベースで末尾から最大 `byteLimit` バイト分を切り出す。
-    /// 切り口がコードポイント途中に来た場合は次の char 境界まで進めて
-    /// valid UTF-8 を保つ (= prefix と逆方向に切り上げ)。
+    /// Slices up to `byteLimit` bytes from the end, by UTF-8 byte count. If the
+    /// cut lands mid-codepoint, advances to the next char boundary to keep valid
+    /// UTF-8 (i.e. rounds up in the opposite direction from prefix).
     private static func sliceUTF8Suffix(_ text: String, byteLimit: Int) -> String {
         let utf8 = text.utf8
         if utf8.count <= byteLimit { return text }

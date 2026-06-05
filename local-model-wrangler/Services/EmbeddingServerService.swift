@@ -2,7 +2,7 @@ import Foundation
 
 enum EmbeddingServerStatus: Equatable {
     case disabled // SemanticSearchState != .enabled
-    case modelMissing // モデルファイルが未ダウンロード
+    case modelMissing // model file not yet downloaded
     case downloading(progress: Double)
     case downloadFailed(String)
     case stopped
@@ -11,11 +11,11 @@ enum EmbeddingServerStatus: Equatable {
     case error(String)
 }
 
-/// 埋め込み専用 llama-server プロセスのライフサイクル管理。
+/// Lifecycle management for the embeddings-only llama-server process.
 ///
-/// チャット用 llama.cpp とは別ポート (8081) で常駐し、`/v1/embeddings` 経由
-/// で `SemanticIndexService` から呼ばれる。モデルファイルが無ければ
-/// HuggingFace から自動ダウンロードする。
+/// Runs resident on a separate port (8081) from the chat llama.cpp and is
+/// called by `SemanticIndexService` via `/v1/embeddings`. If the model file
+/// is missing, it is auto-downloaded from HuggingFace.
 @MainActor
 class EmbeddingServerService: ObservableObject {
     static let shared = EmbeddingServerService()
@@ -25,19 +25,21 @@ class EmbeddingServerService: ObservableObject {
     @Published private(set) var status: EmbeddingServerStatus = .disabled
     @Published private(set) var lastError: String?
 
-    /// log 行は service 本体の `@Published` を発火させないよう `logBuffer` 側に
-    /// 切り出している。embedding モデルダウンロード時など、status だけ気にする
-    /// 上位 View が ログ flush で再評価されないようにする。
+    /// Log lines are split out into `logBuffer` so they don't fire the
+    /// service's own `@Published`. This keeps upper Views that only care about
+    /// status (e.g. during embedding model download) from being re-evaluated
+    /// on log flushes.
     let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 100)
 
     private var process: Process?
     private var downloadTask: URLSessionDownloadTask?
     private var downloadDelegate: DownloadDelegate?
 
-    /// URLSession の delegate は数十 Hz で didWriteData を呼ぶので、その都度
-    /// `status = .downloading(progress:)` で publish すると `EmbeddingServerCard`
-    /// 親グリッドが連打される。100ms より早い更新は捨てて、ダウンロード完了
-    /// (>= 1.0) の最終値だけは必ず通すようにスロットルする。
+    /// The URLSession delegate calls didWriteData at tens of Hz, so publishing
+    /// `status = .downloading(progress:)` on every call hammers the
+    /// `EmbeddingServerCard` parent grid. Throttle by dropping updates faster
+    /// than 100ms, while always letting the final completion value (>= 1.0)
+    /// through.
     private var lastProgressPublishAt: Date = .distantPast
     private static let progressPublishInterval: TimeInterval = 0.1
 
@@ -58,9 +60,9 @@ class EmbeddingServerService: ObservableObject {
         let modelURL = PathResolver.embeddingModelURL(for: settings)
         if !FileManager.default.fileExists(atPath: modelURL.path) {
             if status != .downloading(progress: 0), case .downloading = status {
-                // 進捗中はそのまま
+                // keep as-is while download is in progress
             } else if case .downloadFailed = status {
-                // 失敗状態は維持
+                // preserve the failed state
             } else {
                 status = .modelMissing
             }
@@ -73,8 +75,8 @@ class EmbeddingServerService: ObservableObject {
         }
     }
 
-    /// ユーザーが「有効化」を承認したときに呼ぶ。状態を `.enabled` に切り替えて
-    /// モデルが無ければ即ダウンロードを開始する。
+    /// Called when the user approves "enable". Switches state to `.enabled`
+    /// and immediately starts downloading if the model is missing.
     func enable() async {
         appSettings.settings.semanticSearchState = .enabled
         appSettings.save()
@@ -84,7 +86,7 @@ class EmbeddingServerService: ObservableObject {
         }
     }
 
-    /// ユーザーが「使わない」を選んだとき。
+    /// Called when the user chooses "don't use".
     func decline() {
         stopServer()
         appSettings.settings.semanticSearchState = .declined
@@ -92,7 +94,8 @@ class EmbeddingServerService: ObservableObject {
         status = .disabled
     }
 
-    /// モデル variant を切り替える。新 variant のファイルが無ければダウンロードを促す。
+    /// Switches the model variant. If the new variant's file is missing,
+    /// prompts a download.
     func setVariant(_ variant: EmbeddingModelVariant) async {
         let wasRunning = (status == .running)
         if wasRunning { stopServer() }
@@ -133,8 +136,8 @@ class EmbeddingServerService: ObservableObject {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        // 新しいダウンロード開始時はスロットラーをリセットして、最初の進捗
-        // イベントを取りこぼさないようにする。
+        // Reset the throttler when starting a new download so the first
+        // progress event isn't dropped.
         lastProgressPublishAt = .distantPast
         status = .downloading(progress: 0)
         appendLog("Downloading \(variant.fileName) from \(variant.downloadURL.host ?? "")")
@@ -157,7 +160,6 @@ class EmbeddingServerService: ObservableObject {
                         case .success:
                             self.appendLog("Download complete: \(destinationURL.lastPathComponent)")
                             self.refreshStatus()
-                            // 完了したらすぐ起動
                             self.startServer()
                         case let .failure(failure):
                             let msg = failure.description
@@ -206,13 +208,14 @@ class EmbeddingServerService: ObservableObject {
             "--port", String(Self.port),
             "--embeddings",
             "--threads", "4",
-            "--n-gpu-layers", "0", // CPU 専用でチャット用 GPU と取り合わない
+            "--n-gpu-layers", "0", // CPU-only, so it doesn't contend with the chat GPU
             "--ctx-size", "8192",
-            // llama-server のデフォルト batch / ubatch は 2048 / 512 で、
-            // 後者を超える長さの input を投げると 500 で弾かれる ("input (N) is
-            // too large to process. increase the physical batch size")。実装上の
-            // チャンクは `maxChunkChars=12*1024` ≈ ~2k tokens まで来るので、
-            // ctx-size と揃えて 1 チャンクが必ず 1 batch で処理されるよう broaden する。
+            // llama-server's default batch / ubatch is 2048 / 512, and input
+            // longer than the latter is rejected with 500 ("input (N) is too
+            // large to process. increase the physical batch size"). Our chunks
+            // reach `maxChunkChars=12*1024` ≈ ~2k tokens, so broaden these to
+            // match ctx-size and guarantee one chunk is always processed in
+            // one batch.
             "--batch-size", "8192",
             "--ubatch-size", "8192"
         ]
@@ -232,7 +235,6 @@ class EmbeddingServerService: ObservableObject {
             status = .starting
             appendLog("[server] starting on port \(Self.port) with \(modelURL.lastPathComponent)")
 
-            // 軽くヘルスチェックして running に遷移
             Task { @MainActor in
                 for _ in 0 ..< 30 {
                     try? await Task.sleep(nanoseconds: 500_000_000)
@@ -278,9 +280,10 @@ class EmbeddingServerService: ObservableObject {
         appendLog("[server] stopped")
     }
 
-    /// 同期版 — `applicationWillTerminate` 等、戻る前に確実に子プロセスを
-    /// 終了させたい場面用。`stopServer` の async dispatch だとアプリ終了に
-    /// レースで負けて孤立プロセスが残るリスクがあるため。
+    /// Synchronous variant — for cases like `applicationWillTerminate` where we
+    /// must reliably terminate the child process before returning. `stopServer`'s
+    /// async dispatch risks losing the race against app exit and leaving an
+    /// orphaned process.
     func stopServerSync(timeout: TimeInterval = 2.0) {
         guard let proc = process else { return }
         process = nil
@@ -335,8 +338,8 @@ class EmbeddingServerService: ObservableObject {
         logBuffer.append(text)
     }
 
-    /// 進捗 publish のスロットル。100ms 以内の更新は捨て、完了 (>= 1.0) は
-    /// 必ず通す。
+    /// Throttles progress publishing. Drops updates within 100ms, but always
+    /// lets completion (>= 1.0) through.
     private func publishDownloadProgress(_ progress: Double) {
         let now = Date()
         let elapsed = now.timeIntervalSince(lastProgressPublishAt)

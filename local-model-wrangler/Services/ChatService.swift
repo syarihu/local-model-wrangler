@@ -11,38 +11,44 @@ class ChatService: ObservableObject {
     @Published var isStreaming: Bool = false
     @Published var lastError: String?
 
-    /// `AuxiliaryLLMService.status` を購読して、`.running` に遷移したタイミングで
-    /// `.queued` で保留中のセッション群を一括 backfill する。codex review (H2) の
-    /// 「未起動で取りこぼしたタイトル生成を後追いで補完する」設計の本体。
+    /// Subscribes to `AuxiliaryLLMService.status` and, on the transition to
+    /// `.running`, bulk-backfills the sessions still pending in `.queued`. This
+    /// is the core of the codex review (H2) design that "retroactively fills in
+    /// title generation dropped while the server was not yet running".
     private var auxiliaryStatusSubscription: AnyCancellable?
 
     private var streamTask: Task<Void, Never>?
-    /// 進行中ターンの世代 ID。`cancelStreaming()` でキャンセルした旧ターンが
-    /// 非同期に走り続けて、新しく開始したターンの session 状態
+    /// Generation ID of the in-flight turn. A token that prevents an old turn
+    /// cancelled by `cancelStreaming()` — which keeps running asynchronously —
+    /// from overwriting the newly started turn's session state
     /// (`awaitingFirstByteSince` / `currentTurnStartedAt` / `lastTurnElapsed`)
-    /// や `isStreaming` を上書きするのを防ぐためのトークン。各ターン開始時に
-    /// 新しい UUID を割り当て、cleanup 系書き込みは「自分のターンと一致する時」
-    /// だけ実行する。キャンセル時は `nil` にして旧ターンの defer を無効化する。
+    /// or `isStreaming`. A new UUID is assigned at the start of each turn, and
+    /// cleanup-style writes only run "when they match my turn". On cancellation
+    /// it is set to `nil` to invalidate the old turn's defer.
     private var activeTurnID: UUID?
-    /// ターン内で発行済みのツール呼び出し署名 → 結果テキスト。同じ呼び出しを
-    /// 何度も繰り返してコンテキストを溶かす挙動を抑止するための per-turn dedup
-    /// テーブル。ローカル LLM は失敗したり空振りした call を平気で再試行するので
-    /// (実測: list_directory 空結果 4 回 / search_files "No matches" 7 回)、
-    /// 2 回目以降は実行せずに「すでに呼んだ」エラーを返してモデルに進路変更を
-    /// 促す。`startTurn()` で新しい turnID 用エントリを作り、`finishTurn()` で
-    /// 削除して長寿命会話でもメモリが膨らまないようにする。
+    /// Issued tool-call signature → result text, within a turn. A per-turn dedup
+    /// table to suppress the behavior of repeating the same call over and over
+    /// and melting the context. Local LLMs cheerfully retry failed or
+    /// empty-handed calls (measured: list_directory empty result x4 /
+    /// search_files "No matches" x7), so from the second call onward we don't
+    /// execute it and return an "already called" error to nudge the model to
+    /// change course. `startTurn()` creates the entry for a new turnID and
+    /// `finishTurn()` removes it so memory doesn't balloon even in long-lived
+    /// conversations.
     private var toolCallHistory: [UUID: [String: String]] = [:]
-    /// 1 ターン (ユーザー発話 → 最終回答) で許容するツール呼び出しラウンド数。
-    /// `AppSettings.maxToolRounds` から都度読む — 設定変更が即時反映される。
-    /// ローカル LLM のクセに合わせて手動で広げたり縮めたりできるようにする。
+    /// Number of tool-call rounds allowed in one turn (user utterance → final
+    /// answer). Read from `AppSettings.maxToolRounds` each time — setting changes
+    /// take effect immediately. Lets it be widened or narrowed by hand to match
+    /// local LLM quirks.
     var maxToolRounds: Int {
         AppSettingsService.shared.settings.maxToolRounds
     }
 
     init() {
-        // 補助 LLM (タイトル生成等) のステータス監視。`.running` 遷移時に保留中の
-        // タイトルを後追い生成する。コールは `MainActor` で行うので、購読側も
-        // RunLoop.main scheduling は不要 ($status は @MainActor 隔離下で発火)。
+        // Monitor the auxiliary LLM (title generation etc.) status. On the
+        // `.running` transition, retroactively generate pending titles. The
+        // call runs on `MainActor`, so the subscriber needs no RunLoop.main
+        // scheduling ($status fires under @MainActor isolation).
         auxiliaryStatusSubscription = AuxiliaryLLMService.shared.$status
             .sink { [weak self] status in
                 guard let self else { return }
@@ -54,11 +60,12 @@ class ChatService: ObservableObject {
 
     @discardableResult
     func newSession(mode: SessionMode? = nil) -> UUID {
-        // mode が明示で渡されればそれを使い、無ければ AppSettings から既定値を
-        // **このタイミングだけ** snapshot する。`runConversation` や `ChatView`
-        // からは絶対に `defaultSessionMode` を直接読まないこと: 設定変更が既存
-        // セッションへ retroactive に効くと、進行中の prompt cache prefix と
-        // 権限境界を同時に壊して TTFT スパイクを生む。
+        // If a mode is passed explicitly, use it; otherwise snapshot the default
+        // from AppSettings **only at this moment**. Never read
+        // `defaultSessionMode` directly from `runConversation` or `ChatView`: if
+        // a setting change took effect retroactively on an existing session, it
+        // would break the in-flight prompt cache prefix and the permission
+        // boundary at once, producing a TTFT spike.
         let resolvedMode = mode ?? AppSettingsService.shared.settings.defaultSessionMode
         let session = ChatSession(
             id: UUID(),
@@ -105,23 +112,25 @@ class ChatService: ObservableObject {
     func cancelStreaming() {
         streamTask?.cancel()
         streamTask = nil
-        // 旧ターンが非同期に走ってる間に新ターンが開始されると、defer の
-        // cleanup が新ターンの状態を上書きしうる。activeTurnID を nil にして
-        // 旧ターンの defer 内ガード (`activeTurnID == turnID`) を不成立にする。
+        // If a new turn starts while the old one is still running asynchronously,
+        // the old defer's cleanup could overwrite the new turn's state. Set
+        // activeTurnID to nil so the old turn's in-defer guard
+        // (`activeTurnID == turnID`) fails.
         activeTurnID = nil
         isStreaming = false
-        // mutating ツール実行中だった場合、承認パネルで suspend 中の Task が
-        // 残っているので拒否扱いで解放する (Task.cancel 経由で onCancel が
-        // 起きるはずだが、念のため明示)。
+        // If a mutating tool was running, a Task suspended on the approval panel
+        // is left behind, so release it as a denial (Task.cancel should fire
+        // onCancel, but do it explicitly to be safe).
         if let sid = currentSessionID {
             WriteApprovalService.shared.cancelPending(sessionID: sid)
         }
     }
 
-    /// アプリ終了時に SSE 用 URLSession の接続・内部キューを明示的に解放する。
-    /// 他の長寿命リソース (子プロセス・埋め込みサーバー等) は
-    /// `applicationWillTerminate` で停止しているので、SSE セッションだけ
-    /// ライフサイクル管理から漏れないようにここで揃える。
+    /// Explicitly release the SSE URLSession's connections and internal queue at
+    /// app termination. Other long-lived resources (child processes, embedding
+    /// server, etc.) are stopped in `applicationWillTerminate`, so this handles
+    /// the SSE session here to keep it from slipping through lifecycle
+    /// management.
     nonisolated func shutdown() {
         Self.sseSession.invalidateAndCancel()
     }
@@ -139,10 +148,11 @@ class ChatService: ObservableObject {
         appendUserMessage(sessionID: sessionID, content: message, displayContent: displayContent)
         let turnID = startTurn(sessionID: sessionID)
 
-        // Task 起動より先に isStreaming を立てる。runConversation が走り出すまでの
-        // 隙間で外部 (BenchRunnerService 等) が isStreaming を polling しても
-        // 「未開始」と誤判定しないようにするため。`runConversation` 側でも冒頭で
-        // `isStreaming = true` するが、MainActor 同期下では単に冪等な代入になる。
+        // Set isStreaming before spawning the Task, so that if something external
+        // (BenchRunnerService etc.) polls isStreaming in the gap before
+        // runConversation starts running, it isn't misjudged as "not started".
+        // `runConversation` also sets `isStreaming = true` at its top, but under
+        // MainActor synchronization that's just an idempotent assignment.
         isStreaming = true
         lastError = nil
 
@@ -196,13 +206,14 @@ class ChatService: ObservableObject {
         return turnID
     }
 
-    /// 自分のターンと一致する時だけ cleanup を実行する。キャンセルされた旧ターンの
-    /// defer や、新ターンに切り替わったあとの遅延書き込みが現在の状態を壊さないように
-    /// するためのガード。
+    /// Run cleanup only when it matches my turn. A guard so that a cancelled old
+    /// turn's defer, or a delayed write after switching to a new turn, doesn't
+    /// corrupt the current state.
     private func finishTurn(sessionID: UUID, turnID: UUID) {
-        // dedup テーブルだけは「自分のターンが活きてるか」関係なく必ず掃除する。
-        // キャンセル経由で activeTurnID が nil になった場合でも、その旧 turnID 用
-        // エントリは長寿命会話の度に積み残るとリークになる。
+        // The dedup table alone is always cleaned regardless of "whether my turn
+        // is still alive". Even when activeTurnID became nil via cancellation,
+        // leaving the old turnID's entry behind leaks across every long-lived
+        // conversation.
         toolCallHistory.removeValue(forKey: turnID)
         guard activeTurnID == turnID else { return }
         guard let session = session(id: sessionID) else { return }
@@ -238,21 +249,25 @@ class ChatService: ObservableObject {
         }
     }
 
-    /// 初回ターン完走時に呼ばれる、サイドバー用タイトル生成のディスパッチャ。
+    /// Dispatcher for sidebar title generation, called when the first turn
+    /// completes.
     ///
-    /// 状態遷移は `TitleGenerationState` で管理する。
-    /// - `.done` / `.inFlight` / `.failed` のセッションは即 return (terminal)
-    /// - 補助 LLM が `.running` でないセッションは `.queued` に遷移して保留
-    /// - 起動済みなら `.inFlight` にしてリクエストを発行
+    /// State transitions are managed by `TitleGenerationState`.
+    /// - `.done` / `.inFlight` / `.failed` sessions return immediately (terminal)
+    /// - Sessions whose auxiliary LLM is not `.running` transition to `.queued`
+    ///   and wait
+    /// - If already running, transition to `.inFlight` and issue the request
     ///
-    /// `.failed` は **terminal** にした (codex review observation 5): 失敗後に毎ターン
-    /// 自動再試行されると、補助 LLM が壊れているケースで定期的にリクエストが流れ続け
-    /// て副作用が見えにくい。再試行したいときは `resetTitleGenerationState(sessionID:)`
-    /// で明示的に `.idle` に戻す UI を通る設計にする。
+    /// `.failed` was made **terminal** (codex review observation 5): if it
+    /// auto-retried every turn after a failure, when the auxiliary LLM is broken
+    /// requests would keep flowing periodically and the side effects become hard
+    /// to notice. When you want to retry, go through the UI that explicitly
+    /// resets to `.idle` via `resetTitleGenerationState(sessionID:)`.
     ///
-    /// メインチャットサーバー (port 8080) には**一切**触らない: タイトル生成は
-    /// 補助 LLM サーバー (`AuxiliaryLLMService`) 経由で別プロセス・別ポートで処理
-    /// され、メインチャットの KV cache を汚染しない (codex review M2)。
+    /// Does **not** touch the main chat server (port 8080) at all: title
+    /// generation is handled by a separate process on a separate port via the
+    /// auxiliary LLM server (`AuxiliaryLLMService`), so it doesn't pollute the
+    /// main chat's KV cache (codex review M2).
     func generateSessionTitleIfNeeded(sessionID: UUID) {
         guard let session = session(id: sessionID) else { return }
         switch session.titleGenerationState {
@@ -264,15 +279,16 @@ class ChatService: ObservableObject {
         let trimmed = userContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // 補助 LLM 未起動なら保留 (codex review H2)。起動完了通知を受け取ったら
-        // `backfillQueuedTitles()` が再エントリして実際に発行する。
+        // If the auxiliary LLM isn't running, queue it (codex review H2). When
+        // the startup-complete notification arrives, `backfillQueuedTitles()`
+        // re-enters and actually issues it.
         guard let baseURL = AuxiliaryLLMService.shared.currentBaseURL() else {
             session.titleGenerationState = .queued
             return
         }
         let modelAlias = AuxiliaryLLMService.shared.currentModelAlias()
-        // 同期的に `.inFlight` に上げて、Task が起動するまでの間に
-        // `regenerateSessionTitle` 等で重複ディスパッチされないようにする。
+        // Raise to `.inFlight` synchronously so that, in the gap before the Task
+        // starts, `regenerateSessionTitle` etc. don't dispatch it twice.
         session.titleGenerationState = .inFlight
 
         Task { @MainActor [weak self] in
@@ -285,17 +301,18 @@ class ChatService: ObservableObject {
         }
     }
 
-    /// 補助 LLM サーバーが `.running` に遷移した時に呼ばれる。`.queued` で保留中の
-    /// セッションを **逐次** に拾って実際の生成リクエストを発行する。失敗時は
-    /// `.failed` に落ちるだけで、起動完了するたびに無限リトライしない (`.failed` は
-    /// `generateSessionTitleIfNeeded` の入り口で terminal なので、明示的に
-    /// `resetTitleGenerationState(sessionID:)` で `.idle` に戻されない限り再試行
-    /// されない)。
+    /// Called when the auxiliary LLM server transitions to `.running`. Picks up
+    /// the sessions pending in `.queued` **one at a time** and issues the actual
+    /// generation requests. On failure it merely falls to `.failed` and does not
+    /// retry infinitely each time startup completes (`.failed` is terminal at the
+    /// entry of `generateSessionTitleIfNeeded`, so it isn't retried unless
+    /// explicitly reset to `.idle` via `resetTitleGenerationState(sessionID:)`).
     ///
-    /// 直列化の理由 (codex review observation: backfill burst): llama-server は
-    /// 既定で `--parallel 1` 相当なので、`.queued` が複数溜まっている起動直後に
-    /// 一斉発火するとサーバー側で詰まってタイムアウト / 失敗率が上がる。順次
-    /// `await` でリクエスト完了を待ってから次へ進めることで負荷を平準化する。
+    /// Reason for serialization (codex review observation: backfill burst):
+    /// llama-server defaults to roughly `--parallel 1`, so firing them all at
+    /// once right after startup with multiple `.queued` entries piled up clogs
+    /// the server and raises timeouts / failure rate. Awaiting each request's
+    /// completion before moving to the next levels out the load.
     func backfillQueuedTitles() {
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -303,16 +320,17 @@ class ChatService: ObservableObject {
                 .filter { $0.titleGenerationState == .queued }
                 .map(\.id)
             for sessionID in queuedIDs {
-                // 途中で他経路 (manual regenerate 等) が状態を進めている可能性が
-                // あるので、各 iteration で `.queued` のままか再検査する。
+                // Another path (manual regenerate etc.) may have advanced the
+                // state in the meantime, so re-check that it's still `.queued`
+                // on each iteration.
                 guard let session = self.session(id: sessionID) else { continue }
                 guard session.titleGenerationState == .queued else { continue }
                 guard let firstUser = session.messages.first(where: { $0.role == .user }) else { continue }
                 let userContent = firstUser.displayContent ?? firstUser.content
                 let trimmed = userContent.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
-                // backfill 中にユーザーが補助 LLM を `decline()` する等でサーバーが
-                // 止まる可能性があるので毎回 base URL を再取得する。
+                // The server may stop mid-backfill (e.g. the user `decline()`s
+                // the auxiliary LLM), so re-fetch the base URL each time.
                 guard let baseURL = AuxiliaryLLMService.shared.currentBaseURL() else { return }
                 let modelAlias = AuxiliaryLLMService.shared.currentModelAlias()
                 session.titleGenerationState = .inFlight
@@ -326,16 +344,19 @@ class ChatService: ObservableObject {
         }
     }
 
-    /// 実リクエスト送信と結果反映だけを担う内部 helper。entry-state ガードは
-    /// 呼び出し側で済ませる前提で、`.inFlight` 中に await で suspend する。
+    /// Internal helper that only sends the actual request and reflects the
+    /// result. It assumes the caller has already handled the entry-state guard,
+    /// and suspends with await while `.inFlight`.
     ///
-    /// 失敗時のタイトル扱い (codex review 2 nd pass で「破壊的すぎる」と指摘された
-    /// ため改修):
-    /// - `lastGeneratedTitle` が残っていれば、それを再採用する (= 過去に LLM が
-    ///   付けた綺麗なタイトルが一時的な再生成失敗で消えるのを防ぐ)
-    /// - 一度も成功していないセッションは、初回 user message の `prefix(40)` を
-    ///   フォールバックとして当てる
-    /// 失敗自体は `.failed` 状態 + `SessionRow` 側のバッジで視覚通知される。
+    /// Title handling on failure (revised because codex review's 2nd pass
+    /// flagged it as "too destructive"):
+    /// - If `lastGeneratedTitle` remains, re-adopt it (= prevents a clean title
+    ///   the LLM gave earlier from disappearing due to a transient regeneration
+    ///   failure)
+    /// - For sessions that have never succeeded, fall back to the first user
+    ///   message's `prefix(40)`
+    /// The failure itself is visually signaled by the `.failed` state plus the
+    /// badge on the `SessionRow` side.
     private func executeTitleRequest(
         sessionID: UUID,
         baseURL: URL,
@@ -355,10 +376,10 @@ class ChatService: ObservableObject {
             session.titleGenerationState = .done
         } else {
             if let previous = session.lastGeneratedTitle {
-                // 過去に成功したタイトルがあるならそれに戻す。
+                // If there's a previously successful title, revert to it.
                 session.title = previous
             } else if let firstUser = session.messages.first(where: { $0.role == .user }) {
-                // 一度も成功していないセッションだけ prefix(40) に倒す。
+                // Fall back to prefix(40) only for sessions that never succeeded.
                 let fallback = firstUser.displayContent ?? firstUser.content
                 session.title = String(fallback.prefix(40))
             }
@@ -366,10 +387,11 @@ class ChatService: ObservableObject {
         }
     }
 
-    /// サイドバーの「タイトル再生成」ボタンから呼ばれる手動再生成 API。状態が
-    /// `.done` / `.failed` であっても強制的に `.idle` に戻して再投入する。
-    /// `.inFlight` 中は重複起動を避けるため何もしない (応答が返れば自動で
-    /// `.done` か `.failed` に落ちるので、ユーザーはその後改めて押せる)。
+    /// Manual regeneration API called from the sidebar's "regenerate title"
+    /// button. Even when the state is `.done` / `.failed`, it forcibly resets to
+    /// `.idle` and resubmits. While `.inFlight` it does nothing to avoid a
+    /// duplicate launch (once a response returns it auto-falls to `.done` or
+    /// `.failed`, so the user can press it again afterward).
     func regenerateSessionTitle(sessionID: UUID) {
         guard let session = session(id: sessionID) else { return }
         guard session.titleGenerationState != .inFlight else { return }
@@ -377,34 +399,37 @@ class ChatService: ObservableObject {
         generateSessionTitleIfNeeded(sessionID: sessionID)
     }
 
-    /// `.failed` 状態のセッションに対して、UI からの「もう一度試す」アクション
-    /// 経由で呼ばれる手動リセット API。状態を `.idle` に戻すだけで、再生成は
-    /// 次の `generateSessionTitleIfNeeded(sessionID:)` 呼び出しタイミングで走る。
-    /// `.done` セッションには使わない (タイトル上書きは別 API でやる想定)。
+    /// Manual reset API called via the UI's "try again" action for sessions in
+    /// the `.failed` state. It only resets the state to `.idle`; regeneration
+    /// runs at the next `generateSessionTitleIfNeeded(sessionID:)` call. Not used
+    /// for `.done` sessions (title overwrite is expected to go through a
+    /// separate API).
     func resetTitleGenerationState(sessionID: UUID) {
         guard let session = session(id: sessionID) else { return }
         guard session.titleGenerationState == .failed else { return }
         session.titleGenerationState = .idle
-        // 補助 LLM が稼働中ならその場で再投入、未稼働ならまた `.queued` 経由で
-        // backfill を待つ。
+        // If the auxiliary LLM is running, resubmit on the spot; if not, wait for
+        // backfill again via `.queued`.
         generateSessionTitleIfNeeded(sessionID: sessionID)
     }
 
-    /// 短い単発の `/v1/chat/completions` リクエストでタイトルを 1 行生成する。
-    /// ストリーミングは使わず、`max_tokens` を絞って速く返させる。失敗したら nil。
-    /// メインのチャット用 sseSession とは別の `URLSession.shared` を使うのは、
-    /// サイドバー用の補助呼び出しが SSE 長時間接続のタイムアウト設定を引きずらない
-    /// ようにするため。
+    /// Generates a one-line title with a short single `/v1/chat/completions`
+    /// request. Doesn't use streaming, and limits `max_tokens` to return fast.
+    /// Returns nil on failure. Uses `URLSession.shared`, separate from the main
+    /// chat sseSession, so the sidebar's auxiliary call doesn't drag along the
+    /// SSE long-connection timeout settings.
     private nonisolated static func requestSessionTitle(
         baseURL: URL,
         modelName: String,
         userMessage: String,
-        // sanitize 段で「ユーザー入力をそのまま echo した出力」を弾くために、
-        // 元の入力文字列を渡す (codex review observation: 4B でも format 崩壊が
-        // 残るケースがあり、最終防衛線として入力丸写しを検出する)。
+        // Pass the original input string so the sanitize stage can reject "output
+        // that just echoes the user input" (codex review observation: even 4B
+        // still has lingering format-collapse cases, so verbatim-copy detection
+        // is the last line of defense).
         originalUserMessage: String
     ) async -> String? {
-        // 入力が長すぎると要約コストが膨らむので冒頭だけ渡す。
+        // If the input is too long the summarization cost balloons, so pass only
+        // the beginning.
         let snippet = String(userMessage.prefix(800))
         let systemPrompt = """
         あなたはチャットセッションのタイトル生成器です。
@@ -423,7 +448,7 @@ class ChatService: ObservableObject {
             "stream": false,
             "temperature": 0.2
         ]
-        // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。
+        // CLAUDE.md convention: pin dict key order with `.sortedKeys`.
         guard let bodyData = try? JSONSerialization.data(
             withJSONObject: body,
             options: [.sortedKeys]
@@ -449,29 +474,35 @@ class ChatService: ObservableObject {
         }
     }
 
-    /// LLM が返した文字列を 1 行 / 最大 30 文字 / 余計な記号なしのタイトルに整える。
-    /// 失敗時 (空・format 崩壊・入力丸写し等) は nil を返し、`.failed` 扱いにする。
+    /// Cleans the string the LLM returned into a one-line title of at most 30
+    /// characters with no extraneous symbols. On failure (empty, format
+    /// collapse, verbatim input copy, etc.) returns nil and treats it as
+    /// `.failed`.
     ///
-    /// 4B モデルの実機評価 (2026-05-17) で残った format 崩壊パターンを潰すための
-    /// ガード:
-    /// - 改行を含み、Markdown 見出しや強調記号で始まる出力は format 崩壊扱い
-    /// - `originalUserMessage` のほぼ全体を含む出力は要約失敗 (入力丸写し)
-    /// - system prompt の特徴語 (「タイトル生成器」「チャットボット」「依頼内容」等)
-    ///   を含む出力は prompt 漏洩扱い
+    /// Guards to stamp out the format-collapse patterns that remained in the
+    /// real-device evaluation of the 4B model (2026-05-17):
+    /// - Output that contains a newline and starts with a Markdown heading or
+    ///   emphasis symbol is treated as format collapse
+    /// - Output that contains nearly all of `originalUserMessage` is a
+    ///   summarization failure (verbatim input copy)
+    /// - Output that contains characteristic words from the system prompt
+    ///   ("タイトル生成器", "チャットボット", "依頼内容", etc.) is treated as
+    ///   prompt leakage
     private nonisolated static func sanitizeGeneratedTitle(
         _ raw: String,
         originalUserMessage: String
     ) -> String? {
-        // `<think>...</think>` を吐くモデル向けに reasoning ブロックを除去。
+        // Remove the reasoning block for models that emit `<think>...</think>`.
         var text = raw
         while let openRange = text.range(of: "<think>"),
               let closeRange = text.range(of: "</think>") {
             text.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
         }
 
-        // format 崩壊検出: Markdown 見出しや解説テキスト風の出力は救えない。
-        // 4B 評価 #14 で `## チャットセッションタイトル生成器\n\n...` のような
-        // 出力が観測されたので、複数行 + Markdown 記号で始まるパターンを弾く。
+        // Format-collapse detection: Markdown headings or explanatory-text-like
+        // output can't be salvaged. The 4B evaluation #14 observed output like
+        // `## チャットセッションタイトル生成器\n\n...`, so reject patterns that
+        // are multi-line and start with a Markdown symbol.
         let trimmedRaw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasNewline = trimmedRaw.contains("\n")
         let startsLikeMarkdown = trimmedRaw.hasPrefix("##") ||
@@ -480,17 +511,20 @@ class ChatService: ObservableObject {
             trimmedRaw.hasPrefix("---")
         if hasNewline, startsLikeMarkdown { return nil }
 
-        // system prompt 漏洩検出: 4B/1B 両方で system prompt 由来の特徴語が
-        // 出力に混ざるケースを観測。検出語は system prompt にしか出てこない
-        // 「固有句」だけに絞る (codex review 修正 7): 「チャットボット」「依頼
-        // 内容を」のような一般語をブラックリストに入れると、正当なタイトル
-        // (「チャットボット改善」「依頼内容を整理」など) まで `.failed` に
-        // 落としてしまうため。Markdown 見出し由来の漏洩は上の見出し検出で拾う。
+        // System-prompt leakage detection: observed cases on both 4B/1B where
+        // characteristic words from the system prompt bleed into the output.
+        // Detection words are narrowed to only the "unique phrases" that appear
+        // nowhere but the system prompt (codex review fix 7): putting general
+        // words like "チャットボット" or "依頼内容を" on the blacklist would drop
+        // legitimate titles ("チャットボット改善", "依頼内容を整理", etc.) to
+        // `.failed`. Markdown-heading-derived leakage is caught by the heading
+        // detection above.
         //
-        // さらに codex review 修正 9: marker は bare substring ではなく
-        // **複合条件** で判定する。「タイトル生成器の改善」みたいに正当タイトルの
-        // 一部として出るケースは見逃して OK、「タイトル生成器」単独・先頭一致・
-        // 複数行出力で出てきた場合だけ漏洩扱いにする。
+        // Further codex review fix 9: judge the marker by a **compound
+        // condition**, not a bare substring. Cases where it appears as part of a
+        // legitimate title like "タイトル生成器の改善" are fine to let through;
+        // treat it as leakage only when "タイトル生成器" appears standalone, as a
+        // prefix match, or in multi-line output.
         let promptLeakageMarkers = [
             "タイトル生成器",
             "簡潔な日本語タイトル"
@@ -502,15 +536,15 @@ class ChatService: ObservableObject {
             if isLeakage { return nil }
         }
 
-        // 最初の非空行を採用。
+        // Take the first non-empty line.
         let firstLine = text
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? ""
-        // 前置き・記号類を削る。
+        // Strip leading text and symbols.
         let strip = CharacterSet(charactersIn: "「」『』\"'`*_# 　：:。、.")
         var trimmed = firstLine.trimmingCharacters(in: strip)
-        // 「タイトル: xxx」「Title: xxx」形式の前置きを剥がす。
+        // Strip a "タイトル: xxx" / "Title: xxx" style prefix.
         if let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }),
            trimmed.distance(from: trimmed.startIndex, to: colon) <= 6 {
             trimmed = String(trimmed[trimmed.index(after: colon)...])
@@ -518,10 +552,10 @@ class ChatService: ObservableObject {
         }
         guard !trimmed.isEmpty else { return nil }
 
-        // 入力丸写し検出: 4B/1B 評価 #3 で入力をそのまま echo するケースが
-        // あった。「タイトル候補と入力の重なり / 入力の長さ」が 80% 以上なら
-        // 要約に失敗していると見なす (短い入力は誤判定しやすいので 12 字未満は
-        // skip する)。
+        // Verbatim-input detection: 4B/1B evaluation #3 had cases that echoed the
+        // input as-is. If "overlap between the title candidate and the input /
+        // input length" is 80% or more, regard summarization as failed (short
+        // inputs are easy to misjudge, so skip those under 12 chars).
         let normalizedInput = originalUserMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalizedInput.count >= 12, trimmed.count >= 12 {
             let inputPrefix = String(normalizedInput.prefix(min(trimmed.count, normalizedInput.count)))
@@ -548,10 +582,11 @@ class ChatService: ObservableObject {
     private func systemPrompt(for targets: [ExplorationTarget], mode: SessionMode) -> String {
         var lines: [String] = []
 
-        // Mode 行は冒頭に固定。session 開始後 mode はロックされるので、ここの
-        // 文字列は turn 跨ぎで安定し、prompt cache prefix を破壊しない。
-        // tools[] と説明が一致しないと local LLM が text fallback で未公開
-        // ツールを幻覚しがちなので、capability 説明はここから生成する。
+        // Pin the mode line at the top. The mode is locked after the session
+        // starts, so this string is stable across turns and doesn't break the
+        // prompt cache prefix. If tools[] and the description don't match, the
+        // local LLM tends to hallucinate unadvertised tools via text fallback,
+        // so the capability description is generated from here.
         lines.append("Session mode: \(mode.rawValue.uppercased()) — \(mode.shortDescription)")
         lines.append("")
 
@@ -607,13 +642,15 @@ class ChatService: ObservableObject {
 
         lines.append("Reply to the user concisely in Japanese.")
 
-        // ローカル LLM は学習カットオフで現在日時を知らないので、毎ターン更新される
-        // 日付を末尾に載せておく。冒頭ではなく末尾にしてあるのは llama-server /
-        // mlx_lm.server の prompt cache が「prefix が一致する範囲」だけ再利用される
-        // 性質に合わせるため — 日付を冒頭に置くと日が変わるたびに system prompt
-        // 全体 + 会話履歴がフル prefill される。日粒度にしてあるので prompt cache
-        // は同日中ずっと有効。秒単位の正確な時刻が要るときは `current_datetime`
-        // ツールが返してくれるので、ここではあえて日粒度に丸めてある。
+        // The local LLM doesn't know the current date due to its training
+        // cutoff, so put a date that updates every turn at the end. It's at the
+        // end rather than the start to match how llama-server / mlx_lm.server's
+        // prompt cache only reuses "the range where the prefix matches" — placing
+        // the date at the start would full-prefill the entire system prompt +
+        // conversation history every time the day changes. With day-level
+        // granularity the prompt cache stays valid all day. When second-level
+        // exact time is needed the `current_datetime` tool returns it, so this is
+        // deliberately rounded to day granularity here.
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd EEEE"
@@ -621,11 +658,12 @@ class ChatService: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    /// mode 連動の capability 説明。`tools[]` で渡す実効集合と文言を揃えて、
-    /// local LLM が公開されてないツール名を幻覚するのを抑える。`.explore` で
-    /// あえて「edit / commit はこの session では使えない」と書くのは、
-    /// モデルが過去の知識から `Write` を呼ぼうとした時に系として一貫した
-    /// 拒否理由を提示しやすくするため。
+    /// Mode-linked capability description. Aligns the wording with the effective
+    /// set passed in `tools[]` to suppress the local LLM hallucinating
+    /// unadvertised tool names. In `.explore` it deliberately states "edit /
+    /// commit are unavailable in this session" so the system can present a
+    /// consistent rejection reason when the model tries to call `Write` from its
+    /// prior knowledge.
     private func capabilitySummary(for mode: SessionMode) -> String {
         switch mode {
         case .explore:
@@ -683,58 +721,68 @@ class ChatService: ObservableObject {
         }
     }
 
-    /// turn スコープの preassembly テキスト (Global Context + Code Auto-RAG) を
-    /// 「**直近の user message の `payloadContentOverride` に prepend した形**」で
-    /// session.messages に保存する。旧実装 (`appendPreassemblyMessage`) は新規
-    /// system message を index 1 に挿入→ターン終了で削除する方式だったが、
-    /// この方式だとターンが新しくなる度にトークン位置 970 (= system プロンプト
-    /// 末尾) 以降が全部シフトして llama.cpp の KV cache が pos=970 のチェック
-    /// ポイントより先を捨て、結果ターン 2 開始時に履歴 30K トークンを再評価して
-    /// TTFT が 3 分超のスパイクを起こしていた (実測)。
-    /// 新方式は preassembly を発生 turn の user msg にバインドして以後不変に
-    /// する: 過去ターンの user msg は `payloadContentOverride` を持ったまま履歴
-    /// に居座り続けるので、cache prefix が安定し、新ターンの再評価範囲は
-    /// 「新 user msg + 新 preassembly」の数百トークンだけで済む。
-    /// 履歴に古い検索結果が残るが、過去 user msg に紐付くので「過去の質問専用の
-    /// 文脈」として LLM が解釈でき、system 指示として居座る (旧実装) より安全。
-    /// preassembly が `nil` / 空 / session 不在 / user msg が存在しないケースでは
-    /// 何もしない。
+    /// Stores the turn-scoped preassembly text (Global Context + Code Auto-RAG)
+    /// into session.messages "**prepended to the most recent user message's
+    /// `payloadContentOverride`**". The old implementation
+    /// (`appendPreassemblyMessage`) inserted a new system message at index 1 and
+    /// removed it at turn end, but with that approach every new turn shifted all
+    /// token positions after 970 (= end of the system prompt), so llama.cpp's KV
+    /// cache discarded everything past the pos=970 checkpoint, and as a result
+    /// re-evaluated 30K tokens of history at the start of turn 2, causing TTFT
+    /// spikes over 3 minutes (measured).
+    /// The new approach binds preassembly to the user msg of the turn it
+    /// occurred in and keeps it immutable thereafter: past turns' user msgs stay
+    /// in history retaining their `payloadContentOverride`, so the cache prefix
+    /// is stable and a new turn's re-evaluation range is just the few hundred
+    /// tokens of "new user msg + new preassembly".
+    /// Old search results remain in history, but since they're tied to a past
+    /// user msg the LLM interprets them as "context specific to a past question",
+    /// which is safer than staying as a system instruction (the old approach).
+    /// Does nothing when preassembly is `nil` / empty / the session is absent /
+    /// no user msg exists.
     private func applyPreassemblyToLastUser(sessionID: UUID, text: String?) {
         guard let text, !text.isEmpty else { return }
         guard let session = session(id: sessionID) else { return }
         guard let userMsg = session.messages.last(where: { $0.role == .user }) else { return }
-        // 既に override が付いてる場合は冪等にしたいので上書き前にスキップ。
-        // 同じ turn 内で 2 回以上 build されると先頭に重複挿入される事故を防ぐ。
+        // If an override is already set, skip before overwriting to stay
+        // idempotent. Prevents the accident of duplicate prepending when build
+        // runs two or more times within the same turn.
         if userMsg.payloadContentOverride != nil { return }
         let wrapped = "[TURN-LOCAL CONTEXT]\n\(text)\n[END CONTEXT]\n\n\(userMsg.content)"
         userMsg.payloadContentOverride = wrapped
     }
 
-    /// 指定 ID の message を `session.messages` から取り除く汎用ヘルパー。
-    /// 旧 preassembly 削除パスは `applyPreassemblyToLastUser` の永続化方式に
-    /// 移行したので不要になったが、`emptyResponseNudge` の turn 終了 cleanup
-    /// など他の turn-scoped message 削除でまだ使う。
+    /// Generic helper that removes the message with the given ID from
+    /// `session.messages`. The old preassembly removal path became unnecessary
+    /// after migrating to `applyPreassemblyToLastUser`'s persistence approach,
+    /// but this is still used by other turn-scoped message removals such as the
+    /// `emptyResponseNudge` turn-end cleanup.
     private func removeMessage(sessionID: UUID, messageID: UUID) {
         guard let session = session(id: sessionID) else { return }
         session.messages.removeAll { $0.id == messageID }
     }
 
-    /// 「直前のラウンドで空応答 (`finish_reason: stop` + content="") が返ってきて、
-    /// その前に少なくとも 1 つの tool 実行があった」場合の自動 1 回リトライで使う、
-    /// turn スコープの nudge message。役割は「空応答=やめろ」というモデル誤解
-    /// を矯正することで、「最終回答を書く / もう 1 つ tool を呼ぶ」のどちらかを促す。
-    /// 配置は session.messages の **末尾** (= 直近 tool 結果の直後)。これで
-    /// `buildPayloadMessages(messages: ...dropLast())` で次の assistant placeholder を
-    /// drop した payload に nudge が末尾として残り、強い直近指示として効く。
-    /// turn 終了 defer で必ず削除する (preassembly と同じ寿命管理)。
+    /// Turn-scoped nudge message used for the single automatic retry when "the
+    /// previous round returned an empty response (`finish_reason: stop` +
+    /// content="") and there was at least one tool execution before it". Its
+    /// role is to correct the model's misunderstanding of "empty response =
+    /// stop", nudging it to either write a final answer or call one more tool.
+    /// Placed at the **end** of session.messages (= right after the most recent
+    /// tool result). This way, in the payload from
+    /// `buildPayloadMessages(messages: ...dropLast())` that drops the next
+    /// assistant placeholder, the nudge remains as the last element and acts as a
+    /// strong recency instruction. Always removed in the turn-end defer (same
+    /// lifetime management as preassembly).
     ///
-    /// 保存 role は `.system` (UI が messagesArea で自動 hide する) のままだが、
-    /// `transportRoleOverride = .user` を付けて payload では user role で送る。
-    /// 経緯: 過去セッション (2026-05-04) で system role の nudge では復帰せず、
-    /// ユーザーが手動で「続けて」と user message を送ったら継続成功した。仮説は
-    /// 「system 末尾は『もう完了モード』のローカル LLM に弱く、user role の方が
-    /// 『会話継続』として強いシグナルになる」。文面は「同一タスク継続 / 新
-    /// タスクではない / 文面を表に出すな」を明示する形にしている。
+    /// The stored role stays `.system` (the UI auto-hides it in messagesArea),
+    /// but `transportRoleOverride = .user` is attached so it's sent with the user
+    /// role in the payload. History: in a past session (2026-05-04) a
+    /// system-role nudge didn't recover, but when the user manually sent a
+    /// "continue" user message it succeeded. The hypothesis is "a system message
+    /// at the end is weak against a local LLM already in 'done mode', while the
+    /// user role is a stronger 'continue the conversation' signal". The wording
+    /// is shaped to explicitly state "continue the same task / not a new task /
+    /// don't surface this text".
     private func appendEmptyResponseNudge(sessionID: UUID) -> UUID? {
         guard let session = session(id: sessionID) else { return nil }
         let id = UUID()
@@ -754,11 +802,12 @@ class ChatService: ObservableObject {
         return id
     }
 
-    /// 新しい assistant プレースホルダ message を末尾に追加し、その class 参照を
-    /// 返す。ストリーミング中の token append (`message.content += text`) を呼び出し
-    /// 側が直接 ref に対して行えるようにすることで、flush ごとに
-    /// `messages.firstIndex(where:)` で履歴全体を線形探索するコストを排除する。
-    /// 履歴件数が増えるほど顕著になっていた flush per-call の O(N) を O(1) に。
+    /// Appends a new assistant placeholder message at the end and returns its
+    /// class reference. By letting the caller do token append during streaming
+    /// (`message.content += text`) directly against the ref, this eliminates the
+    /// cost of linearly scanning the entire history with
+    /// `messages.firstIndex(where:)` on every flush. Turns the per-call O(N)
+    /// flush — which got worse as the history count grew — into O(1).
     @discardableResult
     private func appendAssistantPlaceholder(sessionID: UUID) -> ChatMessage? {
         guard let session = session(id: sessionID) else { return nil }
@@ -867,9 +916,10 @@ class ChatService: ObservableObject {
         var argsJSON = "{}"
         let argsValue = dict["arguments"] ?? dict["parameters"] ?? dict["args"] ?? nestedFunction?["arguments"]
         if let argsDict = argsValue as? [String: Any] {
-            // CLAUDE.md 規約: JSONSerialization は必ず `.sortedKeys`。同じ引数
-            // でもキー順が揺れると `assistant.toolCalls[].arguments` の履歴
-            // bytes が turn 跨ぎで安定せず、prompt cache prefix を壊す。
+            // CLAUDE.md convention: JSONSerialization must always use
+            // `.sortedKeys`. If key order varies for the same arguments, the
+            // `assistant.toolCalls[].arguments` history bytes aren't stable
+            // across turns and break the prompt cache prefix.
             if let data = try? JSONSerialization.data(withJSONObject: argsDict, options: [.sortedKeys]),
                let str = String(data: data, encoding: .utf8) {
                 argsJSON = str
@@ -897,12 +947,13 @@ class ChatService: ObservableObject {
         modelName: String,
         targets: [ExplorationTarget]
     ) async {
-        // 早期キャンセル race のガード: send() で `isStreaming = true` + spawn Task を
-        // 立てた直後、Task が走り出す前に `cancelStreaming()` が呼ばれると
-        // `activeTurnID` は nil にされ `isStreaming` は false に落ちる。そのまま
-        // ここに来ると state を再点灯してしまうが、defer の `activeTurnID == turnID`
-        // ガードで `isStreaming = false` に戻せず張り付く。早期 return で state を
-        // 触らずに抜ける。
+        // Guard against the early-cancel race: if `cancelStreaming()` is called
+        // right after send() set `isStreaming = true` + spawned the Task but
+        // before the Task starts running, `activeTurnID` is set to nil and
+        // `isStreaming` falls to false. Coming here as-is would re-light the
+        // state, but the defer's `activeTurnID == turnID` guard can't reset
+        // `isStreaming = false` and it sticks. Early-return to leave without
+        // touching state.
         guard activeTurnID == turnID else { return }
         isStreaming = true
         lastError = nil
@@ -911,45 +962,51 @@ class ChatService: ObservableObject {
         let configuredMaxToolRounds = maxToolRounds
         var rounds = 0
         var lastFinalAnswer = ""
-        // 既定値は cancelled。各 return 経路 / ループ末尾で適切な値に上書きしてから
-        // return / 抜ける。defer はこの最終値を turn_summary に流す。
+        // Default is cancelled. Each return path / loop end overwrites it with
+        // the appropriate value before returning / exiting. The defer feeds this
+        // final value into turn_summary.
         var exitReason: AgentMetricsLogger.TurnExitReason = .cancelled
-        // 最後の streamOnce が返した finish_reason を保持して turn_summary に出す。
+        // Holds the finish_reason the last streamOnce returned, for turn_summary.
         var lastFinishReason: String?
-        // ターン中に少なくとも 1 つツールを実行したか。empty_response 自動
-        // リトライの発火条件「直前に tool 実行あり」の判定用。完全に空の対話
-        // (ユーザーが挨拶しただけ) で空応答が来てもリトライしないように。
+        // Whether at least one tool ran during the turn. Used to judge the
+        // empty_response auto-retry firing condition "there was a tool execution
+        // just before". So that a completely empty dialogue (the user just said
+        // hello) doesn't retry even if an empty response comes back.
         var ranAnyToolThisTurn = false
-        // empty_response 自動リトライの発火回数。1 回だけ許可、それ以降は通常の
-        // empty_response 経路に落とす (無限ループ防止)。
+        // Number of empty_response auto-retry firings. Allowed only once; beyond
+        // that, fall to the normal empty_response path (infinite-loop
+        // prevention).
         var emptyResponseRetries = 0
-        // empty_response リトライ用の nudge system message ID。ターン終了 defer で
-        // 必ず削除して履歴を汚さない。
+        // The nudge system message ID for empty_response retry. Always removed in
+        // the turn-end defer so it doesn't pollute history.
         var emptyResponseNudgeID: UUID?
-        // auto-retry の per-turn event log。発火・復帰投影・JSONL 出力のソース。
-        // 配列で持つのは将来 retry 上限を増やしたときの余地確保 (現状は max 1 件)。
+        // Per-turn event log for auto-retry. The source for firing, recovery
+        // projection, and JSONL output. Held as an array to leave room for a
+        // future increase of the retry limit (currently max 1).
         var autoRetryEvents: [AutoRetryEvent] = []
-        // 「いま発火中で、まだ outcome が確定してない」event の ID。
-        // 復帰側 assistant が新しく作られるたびに recoveryMetadata を移送、
-        // turn 終了時 (defer) に exitReason から outcome を確定させて JSONL に落とす。
+        // ID of the event that is "currently firing and whose outcome isn't yet
+        // determined". Each time the recovery-side assistant is newly created,
+        // recoveryMetadata is transferred; at turn end (defer) the outcome is
+        // determined from exitReason and dropped to JSONL.
         var pendingRetryEventID: UUID?
         defer {
-            // 自分のターンが活きてる時だけ isStreaming を落とす。
-            // キャンセル直後に新ターンが開始されてた場合、旧 defer が
-            // `isStreaming = false` で新ターンを誤って止めるのを防ぐ。
+            // Drop isStreaming only while my turn is still alive. Prevents the old
+            // defer from mistakenly stopping a new turn via `isStreaming = false`
+            // when a new turn started right after a cancellation.
             if activeTurnID == turnID {
                 isStreaming = false
             }
             finishTurn(sessionID: sessionID, turnID: turnID)
-            // empty_response リトライ用 nudge を最後に必ず削除。次の turn に
-            // 持ち越さないため。
+            // Always remove the empty_response retry nudge at the end so it isn't
+            // carried over to the next turn.
             if let id = emptyResponseNudgeID {
                 removeMessage(sessionID: sessionID, messageID: id)
             }
-            // 未解決の auto-retry event を exitReason から確定させて JSONL に落とす。
-            // recoveryMetadata は projection 時点 (placeholder 作成時) に既に
-            // assistant に貼られてるが、その時点で outcome は nil。ここで確定値で
-            // 入れ直して、UI/transcript export 側からも outcome を読めるようにする。
+            // Determine any unresolved auto-retry event from exitReason and drop
+            // it to JSONL. recoveryMetadata was already attached to the assistant
+            // at projection time (placeholder creation), but the outcome was nil
+            // then. Re-insert it here with the determined value so the
+            // UI/transcript-export side can read the outcome too.
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }) {
                 let outcome: AutoRetryOutcome = {
@@ -963,9 +1020,10 @@ class ChatService: ObservableObject {
                 }()
                 autoRetryEvents[idx].outcome = outcome
                 let event = autoRetryEvents[idx]
-                // 紐づいた assistant がまだ session.messages に残ってれば、outcome
-                // 入りの metadata に置き換える。projection 時点では nil だった
-                // outcome がここで確定値で埋まる。
+                // If the associated assistant still remains in session.messages,
+                // replace it with metadata that includes the outcome. The
+                // outcome that was nil at projection time is filled in here with
+                // the determined value.
                 if let resolvedID = event.resolvedAssistantID,
                    let assistant = session(id: sessionID)?.messages.first(where: { $0.id == resolvedID }) {
                     assistant.recoveryMetadata = RecoveryMetadata(
@@ -974,10 +1032,10 @@ class ChatService: ObservableObject {
                         outcome: outcome
                     )
                 }
-                // `resolvedRound` は nil のまま渡す: cancel/maxRounds で復帰
-                // round が始まる前に終わったケースを「未開始」として JSONL に
-                // 残し、`turn_id` を共有する `rounds` 補完で時系列が 1 round
-                // ずれないようにする。
+                // Pass `resolvedRound` as nil: leave the case where it ended
+                // before the recovery round began (cancel/maxRounds) in JSONL as
+                // "not started", so the `rounds` interpolation that shares
+                // `turn_id` doesn't shift the timeline by one round.
                 AgentMetricsLogger.shared.logEmptyResponseAutoRetryResolved(
                     turnID: turnID,
                     retryEventID: event.id,
@@ -989,8 +1047,9 @@ class ChatService: ObservableObject {
                 )
                 pendingRetryEventID = nil
             }
-            // 計測: 完了/中断のいずれの経路でもターン要約を必ず吐く。
-            // `displayedTotalContext` は LLM 側の usage 報告に基づく最新値。
+            // Measurement: always emit a turn summary on either the
+            // completion or interruption path. `displayedTotalContext` is the
+            // latest value based on the LLM side's usage report.
             let totalInputChars = session(id: sessionID)
                 .map { $0.messages.reduce(0) { $0 + $1.content.count } } ?? 0
             AgentMetricsLogger.shared.logTurnSummary(
@@ -1005,27 +1064,33 @@ class ChatService: ObservableObject {
                 elapsedSeconds: Date().timeIntervalSince(turnStart)
             )
 
-            // 初回 assistant 応答が確定したタイミングで、サイドバー用のセッション
-            // タイトルを LLM に短く要約させる。タイトル生成は `AuxiliaryLLMService`
-            // (port 8082-8090 で動く別プロセス) 経由なので、メインチャットの
-            // KV cache には一切触らない (codex review M2)。
-            // 補助 LLM が未起動 / 未有効化なら `.queued` で保留され、起動完了通知
-            // (`backfillQueuedTitles`) で後追い生成される (codex review H2)。
+            // When the first assistant response is finalized, have the LLM
+            // briefly summarize the sidebar session title. Title generation goes
+            // through `AuxiliaryLLMService` (a separate process running on ports
+            // 8082-8090), so it doesn't touch the main chat's KV cache at all
+            // (codex review M2). If the auxiliary LLM isn't running / not
+            // enabled, it's queued in `.queued` and retroactively generated on
+            // the startup-complete notification (`backfillQueuedTitles`) (codex
+            // review H2).
             if !lastFinalAnswer.isEmpty {
                 generateSessionTitleIfNeeded(sessionID: sessionID)
             }
         }
 
-        // 「直近 user msg に既に payloadContentOverride が付いてる」=「前 turn
-        // で preassembly が実際に注入された後の継続 turn」のケースでは再構築を
-        // skip する。再構築しても override 冪等ガードで上書きされず embedding/
-        // search コストだけ払って結果を捨てるので、build 自体やめる。
-        // 注: 「継続 turn かどうか」と「override 済みかどうか」は完全一致しない:
-        // 前 turn で preassembly が空だった (= targets 未選択 / Auto-RAG 無効
-        // 等) 場合、override は nil のまま継続し、ここで再構築が走る。これは
-        // 正しい挙動 (前回空だった原因が解消してれば今回は load する) なので
-        // skip ではなく build する。
-        // 新しい preassembly が欲しい場合はユーザーが新規 user msg を送る経路。
+        // In the case "the most recent user msg already has
+        // payloadContentOverride" = "a continuation turn after preassembly was
+        // actually injected in the previous turn", skip rebuilding. Even if
+        // rebuilt, the override idempotency guard prevents overwrite, so it would
+        // only pay the embedding/search cost and throw the result away — so don't
+        // build at all.
+        // Note: "whether it's a continuation turn" and "whether override is
+        // already set" don't fully coincide: if preassembly was empty in the
+        // previous turn (= no targets selected / Auto-RAG disabled etc.), the
+        // override continues as nil and a rebuild runs here. That's correct
+        // behavior (if the reason it was empty last time is resolved, load it
+        // this time), so build rather than skip.
+        // The path for wanting new preassembly is when the user sends a new user
+        // msg.
         let alreadyHasOverride: Bool = {
             guard let session = session(id: sessionID),
                   let userMsg = session.messages.last(where: { $0.role == .user })
@@ -1035,18 +1100,20 @@ class ChatService: ObservableObject {
             return userMsg.payloadContentOverride != nil
         }()
 
-        // CLAUDE.md / AGENTS.md など Global Context の関連チャンクを最新ユーザー
-        // 発話に対して引いて、この turn だけ system prompt として追加する。
-        // 関係ないクエリでは何も注入されないので ctx を消費しない。
+        // Pull related chunks of Global Context (CLAUDE.md / AGENTS.md etc.)
+        // against the latest user utterance and add them as a system prompt for
+        // this turn only. For unrelated queries nothing is injected, so it
+        // doesn't consume ctx.
         let preassembled: PreassemblyResult = alreadyHasOverride
             ? PreassemblyResult(text: nil, contexts: [])
             : await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
         let globalPreassembly = preassembled.text
         let preassemblyContexts = preassembled.contexts
 
-        // コード Auto-RAG: SemanticIndexService から関連コードチャンクを
-        // 引いて来て system message として注入。LLM がツールで探索する手数を減らす
-        // のが狙い。`enableCodeAutoRAG` が off / index 不在 / target 未選択なら nil。
+        // Code Auto-RAG: pull related code chunks from
+        // SemanticIndexService and inject them as a system message. The aim is to
+        // reduce the number of steps the LLM spends exploring with tools. nil if
+        // `enableCodeAutoRAG` is off / no index / no targets selected.
         let codeAutoRAG = alreadyHasOverride
             ? nil
             : await buildCodeAutoRAGPreassembly(
@@ -1055,9 +1122,10 @@ class ChatService: ObservableObject {
                 targets: targets
             )
 
-        // 2 系統の preassembly テキストを結合して 1 つの system message として
-        // 流す。順序は CLAUDE.md/AGENTS.md の指示書 → コード本体、で「ルール →
-        // 具体例」の流れになる。両方 nil なら preassembly 自体送らない。
+        // Combine the two streams of preassembly text into a single system
+        // message. The order is CLAUDE.md/AGENTS.md instructions → code body,
+        // giving a "rules → concrete examples" flow. If both are nil, don't send
+        // preassembly at all.
         let preassembly: String?
         switch (globalPreassembly, codeAutoRAG) {
         case let (lhs?, rhs?):
@@ -1070,30 +1138,33 @@ class ChatService: ObservableObject {
             preassembly = nil
         }
 
-        // セッションの権限モードはここで snapshot する。turn 跨ぎで mode が変わら
-        // ない前提 (`ChatView` 側で最初の user msg 以降は picker を disable) なので、
-        // 1 turn の実効ツール集合と system prompt は完全に固定される。
+        // Snapshot the session's permission mode here. It assumes the mode
+        // doesn't change across turns (the `ChatView` side disables the picker
+        // after the first user msg), so one turn's effective tool set and system
+        // prompt are completely fixed.
         let sessionMode: SessionMode = session(id: sessionID)?.mode ?? .explore
 
-        // 探索対象の有無に関わらず system prompt を常に作る (現在日時 / mode 行を
-        // 載せるため)。
+        // Always build the system prompt regardless of whether exploration
+        // targets exist (to include the current date / mode line).
         ensureSystemPrompt(sessionID: sessionID, targets: targets, mode: sessionMode)
 
-        // preassembly は「**直近の user message の `payloadContentOverride` に
-        // prepend した形**」で永続化する。`buildPayloadMessages` が override を
-        // 優先して payload に乗せるので、全 round の送信に自然に含まれる。
-        // 旧実装 (system message を index 1 に挿入→ターン終了で削除) は新ターン
-        // 毎にトークン位置がシフトして KV cache prefix を破壊し、3 分超の
-        // TTFT スパイクを引き起こしていた。新方式は user msg にバインドして
-        // 以後不変なので、ターン跨ぎでも prefix が保たれ cache が生きる。
+        // Persist preassembly "**prepended to the most recent user message's
+        // `payloadContentOverride`**". `buildPayloadMessages` prefers the
+        // override when building the payload, so it's naturally included in every
+        // round's send. The old implementation (insert a system message at index
+        // 1 → remove at turn end) shifted token positions every new turn,
+        // breaking the KV cache prefix and causing TTFT spikes over 3 minutes.
+        // The new approach binds to the user msg and is immutable thereafter, so
+        // the prefix is preserved across turns and the cache stays alive.
         applyPreassemblyToLastUser(sessionID: sessionID, text: preassembly)
 
-        // current_datetime のような「対象に依存しない」ツールは常時 expose する。
+        // Always expose "target-independent" tools like current_datetime.
         var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
         let alwaysOnNames: Set<String> = Set(
             BuiltinToolProvider.alwaysOnTools.map(\.name)
         )
-        // 公開する MCP ツール名を後段の allowlist で使うために蓄積する。
+        // Accumulate the advertised MCP tool names for use by the later
+        // allowlist.
         var advertisedMCPNames: Set<String> = []
         let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
             && EmbeddingServerService.shared.status == .running
@@ -1113,15 +1184,15 @@ class ChatService: ObservableObject {
             }
             if client.isInitialized, !client.tools.isEmpty {
                 let builtinNames = Set(BuiltinToolProvider.tools.map(\.name))
-                // MCP ツールは出自不明 (read-only / write-only どちらか保証
-                // できない) ので `.command` モード以外では公開しない。`.explore`
-                // / `.edit` で公開すると、モードが約束した境界を MCP 経由で
-                // 越えられてしまう。
+                // MCP tools are of unknown origin (can't guarantee read-only vs
+                // write-only), so don't advertise them outside `.command` mode.
+                // Advertising them in `.explore` / `.edit` would let the boundary
+                // the mode promised be crossed via MCP.
                 if sessionMode == .command {
-                    // function name で stable sort してから append する。MCP
-                    // server 側の `tools/list` 返却順は仕様で定まっておらず、
-                    // 接続のたびに揺れると `tools[]` 配列の bytes が変わって
-                    // llama.cpp の prompt cache prefix が壊れる。
+                    // Stable-sort by function name before appending. The MCP
+                    // server's `tools/list` return order isn't fixed by spec, and
+                    // if it varies on each connection the `tools[]` array bytes
+                    // change and break llama.cpp's prompt cache prefix.
                     let mcpDefs = client.openAIToolDefinitions()
                         .filter { def in
                             guard let function = def["function"] as? [String: Any],
@@ -1145,8 +1216,8 @@ class ChatService: ObservableObject {
             }
         }
 
-        // Mode フィルタ: `.explore` / `.edit` / `.command` で許される builtin
-        // 集合に絞る。always-on (`current_datetime`) は mode に関わらず通す。
+        // Mode filter: narrow to the builtin set allowed in `.explore` / `.edit`
+        // / `.command`. always-on (`current_datetime`) passes regardless of mode.
         let modeAllowedBuiltin = BuiltinToolProvider.allowedBuiltinNames(
             in: sessionMode,
             semanticSearchEnabled: semanticEnabled
@@ -1159,15 +1230,17 @@ class ChatService: ObservableObject {
             if BuiltinToolProvider.handles(name) {
                 return modeAllowedBuiltin.contains(name)
             }
-            // MCP は advertisedMCPNames に既に積んだ集合だけ通す
-            // (上の `.command` ガードで弾けてれば空集合)。
+            // For MCP, pass only the set already accumulated into
+            // advertisedMCPNames (empty set if the `.command` guard above
+            // rejected it).
             return advertisedMCPNames.contains(name)
         }
 
-        // PoC #1: tool_benchmark_mode に応じて `tools[]` を更に絞る。動的ツール
-        // ロードを入れる前に「ツール定義の総量が first-token latency に効いて
-        // いるか」を確かめるための一時スイッチ。`.full` は本番動作、それ以外は
-        // チャットの動作が壊れる前提で TTFT サンプル取得にだけ使う。
+        // PoC #1: further narrow `tools[]` according to tool_benchmark_mode. A
+        // temporary switch to verify "whether the total volume of tool
+        // definitions affects first-token latency" before introducing dynamic
+        // tool loading. `.full` is production behavior; the others are used only
+        // to gather TTFT samples, on the premise that chat behavior breaks.
         let benchmarkMode = AppSettingsService.shared.settings.toolBenchmarkMode
         if benchmarkMode != .full {
             let allowed: Set<String> = {
@@ -1197,11 +1270,12 @@ class ChatService: ObservableObject {
             }
         }
 
-        // この turn で公開するツール名集合。`executeToolCalls` / text fallback
-        // 経路で「この turn では公開してないツール」をモデルが幻覚した場合に
-        // dispatch 前で reject するための allowlist として使う。これがモード
-        // 境界の本丸 (= ツール名を tools[] から外すだけでは text fallback で
-        // 幻覚されてすり抜けるので、実行時に名前で弾く)。
+        // The set of tool names advertised in this turn. Used as the allowlist to
+        // reject before dispatch when the model hallucinates "a tool not
+        // advertised in this turn" via the `executeToolCalls` / text-fallback
+        // path. This is the heart of the mode boundary (= merely removing a tool
+        // name from tools[] lets it slip through via text-fallback
+        // hallucination, so reject by name at execution time).
         let advertisedToolNames: Set<String> = Set(
             definitions.compactMap { def -> String? in
                 guard let function = def["function"] as? [String: Any] else { return nil }
@@ -1224,19 +1298,22 @@ class ChatService: ObservableObject {
                 return
             }
             let assistantID = assistantMessage.id
-            // 最初のラウンドの assistant にだけ preassembly チップ用の参照を付ける。
-            // ツール継続ラウンドにも付けると会話ビューが冗長になるため。
+            // Attach the preassembly chip reference only to the first round's
+            // assistant. Attaching it to tool-continuation rounds too would make
+            // the conversation view verbose.
             if rounds == 1, !preassemblyContexts.isEmpty {
                 assistantMessage.preassemblyContexts = preassemblyContexts
             }
 
-            // auto-retry の recovery バッジは「retry 直後の placeholder」に **1 度
-            // だけ** 付ける。続く tool-call ラウンドや final answer は通常の会話
-            // フローなので、バッジが移動 / 増殖しないように `resolvedAssistantID`
-            // が未設定の時だけ projection する。これで 1 turn の中に必ず 1 個の
-            // assistant にだけ recoveryMetadata が乗る形になる。
-            // (以前は毎 round で前から剥がして新に貼り直してたが、ユーザー報告で
-            //  「retry 以降の全 assistant にバッジが出続ける」現象が出たので簡素化)
+            // Attach the auto-retry recovery badge to "the placeholder right
+            // after retry" **only once**. Subsequent tool-call rounds and the
+            // final answer are normal conversation flow, so project only when
+            // `resolvedAssistantID` is unset, to keep the badge from moving /
+            // multiplying. This way exactly one assistant within a turn carries
+            // recoveryMetadata.
+            // (Previously it was stripped from the front and re-attached every
+            //  round, but simplified after a user report of "the badge keeps
+            //  showing on all assistants after retry".)
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
                autoRetryEvents[idx].resolvedAssistantID == nil {
@@ -1250,15 +1327,17 @@ class ChatService: ObservableObject {
                 autoRetryEvents[idx].resolvedRound = rounds
             }
 
-            // この round で nudge が payload に含まれるかどうかを保存しておく。
-            // streamOnce の後で「nudge は仕事を終えた」ので即座に削除する。
-            // defer 削除だけだと retry round が tool call を選んだ場合に nudge
-            // が turn 中ずっと居残って恒久 instruction 化してしまう。
+            // Record whether the nudge is included in this round's payload. After
+            // streamOnce, "the nudge has done its job" so remove it immediately.
+            // With defer removal alone, if the retry round chose a tool call the
+            // nudge would linger throughout the turn and become a permanent
+            // instruction.
             let nudgeWasPresent = emptyResponseNudgeID != nil
 
-            // preassembly は session.messages に turn スコープの system message
-            // として既に挿入済みなので、streamOnce には渡さない (=nil)。
-            // buildPayloadMessages が session.messages を変換する時に自然に拾う。
+            // preassembly is already inserted into session.messages as a
+            // turn-scoped system message, so it's not passed to streamOnce
+            // (=nil). buildPayloadMessages naturally picks it up when converting
+            // session.messages.
             let result = await streamOnce(
                 sessionID: sessionID,
                 turnID: turnID,
@@ -1269,26 +1348,29 @@ class ChatService: ObservableObject {
                 modelName: modelName,
                 toolDefinitions: toolDefinitions
             )
-            // round-local の finish_reason。retry 判定はこの round の値だけを見る
-            // (前 round の "stop" が居残って誤発火するのを防ぐ)。turn_summary 用の
-            // `lastFinishReason` は rolling-last-non-nil で維持する。
+            // Round-local finish_reason. The retry judgment looks only at this
+            // round's value (prevents a previous round's "stop" from lingering
+            // and misfiring). The `lastFinishReason` for turn_summary is
+            // maintained as rolling-last-non-nil.
             let currentRoundFinishReason = result.finishReason
             if let reason = currentRoundFinishReason {
                 lastFinishReason = reason
             }
 
-            // nudge は payload に乗ってこの round の出力を矯正する役目を終えた。
-            // 後続 round に居残らせない。
+            // The nudge rode in the payload and has finished its role of
+            // correcting this round's output. Don't let it linger into
+            // subsequent rounds.
             if nudgeWasPresent, let id = emptyResponseNudgeID {
                 removeMessage(sessionID: sessionID, messageID: id)
                 emptyResponseNudgeID = nil
             }
 
-            // retry が pending の状態でこの round が「何かしら出力できた」(=
-            // non-empty content か tool_calls あり) なら retryRecovered を立てる。
-            // outcome (turn 全体の終了経路) と独立に「retry 自身は機能したか」を
-            // 集計できるようにするため、ここで早めに反映しておく。max_rounds で
-            // 抜けたケースでも retry は復帰してたかを後段で判別できる。
+            // If a retry is pending and this round "produced something" (=
+            // non-empty content or tool_calls present), set retryRecovered.
+            // Reflect it early here so "whether the retry itself worked" can be
+            // aggregated independently of the outcome (the turn's overall exit
+            // path). Even in cases that exit via max_rounds, the later stage can
+            // tell whether the retry had recovered.
             if let eventID = pendingRetryEventID,
                let idx = autoRetryEvents.firstIndex(where: { $0.id == eventID }),
                !autoRetryEvents[idx].retryRecovered {
@@ -1302,9 +1384,10 @@ class ChatService: ObservableObject {
 
             if assistantMessage.completedAt == nil {
                 assistantMessage.completedAt = Date()
-                // Markdown 解析をバックグラウンドで先回りキャッシュ。ユーザーが
-                // 履歴を上にスクロールして久しぶりにこの行が realize された時、
-                // 同期 parse / AttributedString 構築が走らないようにする。
+                // Pre-cache Markdown parsing in the background. So that no
+                // synchronous parse / AttributedString construction runs when the
+                // user scrolls up in history and this line is realized again
+                // after a while.
                 MarkdownText.prewarm(content: assistantMessage.content)
             }
 
@@ -1326,21 +1409,24 @@ class ChatService: ObservableObject {
             }
 
             if calls.isEmpty {
-                // `\n` だけ返るような whitespace-only の応答も「実質空」として扱う。
-                // 単純な `.isEmpty` だと final_answer 経路に流れて `final_answer_chars`
-                // が小さい異常 turn として観察しづらくなる。
+                // Treat a whitespace-only response like just `\n` as "effectively
+                // empty" too. With a plain `.isEmpty` it would flow into the
+                // final_answer path and become hard to observe as an anomalous
+                // turn with small `final_answer_chars`.
                 let assistantContentEmpty = assistantMessage.content
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                // 自動リトライ条件:
-                //   - content が空 (whitespace のみも含む)
-                //   - 直前に少なくとも 1 つの tool が走っている (= モデルが
-                //     早期に「やめた」可能性が高い)
-                //   - **この round** で finish_reason="stop" が返ってきた
-                //     (length 切り捨て・nil = stream 中断 / error は別経路)
-                //   - これまでにこのターンで 1 回もリトライしていない
-                // ローカル LLM は Edit を 1 回打った直後に「終わった」と誤判断して
-                // 空応答で stop することがある (実測 turn 350 秒で起きた)。
-                // 「nudge を 1 回出して再回答を促す」ことで救済する。
+                // Auto-retry conditions:
+                //   - content is empty (includes whitespace-only)
+                //   - at least one tool ran just before (= the model likely
+                //     "stopped" early)
+                //   - finish_reason="stop" came back in **this round**
+                //     (length truncation / nil = stream interrupt / error is a
+                //     separate path)
+                //   - no retry has happened yet in this turn
+                // Local LLMs sometimes misjudge "I'm done" right after issuing one
+                // Edit and stop with an empty response (measured: occurred on a
+                // 350-second turn). Rescue it by "emitting one nudge to prompt a
+                // re-answer".
                 let shouldAutoRetry =
                     assistantContentEmpty
                         && ranAnyToolThisTurn
@@ -1348,9 +1434,10 @@ class ChatService: ObservableObject {
                         && emptyResponseRetries < 1
                 if shouldAutoRetry {
                     emptyResponseRetries += 1
-                    // event を pending として登録。次 round の placeholder 作成時に
-                    // recoveryMetadata が projection され、turn 終了時に outcome が
-                    // 確定して JSONL `..._resolved` に落ちる。
+                    // Register the event as pending. recoveryMetadata is projected
+                    // when the next round's placeholder is created, and at turn
+                    // end the outcome is determined and dropped to JSONL
+                    // `..._resolved`.
                     let event = AutoRetryEvent(
                         id: UUID(),
                         triggerRound: rounds,
@@ -1366,19 +1453,23 @@ class ChatService: ObservableObject {
                         retryEventID: event.id,
                         triggerRound: rounds
                     )
-                    // 空のままの assistant placeholder を取り除く。残すと履歴に
-                    // "empty assistant turn" が積み上がってモデル/UI が混乱する。
+                    // Remove the still-empty assistant placeholder. Leaving it
+                    // piles up "empty assistant turns" in history and confuses the
+                    // model/UI.
                     removeMessage(sessionID: sessionID, messageID: assistantID)
-                    // nudge を 1 回だけ挿入。次 round の streamOnce 後に即削除される。
+                    // Insert the nudge only once. It's removed immediately after
+                    // the next round's streamOnce.
                     if emptyResponseNudgeID == nil {
                         emptyResponseNudgeID = appendEmptyResponseNudge(sessionID: sessionID)
                     }
                     continue
                 }
                 lastFinalAnswer = assistantMessage.content
-                // content が空かどうかで「正常終了」と「モデルが何も返さなかった」を
-                // 区別する。後者は context 飽和や llama-server の挙動で起きうるが、
-                // 単に「最終回答」と区別できないと原因切り分けに困る。
+                // Distinguish "normal completion" from "the model returned
+                // nothing" by whether content is empty. The latter can happen
+                // from context saturation or llama-server behavior, and if it
+                // can't be distinguished from a mere "final answer", root-cause
+                // analysis becomes hard.
                 exitReason = assistantContentEmpty ? .emptyResponse : .finalAnswer
                 return
             }
@@ -1403,54 +1494,59 @@ class ChatService: ObservableObject {
     private struct StreamResult {
         var toolCalls: [ToolInvocation] = []
         var error: String?
-        /// llama-server / mlx_proxy が返す `finish_reason`
-        /// (`stop` / `length` / `tool_calls` 等)。`empty_response` 経路で抜けた時に
-        /// 「length 切り捨て」なのか「stop で打ち切り」なのかを後段で識別するために
-        /// 保持する。SSE 完了まで届かなかった場合は nil。
+        /// The `finish_reason` (`stop` / `length` / `tool_calls` etc.) returned by
+        /// llama-server / mlx_proxy. Held so the later stage can tell whether an
+        /// exit via the `empty_response` path was a "length truncation" or a
+        /// "stop cutoff". nil if it didn't arrive before SSE completion.
         var finishReason: String?
-        /// 最初の SSE データチャンクが到着した時刻。`stream_round` メトリクスで
-        /// `request 送信 → first byte` の時間 (TTFT) を出すために使う。HTTP エラー
-        /// 等でデータが届かないまま終わった場合は nil。
+        /// The time the first SSE data chunk arrived. Used by the `stream_round`
+        /// metric to compute the `request sent → first byte` time (TTFT). nil if
+        /// it ended without data arriving (e.g. HTTP error).
         var firstByteAt: Date?
     }
 
-    /// auto-retry の 1 サイクル分のイベント。`runConversation` 内のローカル
-    /// 配列にだけ生え、turn 終了時に JSONL `empty_response_auto_retry_resolved` に
-    /// 落として終わる。UI 側へは `ChatMessage.recoveryMetadata` 経由で投影する。
-    /// 1 turn 内で複数発火させたくなった時の余地として配列で持つ
-    /// (現状は `emptyResponseRetries < 1` で上限 1 件)。`AutoRetryOutcome` 自体は
-    /// `RecoveryMetadata` も参照するため `Models/ChatSession.swift` に置いている。
+    /// One cycle's worth of an auto-retry event. It lives only in a local array
+    /// inside `runConversation` and ends by being dropped to JSONL
+    /// `empty_response_auto_retry_resolved` at turn end. It's projected to the UI
+    /// side via `ChatMessage.recoveryMetadata`. Held as an array to leave room
+    /// for when we want multiple firings within one turn (currently capped at 1
+    /// by `emptyResponseRetries < 1`). `AutoRetryOutcome` itself is placed in
+    /// `Models/ChatSession.swift` because `RecoveryMetadata` also references it.
     fileprivate struct AutoRetryEvent {
         let id: UUID
         let triggerRound: Int
         var resolvedRound: Int?
         var resolvedAssistantID: UUID?
         var outcome: AutoRetryOutcome?
-        /// 「retry 自身が機能したか」を `outcome` (turn 終了経路) と独立に表す。
-        /// retry 発火後の round が一度でも non-empty content か tool_calls を出せば
-        /// `true`。`outcome == .maxRounds` でも `retryRecovered == true` なら
-        /// 「retry は復帰したが loop が長く回って上限到達」と判別できる。
+        /// Represents "whether the retry itself worked", independent of `outcome`
+        /// (the turn exit path). `true` if any round after retry firing produced
+        /// non-empty content or tool_calls. Even with `outcome == .maxRounds`, if
+        /// `retryRecovered == true` you can tell it's "the retry recovered but the
+        /// loop ran long and hit the limit".
         var retryRecovered: Bool
     }
 
-    /// 最新ユーザー発話に対して GlobalContextIndexService を semantic_search し、
-    /// 関連スコア閾値を超えたチャンクだけを system prompt 風に整形して返す。
-    /// 何も該当しなければ `text` は nil、`contexts` は空配列を返す。
+    /// semantic_searches GlobalContextIndexService against the latest user
+    /// utterance and returns only the chunks exceeding the relevance score
+    /// threshold, formatted system-prompt-style. If nothing matches, `text` is
+    /// nil and `contexts` is an empty array.
     private struct PreassemblyResult {
         let text: String?
         let contexts: [PreassemblyContextRef]
     }
 
-    /// コード Auto-RAG の最大注入文字数。これを超えると後続の chunk を捨てる。
-    /// LLM のコンテキストを過度に消費しないためのハード上限。
+    /// Max injected character count for Code Auto-RAG. Beyond this, subsequent
+    /// chunks are dropped. A hard cap to avoid over-consuming the LLM's context.
     private static let codeAutoRAGCharLimit = 4000
 
-    /// `SemanticIndexService.search` を最新ユーザー発話で叩いて、関連コードチャンクを
-    /// `<relevant_code path=... lines=...>` 形式の system message として組み立てる。
-    /// `enableCodeAutoRAG` がオフ・semantic 検索が無効・対象 target が無い等のケースで
-    /// は何も注入せず `nil` を返す。
-    /// 推奨パラメータ: `k=6, minScore=0.5, maxPerFile=1, mergeAdjacent=true`、
-    /// 対象 target を必ず絞る (= scope 外チャンクの取り込みを防ぐ)。
+    /// Calls `SemanticIndexService.search` with the latest user utterance and
+    /// assembles the related code chunks into a system message in
+    /// `<relevant_code path=... lines=...>` form. Injects nothing and returns
+    /// `nil` in cases like `enableCodeAutoRAG` off, semantic search disabled, no
+    /// targets, etc.
+    /// Recommended parameters: `k=6, minScore=0.5, maxPerFile=1,
+    /// mergeAdjacent=true`, and always narrow by target (= prevents pulling in
+    /// out-of-scope chunks).
     private func buildCodeAutoRAGPreassembly(
         sessionID: UUID,
         turnID: UUID,
@@ -1490,8 +1586,9 @@ class ChatService: ObservableObject {
             return nil
         }
 
-        // 必ず現セッションの選択 target に絞る。複数 worktree が index
-        // されてる時に関係ない repo のコードが他セッションに漏れるのを防ぐ。
+        // Always narrow to the current session's selected targets. Prevents
+        // unrelated repo code from leaking into other sessions when multiple
+        // worktrees are indexed.
         let allowedIDs = Set(targets.map(\.id))
         let results: [SearchResult]
         do {
@@ -1504,11 +1601,11 @@ class ChatService: ObservableObject {
                 mergeAdjacent: true
             )
         } catch {
-            // `error.localizedDescription` は埋め込みサーバーが 500 で返した
-            // body 文字列を含みうる (SemanticIndexService.embed 参照)。
-            // 機微情報や入力断片が JSONL に残るのを避けるため、ここでは
-            // domain + code までに正規化する。生メッセージが要るときは
-            // `lastError` 経由で UI に出てるのでそちらで確認する。
+            // `error.localizedDescription` may include the body string the
+            // embedding server returned on a 500 (see SemanticIndexService.embed).
+            // To avoid leaving sensitive info or input fragments in JSONL,
+            // normalize down to domain + code here. When the raw message is
+            // needed, it's surfaced in the UI via `lastError`, so check there.
             let nsError = error as NSError
             logger.logCodeAutoRAGSkipped(
                 turnID: turnID,
@@ -1517,8 +1614,8 @@ class ChatService: ObservableObject {
             )
             return nil
         }
-        // ヒット 0 件は「attempted, chunkCount=0」として injected 経路で記録する。
-        // skip ではなく「検索したが該当無し」という情報。
+        // Record 0 hits via the injected path as "attempted, chunkCount=0". This
+        // is the information "searched but no match", not a skip.
         guard !results.isEmpty else {
             logger.logCodeAutoRAGInjected(
                 turnID: turnID,
@@ -1530,11 +1627,11 @@ class ChatService: ObservableObject {
             return nil
         }
 
-        // 上限文字数を超えたら超過分を捨てる。素朴に「最初に超えた時点で
-        // break」だと top1 が単独で巨大なときに後続の小さい有用 chunk まで
-        // 巻き添えで捨ててしまうので、`continue` で「fit するものだけ拾う」
-        // 走査にし、skip した chunk があった事実だけ truncated フラグで
-        // 記録する。
+        // Drop the excess once over the char cap. Naively "break the moment it
+        // first exceeds" would, when top1 alone is huge, drag down subsequent
+        // small useful chunks too, so scan with `continue` to "pick only those
+        // that fit", recording merely the fact that some chunks were skipped via
+        // the truncated flag.
         var lines: [String] = []
         lines.append("Relevant code chunks for the user's question (auto-retrieved by semantic search; cite the path/lines when you use them):")
         var totalChars = lines[0].count
@@ -1542,7 +1639,7 @@ class ChatService: ObservableObject {
         var truncated = false
         for match in results {
             let header = "--- \(match.relativePath) L\(match.startLine)-\(match.endLine) (score \(String(format: "%.2f", match.score))) ---"
-            // header + 改行 + content + 改行
+            // header + newline + content + newline
             let chunkChars = header.count + 1 + match.content.count + 1
             if totalChars + chunkChars > Self.codeAutoRAGCharLimit {
                 truncated = true
@@ -1554,18 +1651,19 @@ class ChatService: ObservableObject {
             includedCount += 1
         }
 
-        // top1 が cap を単独で超えてて、かつ他に拾えた chunk が無いなら、せめて
-        // top1 を頭から切り詰めて注入する fallback を出す。すでに top1 自身は
-        // 大きすぎて入らなかったので `truncated` は true、`includedCount == 0`。
-        // top2+ から fit する chunk が拾えてた場合は無理に excerpt を入れない
-        // (情報量と一貫性のバランス)。
+        // If top1 alone exceeds the cap and no other chunk could be picked, emit
+        // a fallback that at least injects top1 truncated from the head. Since
+        // top1 itself was too large to fit, `truncated` is true and
+        // `includedCount == 0`. If a fitting chunk was picked from top2+, don't
+        // force-add an excerpt (balance of information volume and consistency).
         if includedCount == 0, let top = results.first {
             return buildTruncatedFallback(turnID: turnID, top: top)
         }
 
-        // top1 単独で cap 超過したけど、他の chunk は拾えてるケース。RAG 主目的は
-        // 達成できてるので excerpt は追加しない。`truncated=true` で「拾えなかった
-        // 高スコア候補があった」事実だけログに残す。
+        // The case where top1 alone exceeded the cap but other chunks could be
+        // picked. The main RAG goal is achieved, so don't add an excerpt. Leave
+        // only the fact "there was a high-score candidate that couldn't be
+        // picked" in the log via `truncated=true`.
         let text = lines.joined(separator: "\n")
         logger.logCodeAutoRAGInjected(
             turnID: turnID,
@@ -1577,11 +1675,12 @@ class ChatService: ObservableObject {
         return text
     }
 
-    /// `codeAutoRAGCharLimit` を超えるサイズのチャンクしか拾えなかった場合の fallback。
-    /// トップ 1 件を「先頭 `fallbackHeadLines` 行 + 先頭 `fallbackHeadChars` 字」
-    /// に切り詰めて注入する。ヘッダに `[head excerpt only]` と明記して LLM 側に
-    /// 「これは先頭抜粋」と分かるようにする。`truncated_to_zero` の救済として
-    /// injected 経路で記録 (`isFallback: true`)。
+    /// Fallback for when only chunks larger than `codeAutoRAGCharLimit` could be
+    /// picked. Injects the top hit truncated to "the first `fallbackHeadLines`
+    /// lines + first `fallbackHeadChars` chars". Marks `[head excerpt only]` in
+    /// the header so the LLM side knows "this is a head excerpt". Recorded via
+    /// the injected path as a rescue for `truncated_to_zero` (`isFallback:
+    /// true`).
     private func buildTruncatedFallback(
         turnID: UUID,
         top: SearchResult
@@ -1608,8 +1707,9 @@ class ChatService: ObservableObject {
         return text
     }
 
-    /// 文字列を先頭から `maxLines` 行 / `maxChars` 文字のうち**短い方**で切り詰めて
-    /// 返す。fallback 注入のサイズを安全側に倒すための二重制限。
+    /// Truncates a string from the head by **whichever is shorter** of `maxLines`
+    /// lines / `maxChars` chars and returns it. A double limit to keep the
+    /// fallback injection size on the safe side.
     private static func headExcerpt(_ content: String, maxLines: Int, maxChars: Int) -> String {
         let lines = content.components(separatedBy: "\n")
         let head = Array(lines.prefix(maxLines))
@@ -1620,9 +1720,9 @@ class ChatService: ObservableObject {
         return headText
     }
 
-    /// fallback 注入時の先頭抜粋上限 (行数 / 文字数)。N=80 行は LLM
-    /// コンテキストを圧迫しすぎるので、40-60 行 + 1500-2500 字のレンジに
-    /// 収まる値を採用。
+    /// Head-excerpt cap for fallback injection (line count / char count). N=80
+    /// lines overcrowds the LLM context, so adopt a value in the 40-60 lines +
+    /// 1500-2500 chars range.
     private static let codeAutoRAGFallbackHeadLines = 50
     private static let codeAutoRAGFallbackHeadChars = 2000
 
@@ -1643,10 +1743,11 @@ class ChatService: ObservableObject {
               !lastUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return PreassemblyResult(text: nil, contexts: []) }
 
-        // 空の Set を渡すことで「project chunk は一切採らない (global のみ)」を表す。
-        // nil を渡すと service 側で「フィルタ無し = 全 project の指示書も混ざる」の
-        // 意味になってしまい、my-app 等の関係ないプロジェクトの CLAUDE.md
-        // が他セッションに漏れ出す不具合になる。
+        // Passing an empty Set means "take no project chunks at all (global
+        // only)". Passing nil would mean "no filter = mix in every project's
+        // instructions too" on the service side, becoming a bug where an
+        // unrelated project's CLAUDE.md (e.g. my-app) leaks into other
+        // sessions.
         let allowedIDs = Set(targets.map(\.id))
         do {
             let results = try await service.search(
@@ -1710,11 +1811,12 @@ class ChatService: ObservableObject {
             await stats.refreshMaxContext(serverURL: baseURL, model: ConfigService.shared.selectedModel())
         }
 
-        // `.sortedKeys` で dict キーの並びを確定させる。Swift の `[String: Any]`
-        // は実装依存で順序が変わりうるので、同じ logical 内容でも毎回違う bytes
-        // が出ることがあり、llama.cpp の prompt cache prefix matching が壊れる
-        // 原因になる。静的化する代償は「初回はキャッシュが一度崩れる」だけで、
-        // 以後は安定する。
+        // Fix the dict key ordering with `.sortedKeys`. Swift's `[String: Any]`
+        // can change order in an implementation-dependent way, so even the same
+        // logical content can emit different bytes each time, which becomes a
+        // cause of breaking llama.cpp's prompt cache prefix matching. The cost of
+        // making it static is just "the cache breaks once on the first time";
+        // after that it's stable.
         guard let bodyData = try? JSONSerialization.data(
             withJSONObject: body,
             options: [.sortedKeys]
@@ -1729,35 +1831,39 @@ class ChatService: ObservableObject {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = bodyData
 
-        // PoC #1 計測: リクエスト送信直前の時刻を保持して、最初の SSE データ
-        // 到着時刻 (`firstByteAt`) との差分を TTFT としてログに残す。動的ツール
-        // ロード設計を入れる前に「ツール定義の長さが本当に first-token latency に
-        // 効いているか」を検証するためのサンプル取得が目的。
+        // PoC #1 measurement: hold the time right before sending the request and
+        // log the difference from the first SSE data arrival time (`firstByteAt`)
+        // as TTFT. The purpose is to gather samples to verify "whether the length
+        // of tool definitions really affects first-token latency" before
+        // introducing a dynamic tool loading design.
         let requestSentAt = Date()
         let toolsBytes: Int = {
             guard let tools = toolDefinitions, !tools.isEmpty else { return 0 }
-            // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。実際の送信
-            // payload 側 (`bodyData`) も同じく sortedKeys で作るので、計測値が
-            // それと一致して turn 跨ぎで再現可能になる。
+            // CLAUDE.md convention: pin dict key order with `.sortedKeys`. The
+            // actual send payload side (`bodyData`) is also built with
+            // sortedKeys, so the measured value matches it and is reproducible
+            // across turns.
             return (try? JSONSerialization.data(withJSONObject: tools, options: [.sortedKeys]).count) ?? 0
         }()
 
-        // 最初のバイトが届くまでの待ち時間を UI 側で「再計算中」として可視化する
-        // ためのフラグ。セッション切替で KV cache が捨てられたあとはここが
-        // 数十秒かかることがあり、ユーザーが固まったと誤認するのを防ぐ。
-        // 旧ターンが非同期に走ってる間に新ターンが session.awaitingFirstByteSince
-        // をセットしたあと、こっちが上書き / クリアしないように turnID で守る。
+        // A flag to visualize the wait until the first byte arrives as
+        // "recomputing" on the UI side. After a session switch discards the KV
+        // cache this can take tens of seconds, so this prevents the user from
+        // mistaking it for a freeze. Guard with turnID so that, after a new turn
+        // set session.awaitingFirstByteSince while the old turn runs
+        // asynchronously, this side doesn't overwrite / clear it.
         if activeTurnID == turnID {
             session.turnState.awaitingFirstByteSince = Date()
         }
 
-        // SSE 消費ループは MainActor から逃がす。旧実装は streamOnce 自体が
-        // `@MainActor` の継承で MainActor 上で動いており、`for await` が yield
-        // するたびに main actor が再開して `pendingText += text` 等を実行する
-        // ため、トークン密度の高いモデルだと UI 入力 / スクロールと競合して
-        // 引っかかる。下記 detached task は accumulator を main actor 外で回し、
-        // UI 反映 (assistantMessage.content / Stats / awaitingFirstByteSince) は
-        // 30ms ごとに 1 回だけ MainActor.run で集約 flush する。
+        // Move the SSE consumption loop off MainActor. The old implementation had
+        // streamOnce itself run on MainActor via `@MainActor` inheritance, so
+        // every time `for await` yielded, the main actor resumed to execute
+        // `pendingText += text` etc., which on token-dense models contended with
+        // UI input / scrolling and stuttered. The detached task below runs the
+        // accumulator off the main actor, and reflects to the UI
+        // (assistantMessage.content / Stats / awaitingFirstByteSince) by batching
+        // a single flush via MainActor.run once every 30ms.
         let captureTurnID = turnID
         let captureSessionID = sessionID
         let consumed = await Self.consumeStream(
@@ -1771,25 +1877,25 @@ class ChatService: ObservableObject {
         output.toolCalls = consumed.toolCalls
         output.finishReason = consumed.finishReason
 
-        // ストリームが空のまま終了するケース (HTTP エラーで即 finish 等) でも
-        // 必ずクリアして UI を「待ち」状態のままにしないようにする。
-        // ただし新ターンに切り替わってる場合は触らない (race ガード)。
+        // Even in cases where the stream ends empty (e.g. immediate finish on
+        // HTTP error), always clear so the UI isn't left in the "waiting" state.
+        // But don't touch it if it switched to a new turn (race guard).
         if activeTurnID == turnID {
             session.turnState.awaitingFirstByteSince = nil
         }
         output.firstByteAt = consumed.firstByteAt
 
-        // PoC #1: ラウンド単位で {tools_count, tools_bytes, prompt_bytes,
-        // first_byte_ms} を JSONL に流す。後段で `jq -c 'select(.kind ==
-        // "stream_round")'` でフィルタして round 別 / tools_bytes 別の TTFT
-        // 分布を見る想定。
+        // PoC #1: emit {tools_count, tools_bytes, prompt_bytes, first_byte_ms}
+        // per round to JSONL. The intent is to later filter with `jq -c
+        // 'select(.kind == "stream_round")'` to see TTFT distributions by round /
+        // by tools_bytes.
         let firstByteMs: Int? = consumed.firstByteAt.map {
             Int($0.timeIntervalSince(requestSentAt) * 1000)
         }
-        // preassembly 効果を可視化するために、現在 turn の最終 user msg に
-        // 紐付いてる payloadContentOverride のうち、`content` を超える分の
-        // バイト数を「override overhead」として記録する。ラッパー文字列
-        // (`[TURN-LOCAL CONTEXT]\n...\n[END CONTEXT]\n\n`) のバイトも含む。
+        // To visualize the preassembly effect, record the byte count of the
+        // current turn's last user msg's payloadContentOverride that exceeds
+        // `content`, as "override overhead". Also includes the wrapper string
+        // bytes (`[TURN-LOCAL CONTEXT]\n...\n[END CONTEXT]\n\n`).
         let lastUserMsg = session.messages.last(where: { $0.role == .user })
         let preassemblyOverheadBytes: Int = {
             guard let userMsg = lastUserMsg,
@@ -1797,13 +1903,15 @@ class ChatService: ObservableObject {
             return max(0, override.utf8.count - userMsg.content.utf8.count)
         }()
         let userBytes = lastUserMsg?.content.utf8.count ?? 0
-        // この round の payload に並んだ tool message の content バイト合計。
-        // 累積した tool 出力の重さを round 推移で追える。
+        // Total content bytes of the tool messages lined up in this round's
+        // payload. Lets the weight of accumulated tool output be tracked across
+        // round transitions.
         let toolMessages = session.messages.filter { $0.role == .tool }
         let toolResultBytesTotal = toolMessages.reduce(0) { $0 + $1.content.utf8.count }
         let lastToolResultBytes = toolMessages.last?.content.utf8.count ?? 0
-        // per-message hash + payload 全体 hash を取って後で diff にかける。
-        // bodyData は messages + tools + 他フィールドを含む payload 全体。
+        // Take per-message hashes + a whole-payload hash for diffing
+        // later. bodyData is the whole payload including messages + tools + other
+        // fields.
         let payloadHash = Self.shortHash(of: bodyData)
         let payloadMessageDigests = Self.payloadMessageDigests(payloadMessages)
         AgentMetricsLogger.shared.logStreamRound(
@@ -1827,10 +1935,11 @@ class ChatService: ObservableObject {
         return output
     }
 
-    /// SSE イベントを MainActor 外で消費し、テキスト追記・トークン統計・最初の
-    /// バイト到達フラグを 30ms 単位でまとめて MainActor に反映する。トークン
-    /// ごとに main actor へ復帰する旧実装の cost を抑えて、ストリーミング中の
-    /// UI 操作 (スクロール・入力) と競合しにくくする。
+    /// Consumes SSE events off MainActor and reflects text append, token stats,
+    /// and the first-byte-arrived flag to MainActor in 30ms batches. Suppresses
+    /// the cost of the old implementation that returned to the main actor per
+    /// token, making it less likely to contend with UI operations (scroll,
+    /// input) during streaming.
     private nonisolated static func consumeStream(
         request: URLRequest,
         assistantMessage: ChatMessage,
@@ -1855,19 +1964,20 @@ class ChatService: ObservableObject {
             }
             pendingText = ""
             pendingTokens = 0
-            // PoC 計測用: 「実データを伴う初回 flush」だけ firstByteAt を確定する。
-            // 旧コードは usage 等で起きる空 force-flush で clearedFirstByte を倒して
-            // 早期に `awaitingFirstByteSince` をクリアしていたのでその挙動はそのまま
-            // 維持し、firstByteAt の確定は『実バイト到達』に限定する (TTFT として
-            // 意味のある値にするため)。
+            // For PoC measurement: confirm firstByteAt only on "the first flush
+            // accompanied by real data". The old code toppled clearedFirstByte on
+            // an empty force-flush caused by usage etc., clearing
+            // `awaitingFirstByteSince` early, so keep that behavior as-is but
+            // limit confirming firstByteAt to "real byte arrival" (to make it a
+            // meaningful TTFT value).
             let hadData = !textToFlush.isEmpty || tokensToFlush > 0
             if output.firstByteAt == nil, hadData {
                 output.firstByteAt = Date()
             }
             await MainActor.run {
                 if !textToFlush.isEmpty {
-                    // ChatMessage は class なので ref 経由で直接 append。
-                    // 配列線形探索なし & 30ms に 1 回だけ MainActor を取る。
+                    // ChatMessage is a class, so append directly via the ref. No
+                    // array linear scan & take MainActor only once per 30ms.
                     assistantMessage.content += textToFlush
                 }
                 if tokensToFlush > 0 {
@@ -1907,8 +2017,9 @@ class ChatService: ObservableObject {
                 }
                 pendingTokens += 1
             case let .usage(prompt, completion, total):
-                // バッファされたトークン数も先に flush しておかないと、
-                // turnOutputTokens の最終確定値とユーザーが見るカウンタがズレる。
+                // Flush the buffered token count first too; otherwise the final
+                // confirmed turnOutputTokens value diverges from the counter the
+                // user sees.
                 await flush(force: true)
                 await MainActor.run {
                     BackendStatsService.shared.setUsage(
@@ -1918,8 +2029,9 @@ class ChatService: ObservableObject {
                     )
                 }
             case let .finishReason(reason):
-                // 最後の finishReason だけが意味を持つ (ツール呼び出し中の中間
-                // finish_reason は来ない想定だが、念のため上書きしていく)。
+                // Only the last finishReason is meaningful (no intermediate
+                // finish_reason is expected during tool calls, but overwrite to
+                // be safe).
                 output.finishReason = reason
             case let .error(message):
                 output.error = message
@@ -1953,11 +2065,12 @@ class ChatService: ObservableObject {
         case error(String)
     }
 
-    /// SSE 用の専用 URLSession。`URLSession.shared` のデフォルト 60 秒だと、
-    /// セッション切替で KV cache が捨てられたあとの長い prompt 再評価
-    /// (最初の token が出るまで何のデータも流れない) を待ちきれず通信エラーになる。
-    /// `timeoutIntervalForRequest` は「次のバイトが届くまでの最大無音時間」、
-    /// `timeoutIntervalForResource` はリクエスト全体の上限。
+    /// A dedicated URLSession for SSE. With `URLSession.shared`'s default 60s, it
+    /// can't wait out the long prompt re-evaluation after a session switch
+    /// discards the KV cache (no data flows until the first token) and fails with
+    /// a connection error. `timeoutIntervalForRequest` is "max silent time until
+    /// the next byte arrives", and `timeoutIntervalForResource` is the cap for
+    /// the whole request.
     private nonisolated static let sseSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 300
@@ -1965,9 +2078,9 @@ class ChatService: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    /// SSE バイト読み取りと JSON デコードを MainActor 外で走らせる。返した
-    /// AsyncStream を MainActor 側で `for await` すれば、デコード結果だけが
-    /// MainActor に戻ってくる。
+    /// Runs SSE byte reading and JSON decoding off MainActor. If you `for await`
+    /// the returned AsyncStream on the MainActor side, only the decode results
+    /// come back to MainActor.
     private nonisolated static func streamSSE(request: URLRequest) -> AsyncStream<StreamEvent> {
         AsyncStream { continuation in
             let task = Task.detached {
@@ -2039,14 +2152,17 @@ class ChatService: ObservableObject {
             .first(where: { $0.id == sessionID })
             .map { Set($0.targetIDs) } ?? []
 
-        // Per-turn dedup: 同じ name + args の呼び出しが既に走っていたら短絡して
-        // モデルにエラーを返す。実測で list_directory 空結果や search_files
-        // "No matches found." を 4-7 回繰り返してコンテキスト溶かす挙動が確認
-        // されたので、2 回目以降は実行せず「やめろ」と教える。
-        // - 過去ラウンドの履歴 (`historyForTurn`) と
-        // - 同一バッチ内で先に検出済みの signature (`seenThisBatch`)
-        // 両方に当たって投入前に落とす。前者だけだと「並列で同じ read_file を 3 個」
-        // のような同ラウンド重複は防げない (実測で発生済み)。
+        // Per-turn dedup: if a call with the same name + args already ran,
+        // short-circuit and return an error to the model. Measurements confirmed
+        // behavior of repeating list_directory empty results or search_files "No
+        // matches found." 4-7 times and melting the context, so from the second
+        // call onward we don't execute it and tell it to "stop".
+        // Drop before submission by checking both:
+        // - the history of past rounds (`historyForTurn`), and
+        // - signatures already detected earlier in the same batch
+        //   (`seenThisBatch`).
+        // The former alone can't prevent same-round duplicates like "3 of the
+        // same read_file in parallel" (already observed in measurements).
         var historyForTurn = toolCallHistory[turnID] ?? [:]
         var sigByCallID: [String: String] = [:]
         var nameByCallID: [String: String] = [:]
@@ -2058,12 +2174,12 @@ class ChatService: ObservableObject {
             sigByCallID[call.id] = signature
             nameByCallID[call.id] = call.name
 
-            // モード境界の本丸: この turn で `tools[]` に出してない名前は
-            // dispatch する前に reject する。tools[] から消すだけでは
-            // text-fallback 経由 (`extractToolCallsFromText`) でモデルが本文に
-            // 幻覚した呼び出しがそのまま BuiltinToolProvider / MCPClient まで
-            // 届いてしまうため、ここで allowlist チェックを入れて第一防衛線
-            // にする (ツール側の sessionID ベース再チェックは第二防衛線)。
+            // The heart of the mode boundary: reject names not advertised in
+            // `tools[]` this turn before dispatch. Merely removing from tools[]
+            // lets a call the model hallucinated in its body via text-fallback
+            // (`extractToolCallsFromText`) reach BuiltinToolProvider / MCPClient
+            // as-is, so put an allowlist check here as the first line of defense
+            // (the tool side's sessionID-based re-check is the second line).
             if !advertisedToolNames.contains(call.name) {
                 let modeLabel = sessionMode.rawValue.uppercased()
                 let msg = "Error: tool '\(call.name)' is not available in this session "
@@ -2104,13 +2220,14 @@ class ChatService: ObservableObject {
             }
         }
 
-        // Mixed batch (mutating + non-mutating) は完了順依存になる:
-        // 例えば `[Edit(X), read_file(X)]` を並列投入したとき、Edit が先に終わって
-        // history を clear しても、後から完了する read_file は pre-Edit 状態を読んで
-        // いた可能性がある。その stale な outcome を history に書き込むと、次ラウンド
-        // の同じ read_file を「重複」として誤抑止し古い値を返してしまう。
-        // 安全側に倒して、「mutating を含むバッチ」では non-mutating の outcome を
-        // 履歴に残さない (= 次ラウンドで再実行を許可する) 方針にする。
+        // A mixed batch (mutating + non-mutating) becomes completion-order
+        // dependent: e.g. when `[Edit(X), read_file(X)]` are submitted in
+        // parallel, even if Edit finishes first and clears history, the
+        // later-completing read_file may have read the pre-Edit state. Writing
+        // that stale outcome to history would wrongly suppress the same read_file
+        // next round as a "duplicate" and return the old value. Erring on the
+        // safe side, the policy is to not keep non-mutating outcomes in history
+        // for "a batch containing a mutation" (= allow re-execution next round).
         let batchHasMutation = toExecute.contains {
             Self.mutatingToolNames.contains($0.name)
         }
@@ -2185,18 +2302,19 @@ class ChatService: ObservableObject {
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
                 args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
             }
-            // Builtin ツールには `_session_id` / `_session_mode` を常に注入する。
-            // approval 系だけに `_session_id` を渡すと `Write` / `Edit` が
-            // モード再チェックする時に session 文脈を取れないので、全 builtin
-            // に揃える。MCP ツール側は仕様で `_session_*` を理解する保証が
-            // 無いので付けない。
+            // Always inject `_session_id` / `_session_mode` into builtin tools.
+            // Passing `_session_id` only to approval tools would leave `Write` /
+            // `Edit` unable to get the session context when re-checking the mode,
+            // so apply it uniformly to all builtins. The MCP tool side isn't
+            // guaranteed by spec to understand `_session_*`, so don't add it
+            // there.
             if BuiltinToolProvider.handles(call.name) {
                 args["_session_id"] = sessionID.uuidString
                 args["_session_mode"] = sessionMode.rawValue
             } else if Self.approvalToolNames.contains(call.name) {
-                // 万一 builtin handles 外で approval が必要な経路が将来できた
-                // 場合の安全弁として、従来どおり approval ツール群には
-                // `_session_id` を残す。
+                // As a safety valve in case a path requiring approval outside
+                // builtin handles is ever added in the future, keep `_session_id`
+                // on the approval tool group as before.
                 args["_session_id"] = sessionID.uuidString
             }
 
@@ -2260,11 +2378,12 @@ class ChatService: ObservableObject {
                 outputText: outcome.text
             )
 
-            // 状態変化を伴うツールが成功した場合、または `git_commit` のように
-            // 失敗時にも副作用がありうるツールが error を返した場合は、同 args の
-            // `read_file` や `git status` の結果が変わりうるので、それ以前の
-            // dedup 履歴は信用できない。outcome 自身の signature はこの直後に
-            // 再記録されるので連続実行は引き続きブロックされる。
+            // When a state-changing tool succeeds, or when a tool that can have
+            // side effects even on failure (like `git_commit`) returns an error,
+            // the results of same-args `read_file` or `git status` can change, so
+            // the dedup history before that can't be trusted. The outcome's own
+            // signature is re-recorded right after this, so consecutive execution
+            // is still blocked.
             if didMutateState {
                 historyForTurn.removeAll(keepingCapacity: true)
                 let reason = Self.clearReason(
@@ -2280,10 +2399,11 @@ class ChatService: ObservableObject {
                 )
             }
 
-            // Mixed batch のときは non-mutating outcome を永続化しない:
-            // 並列レーンは mutating より先に走るので結果は pre-mutation な値で
-            // あり、次ラウンドの dedup short-circuit に使うと post-mutation な
-            // 真値を返せない。mutating 自身の結果は post-mutation で信頼できる。
+            // For a mixed batch, don't persist non-mutating outcomes: the
+            // parallel lane runs before the mutating one, so the result is a
+            // pre-mutation value, and using it for next round's dedup
+            // short-circuit can't return the post-mutation true value. The
+            // mutating tool's own result is post-mutation and trustworthy.
             if let sig = sigByCallID[outcome.callID] {
                 if !batchHasMutation || isMutating {
                     historyForTurn[sig] = outcome.text
@@ -2327,30 +2447,32 @@ class ChatService: ObservableObject {
         toolCallHistory[turnID] = historyForTurn
     }
 
-    /// ツール固有の属性 OptionSet。各 trait は **直交した** 軸を表す。
-    /// 旧実装は `mutatingToolNames` / `serializedToolNames` / `approvalToolNames`
-    /// の 3 つの近似集合で表現していたが、新ツール追加時に「3 集合のうちどこに
-    /// 何を入れるか」を毎回頭で取り直す必要があり、包含関係も明文化されて
-    /// いなかった。OptionSet 化で「`.mutating` で dedup 無効化、`.serial` で
-    /// 並列実行禁止、`.requiresApproval` で approval スロット注入」と単一
-    /// ソースで宣言できる。新ツールは `toolTraits` に 1 行追加するだけ。
+    /// OptionSet of tool-specific attributes. Each trait represents an
+    /// **orthogonal** axis. The old implementation expressed this with three
+    /// approximate sets `mutatingToolNames` / `serializedToolNames` /
+    /// `approvalToolNames`, but adding a new tool required re-figuring "which of
+    /// the 3 sets to put what in" each time, and the inclusion relationships
+    /// weren't documented. Making it an OptionSet lets you declare from a single
+    /// source "`.mutating` disables dedup, `.serial` forbids parallel execution,
+    /// `.requiresApproval` injects the approval slot". A new tool just adds one
+    /// line to `toolTraits`.
     struct ToolTrait: OptionSet {
         let rawValue: Int
-        /// ファイルシステム / git 状態を変化させうる。dedup 履歴 invalidation
-        /// 対象 (`didMutateState` 経路で読まれる)。
+        /// Can change filesystem / git state. Target of dedup history
+        /// invalidation (read via the `didMutateState` path).
         static let mutating = ToolTrait(rawValue: 1 << 0)
-        /// 並列実行禁止。順序依存副作用 + approval スロット競合のいずれかで
-        /// serial lane 行きにする必要がある。
+        /// Parallel execution forbidden. Needs to go to the serial lane due to
+        /// either order-dependent side effects or approval slot contention.
         static let serial = ToolTrait(rawValue: 1 << 1)
-        /// 起動前にインライン承認 UI を出す (`WriteApprovalService` 経由)。
-        /// `_session_id` の自動注入対象。
+        /// Shows an inline approval UI before launch (via
+        /// `WriteApprovalService`). Target of `_session_id` auto-injection.
         static let requiresApproval = ToolTrait(rawValue: 1 << 2)
     }
 
-    /// trait を持つビルトインツール名の列挙。**新ツール追加時はここに 1 case**
-    /// + 下の `traits` switch に 1 行を追加する。enum にすることで、文字列
-    /// literal の typo (例: `"Wirte"`) がコンパイルエラーで弾かれる。
-    /// `rawValue` は LLM から飛んでくる tool name と一致する必要がある。
+    /// Enumeration of builtin tool names that carry traits. **When adding a new
+    /// tool, add one case here** + one line to the `traits` switch below. Using
+    /// an enum makes string-literal typos (e.g. `"Wirte"`) get rejected as
+    /// compile errors. `rawValue` must match the tool name coming from the LLM.
     enum BuiltinToolName: String, CaseIterable {
         case write = "Write"
         case edit = "Edit"
@@ -2362,32 +2484,34 @@ class ChatService: ObservableObject {
         case webFetch = "web_fetch"
 
         var traits: ToolTrait {
-            // `mutating` は同時に `serial` でもある (mutation は順序依存 +
-            // approval スロット競合で並列化不可) が、明示的に両方書いて
-            // 読みやすさを優先する。`web_fetch` は `serial + requiresApproval`
-            // で `mutating` ではない (外部読み取りなのでローカル状態は変えない)
-            // ことが OptionSet で自然に表現できる。
+            // `mutating` is also `serial` (mutation can't be parallelized due to
+            // order dependence + approval slot contention), but write both
+            // explicitly to favor readability. The OptionSet naturally expresses
+            // that `web_fetch` is `serial + requiresApproval` but not `mutating`
+            // (it reads externally, so it doesn't change local state).
             switch self {
             case .write, .edit:
                 return [.mutating, .serial]
             case .gitCommit, .gitCreateBranch, .gitPush, .ghPRCreate:
                 return [.mutating, .serial, .requiresApproval]
             case .runCommand:
-                // 内容次第で何でも変えうる (rm, mv, build artifact 生成,
-                // CI トリガー等)。dedup 履歴の invalidation を保守側に倒す。
+                // Can change anything depending on the content (rm, mv, build
+                // artifact generation, CI trigger, etc.). Err conservative on
+                // dedup history invalidation.
                 return [.mutating, .serial, .requiresApproval]
             case .webFetch:
-                // 外部 URL を読むだけで mutating ではない。ただし
-                // approval 必須なので `WriteApprovalService.pending` の
-                // 単一スロット競合を避けるため serial。
+                // Only reads an external URL, so not mutating. But it requires
+                // approval, so it's serial to avoid single-slot contention on
+                // `WriteApprovalService.pending`.
                 return [.serial, .requiresApproval]
             }
         }
     }
 
-    /// ツール名 → trait。`BuiltinToolName` の `CaseIterable` から自動生成する
-    /// ことで、enum に case を足し忘れたら集合に入らない、入れたら自動的に
-    /// 全 derived set に反映される、という 1 ソース性を保つ。
+    /// Tool name → trait. Auto-generated from `BuiltinToolName`'s `CaseIterable`,
+    /// preserving single-source-ness: forget to add a case to the enum and it
+    /// won't be in the set; add it and it's automatically reflected in all
+    /// derived sets.
     private nonisolated static let toolTraits: [String: ToolTrait] = {
         var map: [String: ToolTrait] = [:]
         for tool in BuiltinToolName.allCases {
@@ -2396,74 +2520,82 @@ class ChatService: ObservableObject {
         return map
     }()
 
-    /// `dedup history invalidation` 対象のツール名集合 (= `.mutating` を持つ)。
-    /// `didMutateState` から参照する。
+    /// Set of tool names targeted by `dedup history invalidation` (= those with
+    /// `.mutating`). Referenced from `didMutateState`.
     private nonisolated static let mutatingToolNames: Set<String> = Set(
         toolTraits.compactMap { $0.value.contains(.mutating) ? $0.key : nil }
     )
 
-    /// 並列実行を禁止するツール名集合 (= `.serial` を持つ)。
-    /// `executeToolCalls` の parallel / serial split で参照する。
+    /// Set of tool names that forbid parallel execution (= those with `.serial`).
+    /// Referenced in `executeToolCalls`'s parallel / serial split.
     private nonisolated static let serializedToolNames: Set<String> = Set(
         toolTraits.compactMap { $0.value.contains(.serial) ? $0.key : nil }
     )
 
-    /// 承認 UI を出すツール名集合 (= `.requiresApproval` を持つ)。
-    /// `_session_id` の自動注入経路で参照する。`nonisolated` because
+    /// Set of tool names that show an approval UI (= those with
+    /// `.requiresApproval`). Referenced in the `_session_id` auto-injection path.
+    /// `nonisolated` because
     /// `executeToolCalls` reads it from an `@Sendable` task closure that runs
     /// off the MainActor.
     private nonisolated static let approvalToolNames: Set<String> = Set(
         toolTraits.compactMap { $0.value.contains(.requiresApproval) ? $0.key : nil }
     )
 
-    /// あるツール呼び出しが「実際にディスク / git 状態を変化させたか」判定する。
-    /// 単純に `isMutating && !isError` だと `git_commit` の落とし穴に嵌る:
-    /// - `paths` 指定時は最初に `git add` で index を変えてから `commit` を試すので、
-    ///   `user rejected` / `commit failed` でも `Error:` を返しつつ index は変化済み。
-    /// - `paths` 空でも、`git commit` 起動中に pre-commit hook が整形・再 stage して
-    ///   から非 0 で落ちると、index/worktree は変化済みのまま `Error:` が返る。
-    /// 厳密な判定は `runGitCommit` 側からの構造化結果が必要だが、ここでは保守側に
-    /// 倒して `git_commit` の error は一律 mutation 扱いにする。誤判定 (= 余計な
-    /// clear) は次ラウンドで dedup 機会を 1 回逃すだけでロジック上の正しさは
-    /// 失われない (false positive はコスト小、false negative は stale 抑止のリスク大)。
-    /// `Write` / `Edit` は `atomically:true` で書き込むため `isError == true` なら
-    /// 実際の書き込みは起きていない (ファイルシステムに副作用なし) ので
-    /// `!isError` のままでよい。
+    /// Determines whether a tool call "actually changed disk / git state". A
+    /// plain `isMutating && !isError` falls into `git_commit`'s pitfall:
+    /// - When `paths` is specified, it first changes the index via `git add` then
+    ///   tries `commit`, so even on `user rejected` / `commit failed` it returns
+    ///   `Error:` while the index is already changed.
+    /// - Even with empty `paths`, if a pre-commit hook reformats / re-stages
+    ///   while `git commit` is running and then exits non-zero, `Error:` is
+    ///   returned with the index/worktree already changed.
+    /// A strict judgment would need structured results from the `runGitCommit`
+    /// side, but here we err conservative and treat any `git_commit` error
+    /// uniformly as a mutation. A misjudgment (= an unnecessary clear) only
+    /// misses one dedup opportunity next round and doesn't lose logical
+    /// correctness (a false positive is low cost, a false negative carries a high
+    /// risk of failing stale suppression). `Write` / `Edit` write with
+    /// `atomically:true`, so on `isError == true` no actual write happened (no
+    /// filesystem side effect), so leaving it as `!isError` is fine.
     ///
-    /// **`run_command` の `[USER_DENIED]` 特例**: `BuiltinWriteTools.runCommand`
-    /// は承認パネルで拒否されるとシェルを **一切起動せず** に返るので、拒否
-    /// 経路だけは確定で副作用ゼロ。`Error: [USER_DENIED]` プレフィックスを
-    /// 見て false を返すことで、不要な dedup 履歴クリアを避ける。
-    /// `git_commit` 側は denial 前に `git add` が走りうるのでこの特例は適用
-    /// しない (index は既に変化している可能性がある)。
+    /// **The `run_command` `[USER_DENIED]` special case**:
+    /// `BuiltinWriteTools.runCommand` returns **without launching the shell at
+    /// all** when denied in the approval panel, so the denial path alone is
+    /// definitively side-effect-free. Returning false on seeing the `Error:
+    /// [USER_DENIED]` prefix avoids an unnecessary dedup history clear. The
+    /// `git_commit` side doesn't get this special case because `git add` may run
+    /// before denial (the index may already be changed).
     private static func didMutateState(toolName: String?, isError: Bool, outputText: String) -> Bool {
         guard let toolName, mutatingToolNames.contains(toolName) else { return false }
         if !isError { return true }
-        // run_command の denial だけは確定で no-op なので false。
+        // Only run_command's denial is definitively a no-op, so false.
         if toolName == "run_command", WriteApprovalService.isUserDeniedToolResult(outputText) {
             return false
         }
-        // git_commit は git add / pre-commit hook いずれの経路でも error 時に
-        // 状態が変化しうるので、保守的に true を返す。
-        // run_command は中身がブラックボックス (`rm`, ビルド成果物生成, 部分的に
-        // 変更してから非 0 終了等) なので、error でも保守的に mutation 扱い。
+        // git_commit's state can change on error via either the git add or
+        // pre-commit hook path, so return true conservatively.
+        // run_command's content is a black box (`rm`, build artifact generation,
+        // partial change then non-zero exit, etc.), so treat error as mutation
+        // conservatively too.
         return toolName == "git_commit" || toolName == "run_command"
     }
 
-    /// `tool_history_cleared` イベントに付ける `reason` を分類する。
-    /// 成功時は `nil` (=「正常な mutation 後 clear」とログから読める)。
-    /// `git_commit` の error は実害の有無で 3 段階に分ける:
-    /// - `precondition_failed`: `git add` も `git commit` も走っておらず、
-    ///   実際は state 変化なし。clear は false positive で、後段の集計で
-    ///   「保守的すぎた」回数を測るのに使える。
-    /// - `user_rejected`: ユーザが承認ダイアログで拒否した。`paths` 付きなら
-    ///   `git add` は走っているので index は変化済みの可能性がある。
-    /// - `commit_failed_after_possible_mutation`: `git commit` 自体が非 0
-    ///   で落ちた。pre-commit hook が整形・再 stage してから失敗していると
-    ///   index/worktree は変化済み。
-    /// `git_commit` 以外の mutating tool error は (現状の Write/Edit では
-    /// `didMutateState` で false になるため) この関数まで到達しないが、
-    /// 将来の拡張を考慮して fallback の `tool_error_conservative` を返す。
+    /// Classifies the `reason` attached to the `tool_history_cleared` event. On
+    /// success it's `nil` (= readable from the log as "a clear after a normal
+    /// mutation"). A `git_commit` error is split into 3 levels by whether there
+    /// was actual harm:
+    /// - `precondition_failed`: neither `git add` nor `git commit` ran, so
+    ///   actually no state change. The clear is a false positive, usable in the
+    ///   later aggregation to measure how often it was "too conservative".
+    /// - `user_rejected`: the user rejected in the approval dialog. With `paths`,
+    ///   `git add` ran, so the index may already be changed.
+    /// - `commit_failed_after_possible_mutation`: `git commit` itself exited
+    ///   non-zero. If a pre-commit hook reformatted / re-staged before failing,
+    ///   the index/worktree is already changed.
+    /// Mutating-tool errors other than `git_commit` don't reach this function
+    /// (because with the current Write/Edit, `didMutateState` returns false), but
+    /// considering future extension, return the fallback
+    /// `tool_error_conservative`.
     private static func clearReason(
         toolName: String?,
         isError: Bool,
@@ -2472,27 +2604,30 @@ class ChatService: ObservableObject {
         if !isError { return nil }
         guard toolName == "git_commit" else { return "tool_error_conservative" }
 
-        // BuiltinWriteTools.runGitCommit の error メッセージ前置と対応:
-        // (順序は runGitCommit の return 順)
+        // Corresponds to the error message prefixes of
+        // BuiltinWriteTools.runGitCommit (the order is runGitCommit's return
+        // order):
         if outputText.hasPrefix("Error: missing required argument") { return "precondition_failed" }
         if outputText.contains("no exploration targets selected") { return "precondition_failed" }
         if outputText.contains("is outside the session's selected targets") { return "precondition_failed" }
         if outputText.contains("no staged changes to commit") { return "precondition_failed" }
         if outputText.hasPrefix("Error: git add failed") { return "commit_failed_after_possible_mutation" }
-        // 承認 UI 拒否経路の判定。`WriteApprovalService.formatDeniedToolResult`
-        // が返す `Error: [USER_DENIED] tool=...` プレフィックスを見る。旧フォーマット
-        // (`Error: user rejected the commit`) は完全に置き換わっているが、
-        // ログ互換のため文言マッチも残しておく。
+        // Judging the approval-UI rejection path. Look at the `Error:
+        // [USER_DENIED] tool=...` prefix returned by
+        // `WriteApprovalService.formatDeniedToolResult`. The old format (`Error:
+        // user rejected the commit`) is fully replaced, but keep the wording
+        // match too for log compatibility.
         if WriteApprovalService.isUserDeniedToolResult(outputText) { return "user_rejected" }
         if outputText.contains("user rejected the commit") { return "user_rejected" }
         if outputText.hasPrefix("Error: git commit failed") { return "commit_failed_after_possible_mutation" }
         return "git_commit_error_unclassified"
     }
 
-    /// 同じ意味のツール呼び出しが「JSON 整形違いで別物に見える」状況を防ぐため、
-    /// arguments を一度デコードして key を sort し直してから signature にする。
-    /// 内部メタデータ (`_turn_id` / `_target_ids`) は ChatService が後で注入する
-    /// もので LLM が制御してないので除外する。
+    /// To prevent the situation where semantically identical tool calls "look
+    /// different due to JSON formatting differences", decode arguments once and
+    /// re-sort the keys before making the signature. Internal metadata
+    /// (`_turn_id` / `_target_ids`) is injected later by ChatService and isn't
+    /// controlled by the LLM, so exclude it.
     private func canonicalToolSignature(name: String, argumentsJSON: String) -> String {
         let argsData = argumentsJSON.data(using: .utf8) ?? Data()
         if var parsed = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] {
@@ -2514,13 +2649,15 @@ class ChatService: ObservableObject {
 
     // MARK: - Payload conversion
 
-    /// 計測: payload に乗る各 message から「どの成分が変わったか」を
-    /// 後で diff で追えるようにする per-message metadata。隣接 stream_round で
-    /// この配列を JSON diff にかければ、KV cache の prefix divergence が起きた
-    /// メッセージ index と成分を即座に特定できる。
-    /// - 各 entry: index/role/serialized_bytes/content_bytes/tool_calls_count/
+    /// Measurement: per-message metadata that lets you later diff "which
+    /// component changed" from each message on the payload. Running a JSON diff
+    /// on this array between adjacent stream_rounds immediately identifies the
+    /// message index and component where the KV cache's prefix divergence
+    /// occurred.
+    /// - Each entry: index/role/serialized_bytes/content_bytes/tool_calls_count/
     ///   tool_call_args_bytes/content_hash/tool_calls_hash/full_hash
-    /// - hash は SHA-256 を hex 16 桁に切り詰め (衝突確率は実用上ゼロで人間可読)
+    /// - hash is SHA-256 truncated to 16 hex digits (collision probability is
+    ///   practically zero and it's human-readable)
     static func payloadMessageDigests(_ messages: [[String: Any]]) -> [[String: Any]] {
         messages.enumerated().map { index, msg in
             let role = (msg["role"] as? String) ?? "?"
@@ -2582,20 +2719,23 @@ class ChatService: ObservableObject {
 
     private static func shortHash(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
-        // 8 byte = 16 hex chars。衝突確率 2^-64 で実用十分、ログに優しい長さ。
+        // 8 bytes = 16 hex chars. Collision probability 2^-64 is practically
+        // sufficient, and it's a log-friendly length.
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     private func buildPayloadMessages(messages: ArraySlice<ChatMessage>) -> [[String: Any]] {
         var result: [[String: Any]] = []
         for msg in messages {
-            // 空 assistant (content trimmed が空 + tool_calls 無し) は payload に
-            // 載せない。empty_response auto-retry の retry exhausted 経路で残る
-            // 「空の assistant 1 件」が中盤に入ると、Qwen3 等のチャットテンプレート
-            // が `<|im_start|>assistant<|im_end|>` 相当の特殊 token 列を出して、
-            // ターン跨ぎの KV cache prefix が壊れる現象を観測している (実測:
-            // turn 4 round 1 で 16K トークン分の cache miss / 116s スパイク)。
-            // 意味論的にも no-op なので payload から落として問題なし。
+            // Don't put an empty assistant (content trimmed empty + no
+            // tool_calls) on the payload. We've observed that when "a single
+            // empty assistant" left by the empty_response auto-retry's
+            // retry-exhausted path lands in the middle, chat templates like Qwen3
+            // emit a special token sequence equivalent to
+            // `<|im_start|>assistant<|im_end|>` and the cross-turn KV cache prefix
+            // breaks (measured: 16K tokens of cache miss / 116s spike at turn 4
+            // round 1). Semantically it's a no-op too, so dropping it from the
+            // payload is fine.
             if msg.role == .assistant {
                 let trimmedEmpty = msg.content
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2607,10 +2747,11 @@ class ChatService: ObservableObject {
             }
             switch msg.role {
             case .system, .user:
-                // `transportRoleOverride` が指定されてれば payload 上の role を
-                // 限定マーカーに従って書き換える。`ChatMessage.init` 側で role と
-                // override の組み合わせを assert 済みなので、ここでは case 別に
-                // 確定値を引き出すだけで済む。
+                // If `transportRoleOverride` is specified, rewrite the role on
+                // the payload according to the restricting marker. The
+                // role/override combination is already asserted in
+                // `ChatMessage.init`, so here it suffices to pull out the
+                // determined value per case.
                 let effectiveRole: String = {
                     guard let override = msg.transportRoleOverride else {
                         return msg.role.rawValue
@@ -2620,8 +2761,9 @@ class ChatService: ObservableObject {
                         return ChatRole.user.rawValue
                     }
                 }()
-                // preassembly を user msg に prepend した版 (`payloadContentOverride`)
-                // があればそれを優先。元の `content` は UI 表示用に残す。
+                // Prefer the version with preassembly prepended to the user msg
+                // (`payloadContentOverride`) if present. The original `content`
+                // is kept for UI display.
                 let payloadContent = msg.payloadContentOverride ?? msg.content
                 result.append([
                     "role": effectiveRole,

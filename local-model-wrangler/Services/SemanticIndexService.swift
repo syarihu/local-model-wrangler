@@ -1,16 +1,16 @@
 import CryptoKit
 import Foundation
 
-/// プロジェクト探索対象のコードを意味検索可能にするインデックスサービス。
+/// Index service that makes project exploration target code semantically searchable.
 ///
-/// チャンクごとに `EmbeddingServerService` の `/v1/embeddings` を叩いて
-/// ベクトル化し、`~/.local-model-wrangler/embeddings/index.json` に永続化する。
-/// 検索は in-memory の cosine similarity 線形スキャン (典型的な数十K-数百K
-/// チャンクなら 50-200ms 程度)。
-/// 高頻度に更新される progress 系の値をまとめた lightweight ObservableObject。
-/// `SemanticIndexService` 本体は isIndexing 切り替え等の低頻度 boolean だけを
-/// publish するので、indexing banner だけがこちらの progress を購読し、
-/// ChatView 全体は本体だけ購読していれば余計な再評価が走らない。
+/// Each chunk is vectorized by calling `EmbeddingServerService`'s `/v1/embeddings`
+/// and persisted to `~/.local-model-wrangler/embeddings/index.json`.
+/// Search is an in-memory cosine similarity linear scan (typically ~50-200ms for
+/// tens of thousands to hundreds of thousands of chunks).
+/// Lightweight ObservableObject collecting the frequently-updated progress values.
+/// The `SemanticIndexService` itself only publishes low-frequency booleans such as
+/// isIndexing toggles, so only the indexing banner subscribes to this progress;
+/// ChatView as a whole subscribes only to the service itself, avoiding extra re-evaluation.
 @MainActor
 final class SemanticIndexProgress: ObservableObject {
     @Published private(set) var progress: Double = 0
@@ -52,30 +52,30 @@ class SemanticIndexService: ObservableObject {
     private static let chunkLines = 50
     private static let overlapLines = 5
     private static let maxFileBytes = 500 * 1024
-    /// 1 チャンクの上限文字数。embedding server (`--ctx-size 8192` 相当) を
-    /// 超える長文を投げ込むとサーバーがストールするケースがあるので、
-    /// minified JS / base64 / 1行数千文字のテストデータみたいな入力で
-    /// indexing が固まらないよう事前にスキップする。
+    /// Max characters per chunk. Throwing in text longer than the embedding server's
+    /// capacity (roughly `--ctx-size 8192`) can stall the server, so skip such inputs
+    /// up front (minified JS / base64 / test data with thousands of chars on one line)
+    /// to keep indexing from hanging.
     private static let maxChunkChars = 12 * 1024
     nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
         "md", "yaml", "yml", "toml", "json", "txt", "sh"
     ]
-    /// 中間ビルド成果物・依存物が入るディレクトリ名。`.gitignore` 由来でフィルタ
-    /// されてくれれば良いんだけど、誤って tracked になってる / モジュール毎の
-    /// `build/` がルート `.gitignore` で拾えてない等のリアルケースがあるので、
-    /// パス成分に含まれてたら git 側でも fallback 側でもハードコードで除外する。
+    /// Directory names holding intermediate build artifacts/dependencies. Ideally
+    /// `.gitignore` filters these out, but real cases exist where they get accidentally
+    /// tracked or a per-module `build/` isn't caught by the root `.gitignore`, so if a
+    /// path component contains one we hard-code its exclusion on both the git and fallback paths.
     nonisolated static let ignoredDirectoryNames: Set<String> = [
         "node_modules", "Pods", "build", "dist", "target",
         "DerivedData", "__pycache__", "vendor",
-        ".gradle", ".idea", "out" // Android / IntelliJ / Kotlin 系の頻出 build 出力
+        ".gradle", ".idea", "out" // common Android / IntelliJ / Kotlin build outputs
     ]
 
-    /// embedding server 専用のタイムアウト付き URLSession。`URLSession.shared` の
-    /// 既定値だと `timeoutIntervalForResource` が 7 日のため、サーバーが応答を
-    /// 中途で止めると実質永久待ちになる。30 秒で打ち切れば 1 チャンク失敗の
-    /// 損失で済み、indexing 全体が止まるのを防げる。
+    /// URLSession with timeouts dedicated to the embedding server. `URLSession.shared`'s
+    /// default `timeoutIntervalForResource` is 7 days, so if the server stops responding
+    /// mid-stream the wait is effectively forever. Cutting off at 30s limits the loss to a
+    /// single failed chunk and prevents the entire indexing from stalling.
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
@@ -86,8 +86,9 @@ class SemanticIndexService: ObservableObject {
     @Published private(set) var indexedTargetIDs: Set<UUID> = []
     @Published private(set) var totalChunks: Int = 0
     @Published private(set) var isIndexing: Bool = false
-    /// FSEvents 経由の差分再 index 中フラグ。フル `indexTarget` と並走させない
-    /// ためだけの内部排他で、`isIndexing` とは別系統。chat への UI 影響は無し。
+    /// Flag for incremental reindex in progress via FSEvents. Internal mutex solely to
+    /// keep it from running concurrently with a full `indexTarget`; separate from
+    /// `isIndexing`. No UI impact on chat.
     @Published private(set) var isReindexingIncremental: Bool = false
     @Published private(set) var indexingTargetName: String?
     @Published private(set) var lastError: String?
@@ -95,9 +96,10 @@ class SemanticIndexService: ObservableObject {
     private var chunks: [IndexedChunk] = []
     private let appSettings = AppSettingsService.shared
 
-    // ファイル毎・チャンク毎に @Published を直接いじると、indexing banner を観測
-    // している ChatView 全体が数千〜数万回再評価されてしまう。代わりに内部値を
-    // 更新して 150ms 間隔でまとめて公開し、UI 反映を ~6Hz に抑える。
+    // Touching @Published directly per file/per chunk would re-evaluate the whole
+    // ChatView observing the indexing banner thousands to tens of thousands of times.
+    // Instead, update internal values and publish them in batches at 150ms intervals,
+    // capping UI updates at ~6Hz.
     private var pendingProgress: Double = 0
     private var pendingFilesDone: Int = 0
     private var pendingChunkCount: Int = 0
@@ -150,11 +152,11 @@ class SemanticIndexService: ObservableObject {
         }
     }
 
-    /// 巨大な chunks 配列を JSON にエンコードしてディスクに書く処理は数百MB
-    /// 規模になるとメインスレッドを数秒固める。snapshot をとってバックグラウンド
-    /// に投げる fire-and-forget 方式にし、UI を止めない。100 チャンクごとに
-    /// 走るので一部 race して旧 snapshot が後勝ちする可能性は理論上あるが、
-    /// 直後の save がすぐ正しい状態を上書きするので実害は無視できる。
+    /// Encoding the huge chunks array to JSON and writing it to disk freezes the main
+    /// thread for seconds at the hundreds-of-MB scale. Use a fire-and-forget approach that
+    /// takes a snapshot and dispatches to the background so the UI isn't blocked. Since this
+    /// runs every 100 chunks, in theory a race could let a stale snapshot win, but the
+    /// immediately following save overwrites it with the correct state, so the harm is negligible.
     private func save() {
         let snapshot = chunks
         let url = storeURL
@@ -180,9 +182,9 @@ class SemanticIndexService: ObservableObject {
 
     func indexTarget(_ target: ExplorationTarget) async {
         guard !isIndexing else { return }
-        // ベンチ実行中は llama-server の prompt cache を温めた状態を保ちつつ
-        // チャットを回すため、埋め込み API による GPU 競合を避ける。サービス側
-        // でも reject することで、UI の disable 漏れがあっても二重防御になる。
+        // During benchmark runs we keep chatting while llama-server's prompt cache stays
+        // warm, so avoid GPU contention from the embedding API. Rejecting here on the
+        // service side provides defense-in-depth even if the UI fails to disable it.
         if BenchRunnerService.shared.isRunning {
             lastError = "ベンチマーク実行中はインデックス処理を開始できません"
             return
@@ -203,16 +205,15 @@ class SemanticIndexService: ObservableObject {
             resetPendingProgress()
         }
 
-        // 既存のチャンクから content hash → vector のキャッシュを先に作っておく。
-        // ブランチ切替後の再インデックス等で、内容が同じチャンクは embed を省ける。
+        // Build a content hash → vector cache from existing chunks up front. On a
+        // reindex after a branch switch etc., chunks with identical content can skip embed.
         let hashCache = buildHashCache()
 
-        // 既存のチャンクを削除して再インデックス
         chunks.removeAll { $0.targetID == target.id }
 
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
-        // collectFiles は git ls-files を waitUntilExit() で同期待ちするので、
-        // 大規模リポだとメインスレッドが数秒固まる。バックグラウンドに逃がす。
+        // collectFiles synchronously waits on git ls-files via waitUntilExit(), which
+        // freezes the main thread for seconds on large repos. Offload to the background.
         let files = await Task.detached(priority: .utility) {
             Self.collectFilesNonIsolated(under: rootURL)
         }.value
@@ -236,8 +237,8 @@ class SemanticIndexService: ObservableObject {
                 newChunks.append(contentsOf: chunksFromFile)
                 pendingChunkCount += chunksFromFile.count
                 sinceLastSave += chunksFromFile.count
-                // 大規模リポでクラッシュ / 強制終了しても進捗が消えないよう、
-                // 100 チャンクごとに中間 save。
+                // Intermediate save every 100 chunks so progress survives a crash or
+                // force-quit on a large repo.
                 if sinceLastSave >= 100 {
                     chunks.append(contentsOf: newChunks)
                     totalChunks = chunks.count
@@ -247,7 +248,7 @@ class SemanticIndexService: ObservableObject {
                     sinceLastSave = 0
                 }
             } catch {
-                // 1ファイルの失敗で全体を止めない。最後のエラーだけ記録。
+                // Don't stop the whole run on a single file's failure. Record only the last error.
                 lastError = "\(fileURL.lastPathComponent): \(error.localizedDescription)"
                 continue
             }
@@ -259,27 +260,28 @@ class SemanticIndexService: ObservableObject {
         totalChunks = chunks.count
         indexedTargetIDs.insert(target.id)
         save()
-        // 永続ハッシュキャッシュもまとめて永続化。次回ブランチ往復時に効く。
+        // Persist the durable hash cache too. Pays off on the next branch round-trip.
         EmbeddingCacheService.shared.save()
 
-        // index 完了直後に janitor が watcher を立ち上げられるよう refresh。
-        // これが無いと最大 30 秒分のファイル変更を取りこぼす可能性がある。
+        // Refresh so the janitor can spin up its watcher right after indexing completes.
+        // Without this, up to 30 seconds of file changes could be missed.
         IndexJanitorService.shared.refresh()
     }
 
-    /// FSEvents 経由で検知されたファイル変更分だけ再 index する差分 API。
-    /// `IndexJanitorService` が idle 時に呼ぶ。フル `indexTarget` と排他。
+    /// Incremental API that reindexes only the file changes detected via FSEvents.
+    /// Called by `IndexJanitorService` while idle. Mutually exclusive with a full `indexTarget`.
     /// - Parameters:
-    ///   - urls: 再 index 対象の絶対パス
-    ///   - target: それらが属する target
-    ///   - shouldContinue: ファイル毎の処理直前に呼ばれる継続チェック。`false` を
-    ///     返すと残りをキャンセルして打ち切る (chat ストリーミング開始検知用)
-    ///   - onProgress: ファイル毎の処理開始時に呼ばれる通知。UI 表示更新用
-    /// 戻り値は「中断されて未処理のまま残った URL リスト」。`shouldContinue` が
-    /// 途中で false を返したり Task.isCancelled になったりすると、その時点以降の
-    /// URL を返す。呼び出し側 (janitor) はこれを dirty queue に戻して次 tick で
-    /// 再処理する責務を持つ。完走時は `[]`、開始拒否時は元の `urls` をそのまま返す
-    /// (= 1 件も処理してないので全件を再キュー対象にできる)。
+    ///   - urls: absolute paths to reindex
+    ///   - target: the target they belong to
+    ///   - shouldContinue: continuation check invoked just before each file is processed.
+    ///     Returning `false` cancels the rest and bails out (used to detect chat streaming start).
+    ///   - onProgress: notification invoked when each file's processing starts. Used for UI updates.
+    /// The return value is the list of URLs left unprocessed after an interruption. If
+    /// `shouldContinue` returns false partway through or Task.isCancelled becomes true, the
+    /// URLs from that point onward are returned. The caller (janitor) is responsible for
+    /// putting them back into the dirty queue to reprocess on the next tick. Returns `[]` on
+    /// full completion, and the original `urls` unchanged when start is rejected
+    /// (= nothing was processed, so all can be re-queued).
     @discardableResult
     func reindexFiles(
         _ urls: [URL],
@@ -288,18 +290,17 @@ class SemanticIndexService: ObservableObject {
         onProgress: (@MainActor (URL) -> Void)? = nil
     ) async -> [URL] {
         guard !isIndexing, !isReindexingIncremental else { return urls }
-        // ベンチ実行中は埋め込み呼び出しでの GPU 競合を避ける (= 開始しない)。
-        // janitor 経由の incremental reindex は user に見えない経路だが、ベンチ
-        // のサンプルを汚すので同じく拒否する。元の URL リストをそのまま返して
-        // 再キューさせる。
+        // During benchmark runs, avoid GPU contention from embedding calls (= don't start).
+        // The janitor-driven incremental reindex is a user-invisible path, but it would
+        // pollute the benchmark samples, so reject it too. Return the original URL list
+        // unchanged so it gets re-queued.
         if BenchRunnerService.shared.isRunning { return urls }
         guard !urls.isEmpty else { return [] }
         isReindexingIncremental = true
         defer { isReindexingIncremental = false }
 
-        // 差分 reindex でもハッシュキャッシュを使う。たとえばファイルを編集して
-        // 戻した (revert) 場合、旧チャンクの hash と新チャンクの hash が一致するので
-        // embed call ゼロで済む。
+        // Use the hash cache for incremental reindex too. For example, if a file is edited
+        // and reverted, the old and new chunk hashes match, so zero embed calls are needed.
         let hashCache = buildHashCache()
 
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
@@ -307,29 +308,29 @@ class SemanticIndexService: ObservableObject {
         var unprocessed: [URL] = []
         for (idx, fileURL) in urls.enumerated() {
             if Task.isCancelled || !shouldContinue() {
-                // 残り全部を呼び出し側に返して再キューしてもらう。これがないと
-                // janitor が dirty を空にした後の途中中断で、ファイル変更履歴が
-                // silent に消える。
+                // Return all remaining URLs to the caller for re-queuing. Without this, a
+                // mid-run interruption after the janitor emptied dirty would silently drop
+                // the file change history.
                 unprocessed = Array(urls[idx...])
                 break
             }
             onProgress?(fileURL)
 
             let relPath = relativePath(from: rootURL, to: fileURL)
-            // 既存のチャンクを削除 (削除されたファイルにも対応するため、新 embed の有無に
-            // 関わらず古いチャンクは必ず除去)
+            // Remove existing chunks (to handle deleted files too, always purge old chunks
+            // regardless of whether a new embed happens).
             chunks.removeAll { $0.targetID == target.id && $0.relativePath == relPath }
 
-            // collect 側で除外されてるパス (build/ 配下等) は reindex でも触らない。
-            // これが無いと「古い chunk は消えるけど、ファイルは disk にあるから即
-            // 再 embed」という抜け道で復活してしまう。catchup が消したい意図とも
-            // 合致する。
+            // Don't touch paths excluded by the collect side (e.g. under build/) during
+            // reindex either. Without this, there's a loophole where the old chunk is removed
+            // but the file is still on disk, so it immediately re-embeds and revives. This also
+            // matches what catchup intends to remove.
             let components = relPath.split(separator: "/").map(String.init)
             if components.contains(where: { Self.ignoredDirectoryNames.contains($0) }) {
                 continue
             }
 
-            // ファイルが残っていれば re-embed。削除されたファイルなら除去のみで終了。
+            // Re-embed if the file still exists. For a deleted file, finish after removal only.
             guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
             do {
                 let chunksFromFile = try await indexFile(
@@ -352,27 +353,27 @@ class SemanticIndexService: ObservableObject {
         return unprocessed
     }
 
-    /// アプリ起動時 / target が再 indexed になった直後等に、ディスクの現状と保持
-    /// チャンクの mtime を比較して「アプリ落ちてた間に変わった / 新しく増えた / 削除
-    /// された」ファイルを検出する。実 reindex はせず、対象 URL の配列を返すので、
-    /// 呼び出し側は `IndexJanitorService` の dirty queue に積んで通常の idle 経路で
-    /// 処理させる。
-    /// - 重い (大規模リポでファイル走査) ので detached で呼ぶこと
+    /// On app launch / right after a target is reindexed, compare the current disk state
+    /// against the held chunks' mtimes to detect files that changed while the app was down,
+    /// were newly added, or were deleted. Does no actual reindex; returns the array of target
+    /// URLs so the caller can enqueue them into `IndexJanitorService`'s dirty queue to be
+    /// processed via the normal idle path.
+    /// - Heavy (scans files on large repos), so call it detached.
     func detectStaleFiles(in target: ExplorationTarget) async -> [URL] {
         guard indexedTargetIDs.contains(target.id) else { return [] }
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
 
-        // target に紐付く chunks から「ファイル毎の (代表的な) mtime」を構築。
-        // 同一ファイル内の chunks は同じ mtime のはずだが、整合性が崩れててもよう
-        // 最大値を採用する。
+        // Build a per-file (representative) mtime from the chunks tied to this target.
+        // Chunks within the same file should share an mtime, but adopt the max value so it
+        // holds up even if consistency is broken.
         var storedMtime: [String: TimeInterval] = [:]
         for chunk in chunks where chunk.targetID == target.id {
             if let mtime = chunk.fileMtime {
                 let current = storedMtime[chunk.relativePath] ?? 0
                 if mtime > current { storedMtime[chunk.relativePath] = mtime }
             } else if storedMtime[chunk.relativePath] == nil {
-                // mtime 未保存の旧チャンクはとにかく再評価対象なので 0 を入れて
-                // 後段で必ず差分扱いにする
+                // Old chunks without a stored mtime are reevaluation candidates regardless,
+                // so insert 0 to force them to be treated as changed downstream.
                 storedMtime[chunk.relativePath] = 0
             }
         }
@@ -390,22 +391,22 @@ class SemanticIndexService: ObservableObject {
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
                   let date = attrs[.modificationDate] as? Date
             else {
-                // 取れないファイルはとりあえず差分扱いにして再 embed させる
+                // For files whose attributes can't be read, treat as changed and re-embed.
                 stale.append(fileURL)
                 continue
             }
             let currentMtime = date.timeIntervalSince1970
             if let stored = snapshot[rel] {
-                // mtime 一致なら未変更とみなす
+                // Matching mtime means unchanged.
                 if abs(stored - currentMtime) < 0.001 { continue }
                 stale.append(fileURL)
             } else {
-                // 既存チャンクが無い = 新規ファイル
+                // No existing chunk = new file.
                 stale.append(fileURL)
             }
         }
 
-        // 削除検知: 既存チャンクのパスがディスクに無い → reindex 対象 (削除のため)
+        // Deletion detection: an existing chunk's path is no longer on disk → reindex (to delete).
         for path in snapshot.keys where !seenPaths.contains(path) {
             stale.append(rootURL.appendingPathComponent(path))
         }
@@ -437,7 +438,7 @@ class SemanticIndexService: ObservableObject {
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970
 
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
-        // バイナリ検出 (頭8KBに NUL byte があれば skip)
+        // Binary detection (skip if a NUL byte appears in the first 8KB).
         let head = data.prefix(8192)
         if head.contains(0) { return [] }
         guard let text = String(data: data, encoding: .utf8) else { return [] }
@@ -456,18 +457,18 @@ class SemanticIndexService: ObservableObject {
                 lineStart += Self.chunkLines - Self.overlapLines
                 continue
             }
-            // 上限超のチャンク (minified JS / base64 等) は embedding server を
-            // ストールさせる原因になるのでスキップ。indexing 全体を守る方を優先。
+            // Chunks over the limit (minified JS / base64 etc.) can stall the embedding
+            // server, so skip them. Prioritize protecting the indexing as a whole.
             if chunkText.count > Self.maxChunkChars {
                 lineStart += Self.chunkLines - Self.overlapLines
                 if lineEnd >= lines.count { break }
                 continue
             }
-            // コンテンツハッシュキャッシュ — 3 層構造:
-            //   1. 引数 cache (現セッション内、現存 chunks から構築) ← 最速
-            //   2. EmbeddingCacheService (永続グローバル、ブランチ往復用) ← 高速
-            //   3. embedding server に問い合わせ ← 100ms/chunk
-            // ブランチ切替・revert・worktree 跨ぎでヒット率が高くなる。
+            // Content hash cache — 3-tier:
+            //   1. argument cache (within current session, built from existing chunks) ← fastest
+            //   2. EmbeddingCacheService (persistent global, for branch round-trips) ← fast
+            //   3. query the embedding server ← 100ms/chunk
+            // Hit rate is high across branch switches, reverts, and worktrees.
             let hash = Self.sha256(chunkText)
             let vector: [Float]
             if let cached = cache[hash] {
@@ -497,9 +498,10 @@ class SemanticIndexService: ObservableObject {
         return chunks
     }
 
-    /// 既存 chunks 全体から `contentHash → vector` の辞書を作る。`indexFile` 呼び出し
-    /// 前に 1 度作って渡すと、O(N) ルックアップで embed call を skip できる。target を
-    /// 跨いで共有 (別 target で同じファイル内容があれば再利用) するため target で絞らない。
+    /// Build a `contentHash → vector` dictionary from all existing chunks. Building it once
+    /// and passing it before calling `indexFile` lets embed calls be skipped via O(N) lookup.
+    /// Not filtered by target so it can be shared across targets (reused when another target
+    /// has the same file content).
     private func buildHashCache() -> [String: [Float]] {
         var cache: [String: [Float]] = [:]
         cache.reserveCapacity(chunks.count)
@@ -512,7 +514,7 @@ class SemanticIndexService: ObservableObject {
         return cache
     }
 
-    /// SHA256 を 16 進文字列で返す。CryptoKit は macOS 10.15+。
+    /// Returns SHA256 as a hex string. CryptoKit requires macOS 10.15+.
     nonisolated static func sha256(_ text: String) -> String {
         let digest = SHA256.hash(data: Data(text.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
@@ -520,15 +522,15 @@ class SemanticIndexService: ObservableObject {
 
     // MARK: - Search
 
-    /// `query` に対する関連チャンクを返す。auto-RAG 注入や semantic_search ツール
-    /// から使われる。
-    /// - `minScore`: 下限スコア (cosine similarity)。これ未満は捨てる。auto-RAG では
-    ///   ノイズが文脈を圧迫するので、`semantic_search` ツール (デフォルト 0) と
-    ///   違って厳しめにする想定。
-    /// - `maxPerFile`: 同一ファイルから採用する chunk の上限。1 ファイル内の隣接
-    ///   chunk が上位を独占して結果が偏るのを防ぐ。
-    /// - `mergeAdjacent`: 同一ファイル内で行範囲が近接 (gap ≤ 5) する chunk を 1 件に
-    ///   マージするか。auto-RAG に注入するときの件数を減らせる。
+    /// Returns chunks relevant to `query`. Used by auto-RAG injection and the
+    /// semantic_search tool.
+    /// - `minScore`: lower-bound score (cosine similarity). Anything below is discarded. In
+    ///   auto-RAG, noise crowds out the context, so this is meant to be stricter than the
+    ///   `semantic_search` tool (default 0).
+    /// - `maxPerFile`: cap on chunks adopted from the same file. Prevents adjacent chunks
+    ///   within one file from monopolizing the top and skewing results.
+    /// - `mergeAdjacent`: whether to merge chunks with nearby line ranges (gap ≤ 5) within
+    ///   the same file into one. Reduces the count when injecting into auto-RAG.
     func search(
         query: String,
         k: Int = 10,
@@ -547,21 +549,20 @@ class SemanticIndexService: ObservableObject {
             if score < minScore { continue }
             scored.append((chunk, score))
         }
-        // Swift 標準 `sort` は unstable なので、score 同点時の prefix(k) 境界が
-        // 実行毎にブレる。auto-RAG の再現性を確保するため
-        // (score desc, absolutePath asc, startLine asc) の複合キーで安定化する。
+        // Swift's standard `sort` is unstable, so the prefix(k) boundary wobbles per run
+        // when scores tie. To ensure auto-RAG reproducibility, stabilize with a composite
+        // key of (score desc, absolutePath asc, startLine asc).
         scored.sort(by: Self.searchOrdering)
 
-        // 処理順は **merge → cap → prefix(k)**:
-        // 隣接 chunk を merge してから per-file cap を適用しないと、`maxPerFile=1`
-        // のような厳しい cap で merge 候補が最初から捨てられて mergeAdjacent が
-        // 実質無効化される。merge を先にしておけば、同一ファイルの隣接 chunk
-        // は 1 件の merged 結果に集約され、cap の対象は「離れた位置にある同一
-        // ファイル chunk」だけに絞れる。
+        // Processing order is **merge → cap → prefix(k)**:
+        // If the per-file cap is applied before merging adjacent chunks, a strict cap like
+        // `maxPerFile=1` discards merge candidates from the start, effectively disabling
+        // mergeAdjacent. Merging first collapses adjacent chunks of the same file into one
+        // merged result, narrowing the cap's targets to just "same-file chunks at distant positions".
         let merged = mergeAdjacent ? mergeAdjacentChunks(scored) : scored
 
-        // 同一ファイル偏重抑制: 各ファイルで `maxPerFile` 件まで採用。`merged` は
-        // 既にスコア降順なので、上位から順に拾えば各ファイル上位 N 件になる。
+        // Suppress same-file dominance: adopt up to `maxPerFile` per file. `merged` is
+        // already score-descending, so picking from the top yields each file's top N.
         var perFileCount: [String: Int] = [:]
         var capped: [(IndexedChunk, Float)] = []
         for entry in merged {
@@ -585,14 +586,14 @@ class SemanticIndexService: ObservableObject {
         }
     }
 
-    /// 同じ `absolutePath` 内で行範囲が gap ≤ 5 で隣接する chunk をマージする。
-    /// マージ後の score は構成 chunk の最大スコア (= 元の rank を保つ)、
-    /// content は行順に連結し、重複行は除去する。
+    /// Merges chunks within the same `absolutePath` whose line ranges are adjacent (gap ≤ 5).
+    /// The merged score is the max score of the constituent chunks (= preserves original rank);
+    /// content is concatenated in line order with duplicate lines removed.
     private func mergeAdjacentChunks(
         _ entries: [(IndexedChunk, Float)]
     ) -> [(IndexedChunk, Float)] {
         guard !entries.isEmpty else { return entries }
-        // ファイル毎にグループ化して開始行でソート → 隣接判定で連結。
+        // Group by file, sort by start line, then concatenate based on adjacency check.
         var byPath: [String: [(IndexedChunk, Float)]] = [:]
         for entry in entries {
             byPath[entry.0.absolutePath, default: []].append(entry)
@@ -605,9 +606,10 @@ class SemanticIndexService: ObservableObject {
                 if let cur = current {
                     let gap = next.0.startLine - cur.0.endLine - 1
                     if gap <= 5, next.0.startLine >= cur.0.startLine {
-                        // 連結する。score は max、行範囲を伸ばす、content は行ベース
-                        // で重複を除いて連結。`IndexedChunk` は immutable なので新規
-                        // 構築する。vector は片方を流用 (search 段階では未使用)。
+                        // Concatenate: score is the max, extend the line range, concatenate
+                        // content line-wise with duplicates removed. `IndexedChunk` is
+                        // immutable, so build a new one. Reuse one side's vector (unused at
+                        // the search stage).
                         let mergedScore = max(cur.1, next.1)
                         let mergedEndLine = max(cur.0.endLine, next.0.endLine)
                         let mergedContent = mergeContents(
@@ -641,19 +643,19 @@ class SemanticIndexService: ObservableObject {
                 output.append(cur)
             }
         }
-        // merge 後は **score 降順**で並べる。元 index で並べると「低スコアの先頭
-        // chunk に高スコアの後続が merge されて mergedScore が高くなったケース」で
-        // 下位に再配置されてしまい、prefix(k) で本来上位のはずの merged 結果が
-        // 落ちる不具合が起きる。score を直接の rank 基準にしつつ、unstable sort
-        // による境界ブレを抑えるため `searchOrdering` の複合キーで安定化する。
+        // After merging, order by **score descending**. Ordering by original index causes a
+        // bug where a low-score leading chunk that absorbed a high-score follower (raising
+        // mergedScore) gets placed lower and the merged result that should rank high is
+        // dropped by prefix(k). Use score directly as the rank basis, and stabilize with
+        // `searchOrdering`'s composite key to suppress unstable-sort boundary wobble.
         output.sort(by: Self.searchOrdering)
         return output
     }
 
-    /// (score desc, absolutePath asc, startLine asc) の複合順序。Swift 標準 `sort`
-    /// が unstable なので、tie のある検索結果が `prefix(k)` 境界で揺れないように
-    /// 順序を完全に決定づける。auto-RAG への注入や `semantic_search` ツール経由の
-    /// 出力で実行毎の再現性が要るので必須。
+    /// Composite ordering of (score desc, absolutePath asc, startLine asc). Since Swift's
+    /// standard `sort` is unstable, this fully determines the order so tied search results
+    /// don't waver at the `prefix(k)` boundary. Required because per-run reproducibility is
+    /// needed for auto-RAG injection and `semantic_search` tool output.
     private static func searchOrdering(
         _ lhs: (IndexedChunk, Float),
         _ rhs: (IndexedChunk, Float)
@@ -665,16 +667,16 @@ class SemanticIndexService: ObservableObject {
         return lhs.0.startLine < rhs.0.startLine
     }
 
-    /// 行範囲が一部重なる可能性のある 2 つの content を、行ベースで重複除去して
-    /// 連結する。`firstStartLine` / `secondStartLine` は各 content の最初の行番号。
+    /// Concatenates two contents that may partially overlap in line range, deduplicating
+    /// line-wise. `firstStartLine` / `secondStartLine` are each content's first line number.
     ///
-    /// 行番号の意味論は `indexFile()` と一致させる必要がある。`indexFile()` は
-    /// `text.components(separatedBy: "\n")` の要素数をそのまま `endLine - startLine`
-    /// に対応させて chunk を作っている (末尾改行で生まれる空文字要素も 1 行として
-    /// 数える)。ここで補正すると逆に行範囲がズレて重複行を落とし損ねる。
-    /// 例: ファイルが `"a\nb\n"`、indexFile はそれを `["a", "b", ""]` (3 要素) として
-    /// startLine=1, endLine=3 で chunk 化する。mergeContents もそれに合わせて
-    /// `firstLines.count` をそのまま使う。
+    /// The line-number semantics must match `indexFile()`. `indexFile()` builds chunks by
+    /// mapping the element count of `text.components(separatedBy: "\n")` directly to
+    /// `endLine - startLine` (counting the empty-string element produced by a trailing
+    /// newline as one line too). Correcting for that here would instead misalign the line
+    /// range and fail to drop duplicate lines.
+    /// Example: for a file `"a\nb\n"`, indexFile chunks it as `["a", "b", ""]` (3 elements)
+    /// with startLine=1, endLine=3. mergeContents matches that by using `firstLines.count` as is.
     private func mergeContents(
         firstContent: String,
         firstStartLine: Int,
@@ -685,10 +687,10 @@ class SemanticIndexService: ObservableObject {
         let secondLines = secondContent.components(separatedBy: "\n")
         let firstEndLine = firstStartLine + firstLines.count - 1
         if secondStartLine > firstEndLine {
-            // gap がある場合はそのまま結合 (gap 行は失われるが、UI 表示用なので可)。
+            // If there's a gap, just join (the gap lines are lost, but that's fine for UI display).
             return firstContent + "\n" + secondContent
         }
-        // 重複範囲: secondStartLine ... firstEndLine
+        // Overlap range: secondStartLine ... firstEndLine
         let dropFromSecond = firstEndLine - secondStartLine + 1
         guard dropFromSecond < secondLines.count else { return firstContent }
         let tail = secondLines.dropFirst(dropFromSecond).joined(separator: "\n")
@@ -708,9 +710,9 @@ class SemanticIndexService: ObservableObject {
 
         let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-            // llama-server は 500 のときレスポンスボディに具体的な理由
-            // (`exceeds maximum context size` 等) を入れてくれるので、
-            // それを抜き出してユーザーに見せる。原因切り分けが格段に楽になる。
+            // On a 500, llama-server includes a concrete reason in the response body
+            // (e.g. `exceeds maximum context size`), so extract it and show it to the user.
+            // Makes root-causing far easier.
             let bodyText = String(data: data, encoding: .utf8) ?? ""
             let reason = extractServerErrorReason(from: bodyText) ?? bodyText.prefix(200).description
             let detail = reason.isEmpty ? "" : ": \(reason)"
@@ -736,8 +738,8 @@ class SemanticIndexService: ObservableObject {
         return embeddingArr.map { Float($0) }
     }
 
-    /// llama-server の 500 レスポンスから、JSON エラー本文の `message` フィールド
-    /// を取り出す。例: `{"error":{"code":500,"message":"...","type":"..."}}`
+    /// Extracts the `message` field from llama-server's 500 JSON error body.
+    /// Example: `{"error":{"code":500,"message":"...","type":"..."}}`
     private func extractServerErrorReason(from body: String) -> String? {
         guard let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -774,12 +776,13 @@ class SemanticIndexService: ObservableObject {
         return filePath
     }
 
-    /// メインスレッドからもバックグラウンドからも呼べる版。グローバル状態を
-    /// 触らないので nonisolated にして Task.detached から呼べるようにする。
+    /// Version callable from both the main thread and the background. Marked nonisolated
+    /// since it touches no global state, so it can be called from Task.detached.
     nonisolated static func collectFilesNonIsolated(under root: URL) -> [URL] {
-        // 親リポ配下にネストされた worktree (例: `.claude/worktrees/feature-x`) は
-        // 別 target として独立 index する想定なので、親リポ収集時には除外する。
-        // 含めると同じ内容のファイルが worktree 数 × embed されて爆発する。
+        // Worktrees nested under the parent repo (e.g. `.claude/worktrees/feature-x`) are
+        // meant to be indexed independently as separate targets, so exclude them when
+        // collecting the parent repo. Including them would explode embeds to (worktree count
+        // × the same file content).
         let nestedWorktrees = nestedWorktreePathsNonIsolated(under: root)
         if let gitFiles = gitTrackedFilesNonIsolated(under: root, excluding: nestedWorktrees) {
             return gitFiles
@@ -787,9 +790,9 @@ class SemanticIndexService: ObservableObject {
         return fallbackFileWalkNonIsolated(under: root, excluding: nestedWorktrees)
     }
 
-    /// `git worktree list --porcelain` を実行して、`root` 配下にネストされている
-    /// worktree のパスを Set で返す。`root` 自身は当然除外する。
-    /// 出力例:
+    /// Runs `git worktree list --porcelain` and returns, as a Set, the paths of worktrees
+    /// nested under `root`. `root` itself is of course excluded.
+    /// Example output:
     /// ```
     /// worktree /Users/x/myrepo
     /// HEAD abc123
@@ -815,7 +818,7 @@ class SemanticIndexService: ObservableObject {
         } catch {
             return []
         }
-        // `git ls-files` と同じく Pipe デッドロック回避で先に読んでから exit 待ち。
+        // As with `git ls-files`, read first then wait for exit to avoid a Pipe deadlock.
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { return [] }
@@ -825,11 +828,11 @@ class SemanticIndexService: ObservableObject {
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         var result: Set<String> = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            // 各 worktree ブロックの先頭行 `worktree <path>` だけ拾う
+            // Pick up only the leading `worktree <path>` line of each worktree block.
             guard line.hasPrefix("worktree ") else { continue }
             let path = String(line.dropFirst("worktree ".count))
             let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-            if standardized == rootPath { continue } // 自分自身は除外
+            if standardized == rootPath { continue } // exclude self
             if standardized.hasPrefix(rootPrefix) {
                 result.insert(standardized)
             }
@@ -837,9 +840,9 @@ class SemanticIndexService: ObservableObject {
         return result
     }
 
-    /// `git ls-files -co --exclude-standard` で「追跡 + 未追跡だが gitignore 対象外」の
-    /// ファイル一覧を取得。.gitignore / .git/info/exclude / グローバル gitignore すべて尊重。
-    /// `excluding` に含まれるパス配下のファイルは除外する (ネストされた worktree 等)。
+    /// Gets the list of "tracked + untracked but not gitignored" files via
+    /// `git ls-files -co --exclude-standard`. Respects .gitignore / .git/info/exclude /
+    /// global gitignore all. Files under paths in `excluding` are excluded (nested worktrees etc.).
     nonisolated static func gitTrackedFilesNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL]? {
         let gitDir = root.appendingPathComponent(".git")
         guard FileManager.default.fileExists(atPath: gitDir.path) else { return nil }
@@ -856,19 +859,19 @@ class SemanticIndexService: ObservableObject {
         } catch {
             return nil
         }
-        // `waitUntilExit()` を先に呼ぶと、git の出力が Pipe バッファ (64KB) を
-        // 超えた瞬間 git が write でブロックし、こちらは exit 待ちでブロック、
-        // 古典的なデッドロックになる。数千ファイルあるリポでは確実に再現する
-        // ので `readDataToEndOfFile()` で先に吸い出してから exit を待つ。
+        // Calling `waitUntilExit()` first causes the classic deadlock: the moment git's
+        // output exceeds the Pipe buffer (64KB), git blocks on write while we block waiting
+        // for exit. This reliably reproduces on repos with thousands of files, so drain via
+        // `readDataToEndOfFile()` first, then wait for exit.
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { return nil }
 
         guard let text = String(data: data, encoding: .utf8) else { return nil }
 
-        // ネストされた worktree のパス prefix を組み立て (末尾 `/` 付け)。`hasPrefix`
-        // 判定するときに `/Users/x/repo-foo` が `/Users/x/repo` の prefix で誤マッチ
-        // しないよう、必ず `/` を挟む。
+        // Build path prefixes for nested worktrees (with a trailing `/`). Always insert the
+        // `/` so the `hasPrefix` check doesn't falsely match `/Users/x/repo-foo` as a prefix
+        // of `/Users/x/repo`.
         let excludePrefixes = excluding.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
 
         var files: [URL] = []
@@ -877,20 +880,19 @@ class SemanticIndexService: ObservableObject {
             let url = root.appendingPathComponent(relPath)
             let ext = url.pathExtension.lowercased()
             guard Self.allowedExtensions.contains(ext) else { continue }
-            // ネストされた worktree 配下は別 target で扱う前提なのでスキップ
+            // Skip under nested worktrees since they're meant to be handled as separate targets.
             let stdPath = url.standardizedFileURL.path
             if excludePrefixes.contains(where: { stdPath.hasPrefix($0) }) {
                 continue
             }
-            // モジュール毎 `build/` 等が誤って tracked / .gitignore 漏れしてた
-            // 場合の安全網。パス成分のいずれかが ignoredDirectoryNames に
-            // 含まれていれば除外。
+            // Safety net for cases where a per-module `build/` etc. got accidentally tracked
+            // or missed by .gitignore. Exclude if any path component is in ignoredDirectoryNames.
             let components = relPath.split(separator: "/").map(String.init)
             if components.contains(where: { Self.ignoredDirectoryNames.contains($0) }) {
                 continue
             }
-            // `git ls-files -o` は untracked submodule path も返すことがあるので
-            // 実ファイル存在チェックを念のため
+            // `git ls-files -o` can also return untracked submodule paths, so check actual
+            // file existence just in case.
             if FileManager.default.fileExists(atPath: url.path) {
                 files.append(url)
             }
@@ -899,7 +901,7 @@ class SemanticIndexService: ObservableObject {
     }
 
     nonisolated static func fallbackFileWalkNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL] {
-        // `excluding` のパスに到達したら subtree ごとスキップする。`/` 終端で正規化。
+        // Skip the entire subtree when a path in `excluding` is reached. Normalize by trailing `/`.
         let excludePaths: Set<String> = Set(excluding.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
         guard let enumerator = FileManager.default.enumerator(
             at: root,
@@ -938,12 +940,13 @@ struct IndexedChunk: Codable {
     let endLine: Int
     let content: String
     let vector: [Float]
-    /// チャンク本文の SHA256 (16 進)。コンテンツハッシュキャッシュ用 — 同じ内容の
-    /// チャンクが既に index されてれば vector 再利用で embed call 不要。古いデータ
-    /// との互換のため optional。nil のチャンクは cache miss 扱いで再 embed まで保持。
+    /// SHA256 (hex) of the chunk body. For the content hash cache — if a chunk with
+    /// identical content is already indexed, the vector is reused and no embed call is
+    /// needed. Optional for compatibility with old data; nil chunks are treated as a cache
+    /// miss and kept until re-embedded.
     let contentHash: String?
-    /// 取り込み時のファイル mtime (epoch 秒)。起動時 catchup で「アプリ落ちてた間に
-    /// 変わったファイル」を検出するのに使う。古いデータとの互換のため optional。
+    /// The file's mtime at ingest time (epoch seconds). Used by launch-time catchup to detect
+    /// files that changed while the app was down. Optional for compatibility with old data.
     let fileMtime: TimeInterval?
 
     init(
@@ -971,8 +974,8 @@ struct IndexedChunk: Codable {
     }
 
     init(from decoder: Decoder) throws {
-        // 古い JSON (contentHash / fileMtime なし) を decode するため、新規フィールドは
-        // `decodeIfPresent` で nil 許容。
+        // To decode old JSON (without contentHash / fileMtime), allow nil for the new fields
+        // via `decodeIfPresent`.
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         targetID = try c.decode(UUID.self, forKey: .targetID)

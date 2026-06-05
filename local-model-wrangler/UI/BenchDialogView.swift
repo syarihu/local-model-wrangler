@@ -1,15 +1,15 @@
 import SwiftUI
 
-/// ベンチマーク開始前の設定ダイアログ。slug / iterations / プロンプト / warmup を
-/// 一括で確認・編集してから「開始」する。slug を切り替えると `defaultPrompt(for:)`
-/// を自動で読み込むが、ユーザーが手で書き換えた場合は上書きしない (`promptDirty`
-/// フラグで保護)。
+/// Settings dialog shown before starting a benchmark. Lets you review/edit
+/// slug / iterations / prompt / warmup together before hitting "start".
+/// Switching the slug auto-loads `defaultPrompt(for:)`, but won't overwrite a
+/// prompt the user has hand-edited (guarded by the `promptDirty` flag).
 struct BenchDialogView: View {
     @Binding var isPresented: Bool
-    /// ダイアログを開いた時点で「現在のチャットセッション」が選択している
-    /// target ID。デフォルトのチェックを入れる元データとして使う。空なら
-    /// 全 target を初期選択する (= ベンチプロンプトが想定する exploration を
-    /// すぐ走らせられる状態にする)。
+    /// The target IDs selected by the "current chat session" at the moment the
+    /// dialog opens. Used as the source for the default checkmarks. If empty,
+    /// all targets are initially selected (= so the exploration the bench
+    /// prompt assumes can be run right away).
     let initialTargetIDs: Set<UUID>
     let onStart: (BenchConfig) -> Void
 
@@ -22,10 +22,10 @@ struct BenchDialogView: View {
     @State private var customSlug: String = ""
     @State private var useCustomSlug: Bool = false
     @State private var promptDirty: Bool = false
-    /// プログラム更新 (slug 切替時の自動上書き / 「プリセットに戻す」) で `prompt`
-    /// を書き換える時に立てるフラグ。`onChange(of: prompt)` から見て「ユーザー編集
-    /// 由来かどうか」を区別するために使う。これがないと「プリセットに戻す」直後の
-    /// onChange で promptDirty が再度 true に戻ってしまう。
+    /// Flag set when `prompt` is rewritten programmatically (auto-overwrite on
+    /// slug switch / "reset to preset"). Used by `onChange(of: prompt)` to tell
+    /// whether a change came from user editing. Without it, the onChange right
+    /// after "reset to preset" would flip promptDirty back to true.
     @State private var suppressPromptDirty: Bool = false
     @State private var selectedTargetIDs: Set<UUID> = []
     @State private var didInitTargets: Bool = false
@@ -34,11 +34,12 @@ struct BenchDialogView: View {
         useCustomSlug ? customSlug.trimmingCharacters(in: .whitespacesAndNewlines) : slug
     }
 
-    /// 現在 `targetService` に実在する target ID 集合。`session.targetIDs` には
-    /// 削除済みの孤児 ID が残っていることがある (= `ExplorationTargetService.delete`
-    /// は他の場所をクリーンアップしないため)。`canStart` / `BenchConfig.targetIDs`
-    /// 両方で必ずこの実在集合と intersect させて、UI 上 0 件選択なのに開始が
-    /// 通って `selectedTargets = []` で空打ちになる再発を防ぐ。
+    /// The set of target IDs that actually exist in `targetService` right now.
+    /// `session.targetIDs` can retain orphaned IDs of deleted targets (=
+    /// because `ExplorationTargetService.delete` doesn't clean up elsewhere).
+    /// Always intersect with this live set in both `canStart` and
+    /// `BenchConfig.targetIDs` to prevent the regression where start succeeds
+    /// despite 0 selected in the UI and fires empty with `selectedTargets = []`.
     private var liveSelectedTargetIDs: Set<UUID> {
         let existing = Set(targetService.targets.map(\.id))
         return selectedTargetIDs.intersection(existing)
@@ -82,9 +83,9 @@ struct BenchDialogView: View {
             HStack {
                 Spacer()
                 Button("開始") {
-                    // 開始時にも実在 target で intersect。`canStart` で弾けない
-                    // race (= ダイアログ表示中に target が削除された) を最後に
-                    // ガードする。
+                    // Intersect with live targets at start time too. Guards the
+                    // race that `canStart` can't catch (= a target deleted while
+                    // the dialog is shown) as a last resort.
                     onStart(BenchConfig(
                         slug: resolvedSlug,
                         iterations: iterations,
@@ -103,11 +104,12 @@ struct BenchDialogView: View {
         }
         .frame(width: 640, height: 700)
         .onAppear {
-            // 初回だけ「現在セッションの選択 → 空ならフルチェック」で埋める。
-            // 2 回目以降は dialog を閉じずにユーザーが触った状態を保持する。
-            // `initialTargetIDs` には削除済みの孤児 ID が混ざりうる
-            // (`ExplorationTargetService.delete` がセッション側を掃除しないため)
-            // ので、必ず実在 ID と intersect してから採用する。
+            // Only on first appearance, fill via "current session's selection →
+            // full check if empty". On subsequent appearances, preserve what the
+            // user touched without closing the dialog. `initialTargetIDs` may
+            // contain orphaned IDs of deleted targets (because
+            // `ExplorationTargetService.delete` doesn't clean up the session
+            // side), so always intersect with live IDs before adopting them.
             guard !didInitTargets else { return }
             didInitTargets = true
             let existing = Set(targetService.targets.map(\.id))
@@ -189,14 +191,15 @@ struct BenchDialogView: View {
                     .foregroundColor(.secondary)
             } else {
                 if liveSelectedTargetIDs.isEmpty {
-                    // 開始ボタンの disable 理由を target セクション内で明示する。
-                    // ボタンだけ無効化されても理由が伝わらないと UX が悪い。
+                    // Spell out the reason the start button is disabled within
+                    // the target section. Just disabling the button without
+                    // conveying why is poor UX.
                     Text("⚠ 少なくとも 1 件選択してください (semantic_search / read_file の scope に使われます)")
                         .font(.caption)
                         .foregroundColor(.orange)
                 }
-                // チェックボックス一覧。`semantic_search` のスコープに使うので
-                // 1 件以上選ばせないと開始ボタンを disable にしてある。
+                // Checkbox list. Since this is used as the `semantic_search`
+                // scope, the start button stays disabled unless at least one is selected.
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(targetService.targets) { target in
                         Toggle(isOn: Binding(
@@ -247,8 +250,9 @@ struct BenchDialogView: View {
                 .frame(minHeight: 140, maxHeight: 200)
                 .border(Color.secondary.opacity(0.3))
                 .onChange(of: prompt) { _, _ in
-                    // suppressPromptDirty が立っている時はプログラム更新由来なので
-                    // dirty 化しない。フラグはこの 1 イベントで使い切って解除する。
+                    // When suppressPromptDirty is set, the change is from a
+                    // programmatic update, so don't mark dirty. The flag is
+                    // consumed and cleared by this single event.
                     if suppressPromptDirty {
                         suppressPromptDirty = false
                     } else {
@@ -275,13 +279,14 @@ struct BenchDialogView: View {
         }
     }
 
-    /// `prompt` をプログラム経由で更新するときの helper。値が変わらないなら
-    /// `onChange` が発火しないので `suppressPromptDirty` を立てっぱなしにせず即降ろす。
-    /// これを通さずに直接代入すると、同値リセット時に flag が握り潰された状態で残り、
-    /// 次のユーザー編集 1 回ぶんを silently ignore する事故になる。
+    /// Helper for updating `prompt` programmatically. If the value doesn't
+    /// change, `onChange` won't fire, so don't leave `suppressPromptDirty` set —
+    /// clear it immediately. Assigning directly without going through this would
+    /// leave the flag stuck after a same-value reset, silently ignoring the
+    /// next single user edit.
     private func setPromptProgrammatically(_ newValue: String) {
         if prompt == newValue {
-            // 値が同じなら onChange は発火しない。flag を立てる必要も無い。
+            // Same value means onChange won't fire, so no need to set the flag.
             suppressPromptDirty = false
             return
         }

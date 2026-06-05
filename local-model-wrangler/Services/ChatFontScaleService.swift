@@ -3,40 +3,41 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// チャットタブの表示倍率を保持する共有状態 + Cmd+/-/0 のキー監視。
+/// Shared state holding the chat tab's display scale + Cmd +/-/0 key monitoring.
 ///
-/// 当初は `chatScaled` modifier (`scaleEffect` + `GeometryReader` + frame 反転) で
-/// SwiftUI subtree 全体を視覚スケールしていたが、TextKit の self-sizing
-/// `NSTextView` (コードブロック / diff 表示) と相性が悪く、draw 中に
-/// `_NSFastFillAllLayoutHolesForGlyphRange` → `_resizeTextViewForTextContainer:`
-/// → 親 view への `setNeedsLayout:` 経路で AppKit display cycle の整合性チェック
-/// (`_postWindowNeedsLayout` / `_postWindowNeedsDisplay`) が abort する事象が
-/// 再現した。SwiftUI と TextKit の双方が view geometry の責任を持ってしまうのが
-/// 破綻点。
+/// Originally the `chatScaled` modifier (`scaleEffect` + `GeometryReader` + frame
+/// inversion) visually scaled the whole SwiftUI subtree, but it interacted badly
+/// with TextKit's self-sizing `NSTextView` (code blocks / diff views): during draw,
+/// the `_NSFastFillAllLayoutHolesForGlyphRange` → `_resizeTextViewForTextContainer:`
+/// → parent-view `setNeedsLayout:` path made AppKit's display-cycle integrity check
+/// (`_postWindowNeedsLayout` / `_postWindowNeedsDisplay`) abort. The breaking point
+/// is that both SwiftUI and TextKit take responsibility for view geometry.
 ///
-/// 現行設計は **semantic zoom** に振っている: `scale` は環境値 `\.chatZoom` に
-/// 注入され、SwiftUI 側は `.chatFont(...)` で Font サイズに直接乗算、
-/// `NSAttributedString` 系は scale を引数に取って NSFont サイズを乗算した上で
-/// キャッシュキーに含める。これで AppKit subtree への幾何 transform が消え、
-/// crash 経路と正面衝突しなくなる。
+/// The current design uses **semantic zoom**: `scale` is injected into the
+/// `\.chatZoom` environment value, the SwiftUI side multiplies font sizes directly
+/// via `.chatFont(...)`, and `NSAttributedString` paths take scale as an argument,
+/// multiply the NSFont size, and include it in the cache key. This removes any
+/// geometric transform on the AppKit subtree, so it no longer collides head-on with
+/// the crash path.
 ///
-/// 値は本体設定 (settings.yaml) ではなく UserDefaults に持たせる。bench /
-/// プリセット切替時の YAML 全体保存に巻き込まれるのを避けるため。
+/// The value is kept in UserDefaults rather than the main settings (settings.yaml)
+/// to avoid being caught up in the full-YAML save on bench / preset switches.
 ///
-/// キー監視 (`NSEvent.addLocalMonitorForEvents`) の寿命はこのサービス自身が握る。
-/// view lifecycle に頼ると `TabView` の保持挙動で `onDisappear` が呼ばれない経路
-/// があるため、`SettingsWindowState` の `selectedTab` (タブ位置) と `isVisible`
-/// (設定ウィンドウが開いているか) を `CombineLatest` で購読し、両方の AND が真の
-/// ときだけモニタを active にする。`willClose` は `notification.object` が
-/// **設定ウィンドウ本体** のときだけ反応する (空タイトルの transient window —
-/// status bar menu / SwiftUI Settings scene の隠しウィンドウ等 — が閉じても
-/// 巻き添えにならない)。
+/// This service owns the lifetime of the key monitor
+/// (`NSEvent.addLocalMonitorForEvents`). Relying on the view lifecycle is unsafe
+/// because `TabView`'s retention behavior has paths where `onDisappear` is never
+/// called, so we subscribe to `SettingsWindowState`'s `selectedTab` (tab position)
+/// and `isVisible` (whether the settings window is open) via `CombineLatest` and
+/// only activate the monitor when both are true. `willClose` only reacts when
+/// `notification.object` is the **settings window itself** (so closing an
+/// empty-title transient window — status bar menu / SwiftUI Settings scene hidden
+/// windows etc. — doesn't take it down with it).
 @MainActor
 final class ChatFontScaleService: ObservableObject {
     static let shared = ChatFontScaleService()
 
-    /// 倍率 (1.0 = 100% = 既定)。Cmd+= / Cmd+- で `step` ぶん増減し、
-    /// `[minScale, maxScale]` にクランプされる。0.1 単位で運用する想定。
+    /// Scale (1.0 = 100% = default). Cmd+= / Cmd+- adjust by `step` and clamp to
+    /// `[minScale, maxScale]`. Intended to operate in 0.1 increments.
     @Published private(set) var scale: Double
 
     static let minScale: Double = 0.7
@@ -62,7 +63,7 @@ final class ChatFontScaleService: ObservableObject {
 
     // MARK: - Public API
 
-    /// 表示倍率を「100%」のような文字列で返す。インジケーター表示用。
+    /// Returns the display scale as a string like "100%" for the indicator.
     var displayPercent: String {
         "\(Int((scale * 100).rounded()))%"
     }
@@ -94,9 +95,9 @@ final class ChatFontScaleService: ObservableObject {
     // MARK: - Monitor lifecycle
 
     private func bindMonitorLifecycle() {
-        // 「タブが chat である」 AND 「設定ウィンドウが可視」のときだけ install。
-        // タブ切替・ウィンドウ表示・ウィンドウ close いずれの遷移でも組み合わせ
-        // が変化するので、CombineLatest で 1 系統にまとめる。
+        // Install only when "tab is chat" AND "settings window is visible". The
+        // combination changes on tab switch, window show, and window close
+        // transitions alike, so collapse them into one stream with CombineLatest.
         Publishers.CombineLatest(
             SettingsWindowState.shared.$selectedTab,
             SettingsWindowState.shared.$isVisible
@@ -111,11 +112,12 @@ final class ChatFontScaleService: ObservableObject {
         }
         .store(in: &cancellables)
 
-        // ウィンドウが閉じたときは保険として monitor を即外す。`isVisible` も
-        // `windowWillClose` で false に倒れて CombineLatest 経路でも remove され
-        // るが、Combine の主スケジューラ hop より先にイベントを処理したいので
-        // ここで直接拾う。`notification.object` が **設定ウィンドウ本体** の
-        // ときだけ反応 (空タイトルの transient window や子シートで誤発火しない)。
+        // As a safety net, remove the monitor immediately when the window closes.
+        // `isVisible` also flips to false on `windowWillClose` and removes it via
+        // the CombineLatest path, but we want to handle the event before Combine's
+        // main-scheduler hop, so catch it directly here. Only react when
+        // `notification.object` is the **settings window itself** (no false trigger
+        // for empty-title transient windows or child sheets).
         NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] notification in
@@ -130,14 +132,14 @@ final class ChatFontScaleService: ObservableObject {
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Cocoa の local monitor は main run loop で配信されるのが前提。
-            // 前提が崩れたときに silent な未定義動作にならないよう、`precondition`
-            // で明示的に検証する。
+            // Cocoa's local monitor is assumed to be delivered on the main run
+            // loop. Verify it explicitly with `precondition` so a broken
+            // assumption doesn't become silent undefined behavior.
             precondition(Thread.isMainThread, "NSEvent local monitor closure must fire on main thread")
 
-            // NSEvent は非 Sendable なので `@MainActor` クロージャに直接キャプ
-            // チャできない。事前に Sendable な primitives (OptionSet / String)
-            // に分解してから actor 境界を跨ぐ。
+            // NSEvent is non-Sendable, so it can't be captured directly into a
+            // `@MainActor` closure. Decompose it into Sendable primitives
+            // (OptionSet / String) before crossing the actor boundary.
             let modifiers = event.modifierFlags
             let typed = event.characters ?? ""
             let raw = event.charactersIgnoringModifiers ?? ""
@@ -156,10 +158,11 @@ final class ChatFontScaleService: ObservableObject {
         }
     }
 
-    /// キー判定 + zoom 適用本体。`installKeyMonitor` の closure から main thread
-    /// で呼ばれる前提。戻り値は `true` でイベント消費 (= 後段に流さない)、`false`
-    /// で素通し。NSEvent は非 Sendable のため、呼び出し側で必要なフィールドだけを
-    /// Sendable な値 (OptionSet / String) に取り出してから渡してもらう。
+    /// Key matching + zoom application core. Assumed to be called on the main
+    /// thread from the `installKeyMonitor` closure. Returns `true` to consume the
+    /// event (= don't pass it downstream), `false` to pass through. Since NSEvent
+    /// is non-Sendable, the caller extracts only the needed fields into Sendable
+    /// values (OptionSet / String) before passing them in.
     private func handleKeyDown(modifiers: NSEvent.ModifierFlags, typed: String, raw: String) -> Bool {
         let mods = modifiers.intersection(.deviceIndependentFlagsMask)
         guard mods.contains(.command),
@@ -167,24 +170,26 @@ final class ChatFontScaleService: ObservableObject {
               !mods.contains(.control)
         else { return false }
 
-        // 設定ウィンドウがキーでないときは横取りしない。シート / パネルが上に
-        // 出ているとき、別ウィンドウに focus が移っているとき、別アプリ起源で
-        // 紛れ込んできたイベントを誤って消費するのを防ぐ。識別はタイトル文字列
-        // ではなく object identity で行う (タイトル変更や多言語化で壊れない)。
+        // Don't intercept when the settings window isn't key. Prevents wrongly
+        // consuming events when a sheet/panel is on top, when focus has moved to
+        // another window, or when an event leaked in from another app. Identify by
+        // object identity rather than the title string (robust to title changes
+        // and localization).
         guard let keyWindow = NSApp.keyWindow,
               let target = SettingsWindowState.shared.window,
               keyWindow === target
         else { return false }
 
-        // タブ条件は CombineLatest 側で install/remove も司っているが、レース回避
-        // のため double-check する (タブ切替直後にキューイングされた key event が
-        // 流れ込むケースのガード)。
+        // The CombineLatest side already governs install/remove on the tab
+        // condition, but double-check to avoid a race (guards against a key event
+        // queued just after a tab switch flowing in).
         guard SettingsWindowState.shared.selectedTab == .chat else { return false }
 
-        // JIS / US 配列の差を吸収するため、`characters` (シフト適用後) と
-        // `charactersIgnoringModifiers` (シフト無視の素のキー) の両方を見る。
-        // 例: US 配列で Shift + `=` → characters="+", ignoring="="。JIS 配列で
-        // Shift + `;` → characters="+", ignoring=";"。`+` を含むかで一網打尽。
+        // To absorb the difference between JIS / US layouts, look at both
+        // `characters` (after shift) and `charactersIgnoringModifiers` (raw key
+        // ignoring shift). E.g. US layout Shift + `=` → characters="+",
+        // ignoring="="; JIS layout Shift + `;` → characters="+", ignoring=";".
+        // Checking for `+` catches them all.
         if typed.contains("+") || typed.contains("=") || raw.contains("+") || raw.contains("=") {
             zoomIn()
             return true
@@ -210,8 +215,8 @@ final class ChatFontScaleService: ObservableObject {
         UserDefaults.standard.set(snapped, forKey: Self.storageKey)
     }
 
-    /// 0.1 刻みに丸める。Double の累積誤差で 1.1000000001 のような値が UI に
-    /// 出るのを防ぐ。
+    /// Round to 0.1 increments. Prevents values like 1.1000000001 (from Double
+    /// accumulation error) from showing up in the UI.
     private static func snap(_ v: Double) -> Double {
         (v * 10).rounded() / 10
     }
@@ -219,11 +224,12 @@ final class ChatFontScaleService: ObservableObject {
 
 // MARK: - ChatZoomMetrics + Environment
 
-/// チャット UI の表示倍率を SwiftUI subtree に流すための metrics。
+/// Metrics for flowing the chat UI's display scale through the SwiftUI subtree.
 ///
-/// `scale = 1.0` で 100%。`@Environment(\.chatZoom)` で受け取って、`.chatFont(...)`
-/// の Font 計算や `NSAttributedString` 構築の `NSFont` サイズに乗算する。view
-/// transform を一切使わないため AppKit との衝突が起きない。
+/// `scale = 1.0` is 100%. Received via `@Environment(\.chatZoom)` and multiplied
+/// into the font computation in `.chatFont(...)` and the `NSFont` size when
+/// building `NSAttributedString`. It uses no view transform, so it doesn't collide
+/// with AppKit.
 struct ChatZoomMetrics: Equatable {
     let scale: CGFloat
 
@@ -243,13 +249,14 @@ extension EnvironmentValues {
 
 // MARK: - chatFont modifier
 
-/// `.font(.X)` の代わりに使う、`chatZoom.scale` を反映した Font を当てる helper。
-/// macOS の system font 既定 pt をハードコードして scale 倍するシンプル設計。
+/// Helper used in place of `.font(.X)` that applies a Font reflecting
+/// `chatZoom.scale`. A simple design that hardcodes macOS's default system font pt
+/// and multiplies by scale.
 enum ChatFontSize {
     case body, callout, subheadline, footnote, caption, caption2
     case headline, title, title2, title3, largeTitle
 
-    /// macOS の system font 既定 pt (NSFont 内部値ベース)。
+    /// macOS system font default pt (based on NSFont internal values).
     var basePoints: CGFloat {
         switch self {
         case .largeTitle: 26
@@ -266,8 +273,8 @@ enum ChatFontSize {
         }
     }
 
-    /// `.headline` は SwiftUI 既定で bold。明示的に weight が指定されていない
-    /// ときだけ採用する。
+    /// `.headline` is bold by default in SwiftUI. Apply this only when no weight
+    /// is explicitly specified.
     var defaultWeight: Font.Weight {
         self == .headline ? .bold : .regular
     }
@@ -292,11 +299,12 @@ private struct ChatFontModifier: ViewModifier {
 }
 
 extension View {
-    /// `.font(.X)` 系の置換ヘルパ。`@Environment(\.chatZoom).scale` を pt に
-    /// 乗算した `.system(size:weight:design:)` を当てる。`.font(.body)` →
-    /// `.chatFont(.body)`、`.font(.caption.weight(.semibold))` →
-    /// `.chatFont(.caption, weight: .semibold)`、`.font(.system(.body, design: .monospaced))`
-    /// → `.chatFont(.body, design: .monospaced)` のようにマップする。
+    /// Replacement helper for `.font(.X)` family. Applies a
+    /// `.system(size:weight:design:)` with `@Environment(\.chatZoom).scale`
+    /// multiplied into pt. Maps like `.font(.body)` → `.chatFont(.body)`,
+    /// `.font(.caption.weight(.semibold))` → `.chatFont(.caption, weight: .semibold)`,
+    /// `.font(.system(.body, design: .monospaced))` →
+    /// `.chatFont(.body, design: .monospaced)`.
     func chatFont(
         _ size: ChatFontSize,
         design: Font.Design = .default,

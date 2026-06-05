@@ -1,18 +1,19 @@
 import SwiftUI
 
-/// メインウィンドウ下部に常駐する開閉式ログパネル。Xcode の Debug area 風 —
-/// どのタブからでも 1 クリックでサーバーログを覗ける。
+/// Collapsible log panel resident at the bottom of the main window. Xcode
+/// Debug-area style — peek at server logs from any tab with one click.
 ///
-/// 監視対象:
-/// - chat 用 llama-server / MLX proxy (`ProcessManager`)
-/// - 埋め込みサーバー (`EmbeddingServerService`)
-/// - 各 MCP サーバー (`MCPServerManager.serverLogs[repoID]`)
+/// Watched:
+/// - chat llama-server / MLX proxy (`ProcessManager`)
+/// - embedding server (`EmbeddingServerService`)
+/// - each MCP server (`MCPServerManager.serverLogs[repoID]`)
 ///
-/// パネル本体は observation を持たず、選択中のソースだけに購読を局所化した
-/// サブビュー (`LogPickerBar` / `LogContentPane` 等) に処理を委譲する。これで
-/// 例えば chat ログ更新時に MCP サーバー一覧側が再評価されたりしないようにする。
+/// The panel itself holds no observation and delegates to subviews
+/// (`LogPickerBar` / `LogContentPane` etc.) that localize subscriptions to only
+/// the selected source. This prevents, e.g., the MCP server list from being
+/// re-evaluated when the chat log updates.
 ///
-/// 開閉状態は `@AppStorage("logPanelOpen")` で永続化。
+/// The open/closed state is persisted via `@AppStorage("logPanelOpen")`.
 struct LogPanelView: View {
     let processManager: ProcessManager
     let embeddingServer: EmbeddingServerService
@@ -34,10 +35,10 @@ struct LogPanelView: View {
     @AppStorage("logPanelOpen") private var isOpen: Bool = false
     @AppStorage("logPanelHeight") private var panelHeight: Double = 220
     @State private var selectedSource: LogSource = .chatServer
-    /// ドラッグ開始時の panelHeight。`onChanged` が発火するたびに `panelHeight` を
-    /// 更新するので、次のイベントで「更新済み panelHeight」を基準に translation を
-    /// 加算してしまうと雪だるま式に広がる。開始時の値を固定して、translation は
-    /// その値からの差分として扱う必要がある。
+    /// panelHeight at drag start. `panelHeight` is updated every time `onChanged`
+    /// fires, so adding translation against the "already-updated panelHeight" on
+    /// the next event would snowball. The start value must be fixed and translation
+    /// treated as a delta from it.
     @State private var dragStartHeight: Double?
 
     private static let minHeight: Double = 100
@@ -52,7 +53,6 @@ struct LogPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 上端のドラッグハンドル (展開時のみ。リサイズ用)
             if isOpen {
                 Rectangle()
                     .fill(Color.clear)
@@ -122,7 +122,6 @@ struct LogPanelView: View {
         .background(Color.secondary.opacity(0.08))
         .contentShape(Rectangle())
         .onTapGesture {
-            // ヘッダーバー全体をクリック可能に
             isOpen.toggle()
         }
     }
@@ -132,12 +131,14 @@ struct LogPanelView: View {
     private var resizeGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { value in
-                // ドラッグ開始時の高さを基準に translation を反映。途中で panelHeight
-                // が更新されても、それを基準にしないので雪だるまにならない。
+                // Apply translation relative to the height at drag start. Even if
+                // panelHeight updates mid-drag, we don't use it as the base, so it
+                // doesn't snowball.
                 let base = dragStartHeight ?? panelHeight
                 if dragStartHeight == nil { dragStartHeight = base }
-                // 上方向ドラッグでパネルを高く、下方向で低く。translation.height は
-                // 下方向が正なので、こちらの「高さ」とは逆符号にして引く。
+                // Drag up to make the panel taller, down to make it shorter.
+                // translation.height is positive downward, so subtract it with the
+                // opposite sign of our "height."
                 let proposed = base - Double(value.translation.height)
                 panelHeight = min(Self.maxHeight, max(Self.minHeight, proposed))
             }
@@ -149,8 +150,8 @@ struct LogPanelView: View {
 
 // MARK: - Source picker (RepoService scope)
 
-/// ピッカーは MCP サーバー一覧 (repoService) にだけ依存する。サーバーログの行
-/// 追加では再評価されない。
+/// The picker depends only on the MCP server list (repoService). It isn't
+/// re-evaluated when server log lines are appended.
 private struct LogSourcePicker: View {
     @Binding var selectedSource: LogPanelView.LogSource
     @ObservedObject var repoService: RepoService
@@ -178,9 +179,9 @@ private struct LogSourcePicker: View {
 
 // MARK: - Header summary (selected source scope)
 
-/// 「N 行」ラベルとコピー Button を、選択中のソースだけ購読するサブビューに
-/// 寄せる。例えば chat 選択中に MCP サーバーが何か吐いても、こちらは再評価
-/// されない。
+/// Confines the "N lines" label and copy Button to a subview that subscribes only
+/// to the selected source. E.g. even if an MCP server emits something while chat
+/// is selected, this isn't re-evaluated.
 private struct LogSummaryAndCopy: View {
     let source: LogPanelView.LogSource
     let processManager: ProcessManager
@@ -201,8 +202,9 @@ private struct LogSummaryAndCopy: View {
     }
 }
 
-/// エージェントの tool 呼び出し / turn 要約専用ヘッダー。"Finder で開く" ボタンで
-/// `~/.local-model-wrangler/logs/agent.jsonl` を直接見せるオプションを提供する。
+/// Header dedicated to the agent's tool calls / turn summary. Provides an option
+/// to show `~/.local-model-wrangler/logs/agent.jsonl` directly via a "reveal in
+/// Finder" button.
 private struct AgentLogSummary: View {
     @ObservedObject var buffer: LogBuffer = AgentMetricsLogger.shared.logBuffer
 
@@ -293,8 +295,9 @@ private struct LogSummaryRow: View {
 
 // MARK: - Content pane (selected source scope)
 
-/// 選択中のソースに対応するサブビューだけが service を購読する。これで chat ログ
-/// 更新で MCP / Embedding pane 側が再評価されたりしないようにする。
+/// Only the subview corresponding to the selected source subscribes to the
+/// service. This prevents the MCP / Embedding panes from being re-evaluated on a
+/// chat log update.
 private struct LogContentPane: View {
     let source: LogPanelView.LogSource
     let processManager: ProcessManager
@@ -370,18 +373,18 @@ private struct LogScrollPane: View {
     let lines: [String]
     let anchor: String
 
-    /// ユーザーが上にスクロールして履歴を読んでいるときに、新しいログ行が来る
-    /// たびに末尾へ強制スクロールしてしまうと読めなくなるので、最下部近傍に
-    /// 居る時だけ自動追従するチャット風の挙動にする。これでチャットの
-    /// ストリーミングと同時にログが流れる時にメインスレッドが二重スクロール
-    /// 負荷を受けないようにもなる (geometry 経路 1 本に絞られる)。
+    /// When the user has scrolled up to read history, force-scrolling to the bottom
+    /// on every new log line would make it unreadable, so use chat-like behavior
+    /// that auto-follows only when near the very bottom. This also keeps the main
+    /// thread from taking a double-scroll load when logs flow at the same time as
+    /// chat streaming (narrowed to a single geometry path).
     @State private var isAtBottom: Bool = true
 
     var body: some View {
-        // ログは「高頻度追記 × 大量テキスト」で SwiftUI の `Text` だと描画が
-        // 線形コストになる。`IncrementalLogTextView` は内部 NSTextStorage に
-        // 増分 append する設計なので、150ms 毎の flush でも 1 回の append 分の
-        // コストしかかからない。
+        // Logs are "high-frequency append × large text," for which SwiftUI's `Text`
+        // makes rendering a linear cost. `IncrementalLogTextView` is designed to
+        // incrementally append to an internal NSTextStorage, so even a flush every
+        // 150ms costs only one append's worth.
         ScrollViewReader { proxy in
             ScrollView {
                 IncrementalLogTextView(lines: lines)
@@ -408,10 +411,10 @@ private struct LogScrollPane: View {
                 proxy.scrollTo(anchor, anchor: .bottom)
             }
             .onChange(of: lines.count) { _, _ in
-                // ログ更新ごとに `withAnimation` を重ねるとアニメーション manager
-                // が積み上がってメインスレッドに余分な負荷がかかる。throttle 後の
-                // ~6Hz でも目視ではスムーズに見えるので即時 scroll で十分。
-                // ただし「ユーザーが上にスクロールしてる」時は追従しない。
+                // Stacking `withAnimation` on every log update piles up animation
+                // managers and adds extra load to the main thread. The post-throttle
+                // ~6Hz looks smooth to the eye, so immediate scroll is enough.
+                // But don't follow when "the user is scrolled up."
                 if isAtBottom {
                     proxy.scrollTo(anchor, anchor: .bottom)
                 }

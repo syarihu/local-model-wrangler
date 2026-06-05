@@ -1,10 +1,12 @@
 import Foundation
 
-/// Claude Code 互換のスラッシュコマンド (~/.claude/commands/, <repo>/.claude/commands/) を
-/// 読み込んで、チャット入力欄の `/` autocomplete から発射できるようにする。
+/// Loads Claude Code-compatible slash commands (~/.claude/commands/,
+/// <repo>/.claude/commands/) so they can be fired from the chat input's `/`
+/// autocomplete.
 ///
-/// frontmatter (`---` で囲まれた YAML 風メタ) と本文を分けてパースし、本文の
-/// `$ARGUMENTS` / `$1`〜`$9` を実行時引数で置換する。
+/// Parses the frontmatter (YAML-like metadata fenced by `---`) separately from
+/// the body, and substitutes `$ARGUMENTS` / `$1`–`$9` in the body with runtime
+/// arguments.
 @MainActor
 final class SlashCommandService: ObservableObject {
     static let shared = SlashCommandService()
@@ -17,9 +19,9 @@ final class SlashCommandService: ObservableObject {
         didSet { mergeCache.removeAll(keepingCapacity: true) }
     }
 
-    /// `commands(forTargetIDs:)` のメモ化テーブル。入力 1 文字ごとに
-    /// `currentSlashSuggestions` から呼ばれて project + global のマージ + ソートを
-    /// 繰り返すのを抑える。global / project の更新時にだけクリアすればよい。
+    /// Memoization table for `commands(forTargetIDs:)`. Avoids repeating the
+    /// project + global merge + sort that `currentSlashSuggestions` triggers on
+    /// every input character. Only needs clearing when global / project updates.
     private var mergeCache: [Set<UUID>: [SlashCommand]] = [:]
 
     private let fm = FileManager.default
@@ -30,10 +32,10 @@ final class SlashCommandService: ObservableObject {
 
     // MARK: - Public API
 
-    /// `~/.claude/commands` 配下を走査して `globalCommands` を更新する。FS 走査・
-    /// Markdown 読込・frontmatter parse は detached task で行い、結果配列だけを
-    /// MainActor で反映する。`onAppear` から呼ばれた時に UI スレッドが
-    /// ブロックされないようにするため。
+    /// Scans under `~/.claude/commands` and updates `globalCommands`. The FS
+    /// scan, Markdown reads, and frontmatter parsing run on a detached task,
+    /// and only the result array is reflected on the MainActor. This keeps the
+    /// UI thread from blocking when called from `onAppear`.
     func reloadGlobal() {
         let dir = globalCommandsDirectory
         Task { [weak self] in
@@ -58,8 +60,9 @@ final class SlashCommandService: ObservableObject {
     }
 
     func reloadAllProjects(targets: [ExplorationTarget]) {
-        // 親 View からは「いま選択されてる targets」がそのまま渡されるので、
-        // detached 側へは値型のスナップショットを移送して同期しない設計にする。
+        // The parent View passes the "currently selected targets" directly, so
+        // ship a value-type snapshot to the detached side and avoid sharing
+        // synchronized state.
         let snapshots = targets.map { target -> (UUID, URL, SlashCommand.Scope) in
             let root = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
             return (target.id, root.appendingPathComponent(".claude/commands"), .project(target.id))
@@ -76,7 +79,8 @@ final class SlashCommandService: ObservableObject {
         }
     }
 
-    /// セッションの選択対象に紐づくコマンド一覧 (project が同名 global を上書き)。
+    /// The command list tied to the session's selected targets (a project
+    /// command overrides a same-named global one).
     func commands(forTargetIDs targetIDs: [UUID]) -> [SlashCommand] {
         let key = Set(targetIDs)
         if let cached = mergeCache[key] {
@@ -99,7 +103,7 @@ final class SlashCommandService: ObservableObject {
         return result
     }
 
-    /// クエリ (`/` を除いた残り) にマッチするコマンドを返す。前方一致を優先。
+    /// Returns commands matching the query (the remainder after `/`). Prefers prefix matches.
     func match(query: String, targetIDs: [UUID], limit: Int = 8) -> [SlashCommand] {
         let all = commands(forTargetIDs: targetIDs)
         let needle = query.lowercased()
@@ -115,7 +119,7 @@ final class SlashCommandService: ObservableObject {
         return Array((prefix + contained).prefix(limit))
     }
 
-    /// `$ARGUMENTS` / `$1`〜`$9` を引数で置換した本文を返す。
+    /// Returns the body with `$ARGUMENTS` / `$1`–`$9` substituted by arguments.
     func expand(_ command: SlashCommand, arguments: String) -> String {
         var body = command.body
         body = body.replacingOccurrences(of: "$ARGUMENTS", with: arguments)
@@ -126,10 +130,11 @@ final class SlashCommandService: ObservableObject {
         return body
     }
 
-    /// 本文中の `!`bash`` 形式のシェル展開を実行結果で置換する。Claude Code 互換の
-    /// プロンプト前処理 (引数置換の後に走るので $ARGUMENTS 等は既に展開済み)。
-    /// 作業ディレクトリは command の出所に応じて切り替える: project スコープなら
-    /// その target のパス、global なら現在のホーム。
+    /// Replaces `!`bash``-style shell expansions in the body with their command
+    /// output. Claude Code-compatible prompt preprocessing (runs after argument
+    /// substitution, so $ARGUMENTS etc. are already expanded). The working
+    /// directory switches based on the command's origin: the target's path for
+    /// project scope, the current home for global.
     func expandShellSubstitutions(
         in body: String,
         targets: [ExplorationTarget],
@@ -207,16 +212,16 @@ final class SlashCommandService: ObservableObject {
         fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/commands")
     }
 
-    /// nonisolated にして detached task からも呼べるようにする。FileManager / 文字列
-    /// パースしか触らないので isolation を持たせる必要がない。
+    /// Made nonisolated so it can also be called from a detached task. It only
+    /// touches FileManager / string parsing, so it needs no isolation.
     private nonisolated static func scan(directory: URL, scope: SlashCommand.Scope) -> [SlashCommand] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
             return []
         }
-        // ~/.claude/commands が dotfiles 系の symlink 先になってるケースが多いので
-        // 走査前に解決しないと enumerator が中身を返さない。
+        // ~/.claude/commands is often a symlink into a dotfiles repo, so the
+        // enumerator returns nothing unless we resolve it before scanning.
         let resolved = directory.resolvingSymlinksInPath()
         guard let enumerator = fm.enumerator(
             at: resolved,
@@ -271,13 +276,13 @@ final class SlashCommandService: ObservableObject {
 
     // MARK: - Parsing helpers
 
-    /// `---` 〜 `---` の frontmatter を本文と分離する。frontmatter が無ければ
-    /// `("", whole)` を返す。
+    /// Separates the `---`…`---` frontmatter from the body. Returns
+    /// `("", whole)` if there is no frontmatter.
     private nonisolated static func splitFrontmatter(_ text: String) -> (String, String) {
         let trimmed = text.hasPrefix("\n") ? String(text.drop { $0 == "\n" }) : text
         guard trimmed.hasPrefix("---") else { return ("", text) }
         let afterFirst = trimmed.dropFirst(3)
-        // 改行直後にメタが始まる前提
+        // Assumes the metadata starts right after a newline.
         let postNewline: Substring
         if afterFirst.hasPrefix("\r\n") {
             postNewline = afterFirst.dropFirst(2)
@@ -289,7 +294,7 @@ final class SlashCommandService: ObservableObject {
         guard let endRange = postNewline.range(of: "\n---") else { return ("", text) }
         let frontmatter = String(postNewline[..<endRange.lowerBound])
         var rest = postNewline[endRange.upperBound...]
-        // 直後の改行を吸収
+        // Absorb the immediately following newline.
         if rest.hasPrefix("\r\n") {
             rest = rest.dropFirst(2)
         } else if rest.hasPrefix("\n") {
@@ -298,8 +303,9 @@ final class SlashCommandService: ObservableObject {
         return (frontmatter, String(rest))
     }
 
-    /// シンプルな `key: value` 行をパースする。フル YAML ではなく、Claude Code の
-    /// frontmatter で実際に使われる平坦なキーだけ拾う。値の前後クォートは外す。
+    /// Parses simple `key: value` lines. Not full YAML — only picks up the flat
+    /// keys actually used in Claude Code frontmatter. Strips surrounding quotes
+    /// from the value.
     private nonisolated static func parseFrontmatter(_ text: String) -> [String: String] {
         var result: [String: String] = [:]
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
@@ -319,7 +325,7 @@ final class SlashCommandService: ObservableObject {
         return result
     }
 
-    /// シェル風に簡易トークナイズ ("..." と '...' は1トークン)。
+    /// Simple shell-like tokenization ("..." and '...' count as one token).
     private func tokenize(_ input: String) -> [String] {
         var tokens: [String] = []
         var current = ""

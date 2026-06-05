@@ -1,32 +1,35 @@
 import Darwin
 import Foundation
 
-/// `Data` chunk を受け取って UTF-8 文字列を漸進的にデコードするヘルパ。
-/// 4KB chunk 境界で日本語 (3 byte) や絵文字 (4 byte) のシーケンスが切れた時、
-/// 単純に `String(bytes:..., encoding: .utf8)` を呼ぶと chunk 全体が落ちるため、
-/// 末尾の不完全シーケンスを次 chunk まで持ち越す carry buffer を抱える。
+/// Helper that incrementally decodes UTF-8 strings from received `Data` chunks.
+/// When a Japanese (3-byte) or emoji (4-byte) sequence is split at a 4KB chunk
+/// boundary, calling `String(bytes:..., encoding: .utf8)` naively drops the
+/// whole chunk, so it carries the trailing incomplete sequence over to the next
+/// chunk via a carry buffer.
 ///
-/// `ShellHelper.run` の per-chunk `onOutput` callback で使う。`runRaw` は
-/// 生バイトをそのまま渡すので decoder 不要。
+/// Used in `ShellHelper.run`'s per-chunk `onOutput` callback. `runRaw` passes
+/// raw bytes through, so it needs no decoder.
 ///
-/// 並行性: `runRaw` の reader Task が呼ぶ `onOutput` callback (=`@Sendable`) から
-/// アクセスされるため、本クラスも `@unchecked Sendable` にして内部 NSLock で
-/// 全 mutation を保護する。実態としては reader Task 1 本のシリアル処理だが、
-/// 型レベルの sendability 契約を満たすために lock は必要。
+/// Concurrency: accessed from the `onOutput` callback (=`@Sendable`) invoked by
+/// `runRaw`'s reader Task, so this class is `@unchecked Sendable` and protects
+/// all mutation with an internal NSLock. In practice it is serial processing by
+/// a single reader Task, but the lock is needed to satisfy the type-level
+/// sendability contract.
 private final class UTF8ChunkDecoder: @unchecked Sendable {
     private let lock = NSLock()
     private var carry: [UInt8] = []
 
-    /// 来た chunk を carry に追加し、末尾の不完全シーケンスを除いた decodable
-    /// 部分を文字列化して返す。decode 失敗時は U+FFFD で置換した lossy 結果を
-    /// 返し、carry は **必ず** prefix 分を drop する。
+    /// Appends the incoming chunk to carry and returns the stringified decodable
+    /// portion excluding the trailing incomplete sequence. On decode failure it
+    /// returns a lossy result with U+FFFD substitution, and **always** drops the
+    /// prefix portion from carry.
     ///
-    /// 旧実装は decode 失敗時に nil を返しつつ carry を縮めず、その結果:
-    ///   - 1 バイト壊れた瞬間に以後の stdout が丸ごと欠落
-    ///   - 次 chunk が来るたびに carry が伸び続けてメモリ膨張
-    /// という退行を抱えていた。`String(decoding:as:)` は invalid UTF-8 を
-    /// U+FFFD に置換しつつ常に成功するので、carry を確実に drain しながら
-    /// 「decoded text」を返せる。
+    /// The old impl returned nil on decode failure without shrinking carry,
+    /// causing a regression where:
+    ///   - the moment one byte was corrupted, all subsequent stdout was lost
+    ///   - carry kept growing on each new chunk, ballooning memory
+    /// `String(decoding:as:)` always succeeds, substituting invalid UTF-8 with
+    /// U+FFFD, so it can return "decoded text" while reliably draining carry.
     func processChunk(_ chunk: Data) -> String? {
         lock.lock(); defer { lock.unlock() }
         carry.append(contentsOf: chunk)
@@ -39,8 +42,9 @@ private final class UTF8ChunkDecoder: @unchecked Sendable {
         return text.isEmpty ? nil : text
     }
 
-    /// EOF 時に呼ぶ。carry に残ったバイトを最善努力で decode して返す。
-    /// 不完全シーケンスは U+FFFD に置換される (`String(decoding:as:)` は失敗しない)。
+    /// Called at EOF. Best-effort decodes and returns the bytes remaining in
+    /// carry. Incomplete sequences are replaced with U+FFFD
+    /// (`String(decoding:as:)` does not fail).
     func flushFinal() -> String? {
         lock.lock(); defer { lock.unlock() }
         guard !carry.isEmpty else { return nil }
@@ -49,16 +53,17 @@ private final class UTF8ChunkDecoder: @unchecked Sendable {
         return text.isEmpty ? nil : text
     }
 
-    /// バイト列の末尾にある「不完全な UTF-8 多バイトシーケンス」の長さを返す。
-    /// UTF-8 は 1 文字を最大 4 byte で表す:
+    /// Returns the length of the "incomplete UTF-8 multibyte sequence" at the
+    /// tail of the byte array. UTF-8 represents one character in up to 4 bytes:
     /// - `0xxxxxxx`                                : 1 byte
     /// - `110xxxxx 10xxxxxx`                       : 2 bytes
     /// - `1110xxxx 10xxxxxx 10xxxxxx`              : 3 bytes
     /// - `11110xxx 10xxxxxx 10xxxxxx 10xxxxxx`     : 4 bytes
     ///
-    /// 末尾から最大 3 byte 戻って lead byte を探し、lead が示す期待 byte 数と
-    /// 末尾からの距離を比較。期待数より短ければ不完全。malformed UTF-8 は安全側に
-    /// 倒して 0 を返す (= 全部 decode 試行に回す)。
+    /// Walks back up to 3 bytes from the tail to find the lead byte and compares
+    /// the expected byte count the lead implies against the distance from the
+    /// tail. Shorter than expected means incomplete. Malformed UTF-8 errs on the
+    /// safe side and returns 0 (= sends everything to the decode attempt).
     private static func incompleteUTF8SuffixLength(_ bytes: [UInt8]) -> Int {
         let count = bytes.count
         for back in 1 ... 3 {
@@ -83,10 +88,10 @@ private final class UTF8ChunkDecoder: @unchecked Sendable {
     }
 }
 
-/// `pid_t` を nil で初期化して spawn 完了後にだけ書き込めるラッパー。
-/// `withTaskCancellationHandler` の `onCancel` クロージャは body より先に
-/// 走りうる (= spawn 前にキャンセルが届くケース) ので、pid 未取得状態で
-/// killpg を呼んで -1 / 自分自身に SIGTERM を送らないために必要。
+/// Wrapper that initializes `pid_t` to nil and is written only after spawn
+/// completes. `withTaskCancellationHandler`'s `onCancel` closure can run before
+/// the body (= cancellation arrives before spawn), so this is needed to avoid
+/// calling killpg with no pid yet and sending SIGTERM to -1 / ourselves.
 private final class AtomicPid: @unchecked Sendable {
     private var value: pid_t?
     private let lock = NSLock()
@@ -106,33 +111,34 @@ private final class AtomicPid: @unchecked Sendable {
     }
 }
 
-/// 子プロセスのライフサイクル状態を **1 つのロック** で原子的に管理する
-/// state machine。reaped / killing / timedOut の 3 状態を別ロックに分けると
-/// 「timeout task が reaped を読む → timedOut を立てる」の間に wait task が
-/// reaped を立てる race window が生じ、正常終了を `timedOut: true` と誤報
-/// しうる。1 つのロック下にまとめて `tryStartTimeoutKill` /
-/// `tryStartCancelKill` / `markReaped` を atomic transition にすることで
-/// race を完全に閉じる。
+/// State machine that atomically manages the child process lifecycle state
+/// under **a single lock**. Splitting the three states reaped / killing /
+/// timedOut into separate locks would create a race window where the wait task
+/// sets reaped during "the timeout task reads reaped → sets timedOut", which
+/// could misreport a normal exit as `timedOut: true`. Grouping
+/// `tryStartTimeoutKill` / `tryStartCancelKill` / `markReaped` as atomic
+/// transitions under a single lock closes the race completely.
 ///
-/// 状態遷移の許可規則:
-/// - `tryStartTimeoutKill`: reaped でも killing でもないときだけ通る
-///   (= reap 済みなら timedOut にできない)
-/// - `tryStartCancelKill`: reaped でも killing でもないときだけ通る
-/// - `markReaped`: いつでも reaped にできる (= waitpid が真であることを
-///   呼び出し側が保証している前提)
-/// - `isReaped`: SIGKILL escalation で「再利用 PID 誤爆」を防ぐ判定に使う
+/// State-transition rules:
+/// - `tryStartTimeoutKill`: passes only when neither reaped nor killing
+///   (= cannot become timedOut once reaped)
+/// - `tryStartCancelKill`: passes only when neither reaped nor killing
+/// - `markReaped`: can become reaped at any time (assumes the caller guarantees
+///   waitpid succeeded)
+/// - `isReaped`: used in SIGKILL escalation to prevent "reused-PID misfire"
 private final class ProcessLifecycle: @unchecked Sendable {
     private let lock = NSLock()
     private var reaped = false
     private var killing = false
     private var timedOut = false
-    /// SIGTERM を送った時刻。`shouldEscalateToSIGKILL` が grace period 経過
-    /// 判定に使う。SIGTERM を送ってない (kill 経路に入ってない) ときは nil。
+    /// Time SIGTERM was sent. `shouldEscalateToSIGKILL` uses it to judge grace
+    /// period elapse. nil when SIGTERM has not been sent (not on the kill path).
     private var killStartedAt: Date?
 
-    /// timeout 起因の kill を開始してよいなら true を返す。reap 済み / 既に
-    /// 別経路で kill 中なら false で no-op。`true` を返す瞬間に
-    /// `timedOut = true` を atomic に設定する (= 後で観測する race を排除)。
+    /// Returns true if it is OK to start a timeout-driven kill. Returns false
+    /// (no-op) if already reaped / already killing via another path. The moment
+    /// it returns `true`, it atomically sets `timedOut = true` (= eliminates the
+    /// later-observation race).
     func tryStartTimeoutKill() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !reaped, !killing else { return false }
@@ -142,8 +148,8 @@ private final class ProcessLifecycle: @unchecked Sendable {
         return true
     }
 
-    /// Task.cancel 起因の kill を開始してよいなら true を返す。reap 済み /
-    /// 既に別経路で kill 中なら false で no-op。
+    /// Returns true if it is OK to start a Task.cancel-driven kill. Returns
+    /// false (no-op) if already reaped / already killing via another path.
     func tryStartCancelKill() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !reaped, !killing else { return false }
@@ -152,8 +158,8 @@ private final class ProcessLifecycle: @unchecked Sendable {
         return true
     }
 
-    /// waitpid が完了した瞬間に呼ぶ。以降 pid は OS の再利用枠に入りうる
-    /// ので、後発の SIGKILL を絶対に発射してはいけない。
+    /// Called the moment waitpid completes. After this the pid may enter the
+    /// OS's reuse pool, so a later SIGKILL must never be fired.
     func markReaped() {
         lock.lock(); defer { lock.unlock() }
         reaped = true
@@ -169,16 +175,17 @@ private final class ProcessLifecycle: @unchecked Sendable {
         return timedOut
     }
 
-    /// SIGKILL に escalate すべきか判定する。kill 経路に入ってから
-    /// `graceSec` 秒経過していて、まだ reap されてないなら true。
+    /// Judges whether to escalate to SIGKILL. True if `graceSec` seconds have
+    /// elapsed since entering the kill path and it is not yet reaped.
     ///
-    /// この関数は wait task の WNOHANG poll loop から呼ばれ、true を返した
-    /// 直後の SIGKILL は **同じ wait task の loop 内で** 即時に「子は reap
-    /// 前」を保証している (= まだ waitpid が成功してない、= pid は OS の
-    /// 再利用枠に入る前)。`asyncAfter` で SIGKILL を予約する旧設計は
-    /// `isReaped` 判定と `killpg` 呼び出しが別 critical section になって
-    /// PID 再利用 TOCTOU で無関係プロセスを誤爆殺すリスクがあったが、
-    /// この設計はその経路を構造的に排除する。
+    /// This function is called from the wait task's WNOHANG poll loop, and the
+    /// SIGKILL right after it returns true is, **within the same wait task's
+    /// loop**, immediately guaranteed to be "before the child is reaped" (=
+    /// waitpid has not yet succeeded, = before the pid enters the OS's reuse
+    /// pool). The old design that scheduled SIGKILL via `asyncAfter` put the
+    /// `isReaped` check and the `killpg` call in separate critical sections,
+    /// risking killing an unrelated process via PID-reuse TOCTOU; this design
+    /// structurally eliminates that path.
     func shouldEscalateToSIGKILL(graceSec: TimeInterval) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !reaped, let start = killStartedAt else { return false }
@@ -186,23 +193,23 @@ private final class ProcessLifecycle: @unchecked Sendable {
     }
 }
 
-/// `ShellHelper.run` / `runShell` から throw されるエラー型。「子の起動に
-/// 失敗した」と「子は起動したが reaping で失敗した」を呼び出し側で区別
-/// できるよう case を分ける。`POSIXError` 単一型で投げると `run_command`
-/// 側で launch / wait の両方が「launch failed」と一律エラー文言になり、
-/// 原因切り分けが効かない。
+/// Error type thrown from `ShellHelper.run` / `runShell`. Splits cases so the
+/// caller can distinguish "failed to launch the child" from "child launched but
+/// reaping failed". Throwing a single `POSIXError` type would make both launch
+/// and wait read as a uniform "launch failed" on the `run_command` side, losing
+/// cause discrimination.
 ///
-/// `LocalizedError` を実装して `error.localizedDescription` を意味のある
-/// 文字列にする。既存の generic catch 経路 (`BuiltinShellTools` /
-/// `RepoService` / `SlashCommandService`) で `error.localizedDescription`
-/// を表示する箇所が多く、未実装だと「The operation couldn't be
-/// completed.」相当に落ちて UX が後退する。
+/// Implements `LocalizedError` to make `error.localizedDescription` a
+/// meaningful string. Many existing generic catch paths (`BuiltinShellTools` /
+/// `RepoService` / `SlashCommandService`) display `error.localizedDescription`,
+/// and without this it would degrade to the equivalent of "The operation
+/// couldn't be completed.", regressing UX.
 enum ShellHelperError: Error, LocalizedError {
-    /// 起動前のセットアップ失敗 (pipe 作成失敗 / spawnattr 設定失敗 /
-    /// posix_spawn 失敗 / fcntl 失敗など)。errno は POSIX 値。
+    /// Pre-launch setup failure (pipe creation / spawnattr setup / posix_spawn /
+    /// fcntl failure etc.). errno is a POSIX value.
     case launchFailed(code: Int32)
-    /// 子は起動したが waitpid が失敗した (例: ECHILD = 既に reap された)。
-    /// errno は POSIX 値。
+    /// Child launched but waitpid failed (e.g. ECHILD = already reaped).
+    /// errno is a POSIX value.
     case waitFailed(code: Int32)
 
     var errorDescription: String? {
@@ -222,9 +229,10 @@ enum ShellHelper {
     struct ShellResult {
         let exitCode: Int32
         let output: String
-        /// `true` のとき、`timeoutSeconds` 経過で SIGTERM/SIGKILL を送って
-        /// プロセスを強制終了したことを示す。`exitCode` は SIGTERM 受信時の
-        /// 値 (= 通常 143 = 128 + 15) になる。timeout なしで終わった場合は false。
+        /// When `true`, indicates the process was force-killed by sending
+        /// SIGTERM/SIGKILL after `timeoutSeconds` elapsed. `exitCode` becomes the
+        /// value on SIGTERM receipt (= normally 143 = 128 + 15). False if it
+        /// finished without a timeout.
         let timedOut: Bool
 
         init(exitCode: Int32, output: String, timedOut: Bool = false) {
@@ -234,9 +242,9 @@ enum ShellHelper {
         }
     }
 
-    /// Raw Data 出力を保持する `runRaw` 用の結果型。`web_fetch` のように
-    /// 非 UTF-8 (Shift_JIS / EUC-JP) や HTTP wire format / バイナリを正確に
-    /// 扱う必要がある呼び出し側で使う。
+    /// Result type for `runRaw` that holds raw Data output. Used by callers like
+    /// `web_fetch` that need to handle non-UTF-8 (Shift_JIS / EUC-JP) or HTTP
+    /// wire format / binary accurately.
     struct ShellRawResult {
         let exitCode: Int32
         let stdout: Data
@@ -249,21 +257,23 @@ enum ShellHelper {
         }
     }
 
-    /// SIGTERM 送信後に SIGKILL を送るまでの猶予秒数。`gradlew` (JVM shutdown
-    /// hook) や `npm` (post-uninstall) のように SIGTERM を握り潰してから後始末
-    /// する系コマンドが綺麗に終われるよう、3 秒待ってから KILL する。
+    /// Grace seconds between sending SIGTERM and sending SIGKILL. Wait 3 seconds
+    /// before KILL so commands that swallow SIGTERM and then clean up — like
+    /// `gradlew` (JVM shutdown hook) or `npm` (post-uninstall) — can exit
+    /// cleanly.
     private static let killGracePeriodSec: UInt64 = 3
 
-    /// 子プロセスを **新しい process group のリーダーとして** spawn する。
-    /// `Foundation.Process` は spawn 後に `setpgid` する API を一切公開して
-    /// いないため、`gradlew` (JVM が子プロセスを多数 fork) / `npm` (build
-    /// script を fork) のようなコマンドで親 zsh を SIGKILL しても子孫が
-    /// 孤児化して resource を握り続ける。`posix_spawn` +
-    /// `POSIX_SPAWN_SETPGROUP` で新規 PG を作って起動することで、
-    /// `killpg(pid, SIG)` で子孫まとめて殺せる。
+    /// Spawns the child process **as the leader of a new process group**.
+    /// `Foundation.Process` exposes no API to `setpgid` after spawn, so for
+    /// commands like `gradlew` (JVM forks many child processes) / `npm` (forks
+    /// build scripts), even SIGKILLing the parent zsh would orphan the
+    /// descendants and they keep holding resources. Creating a new PG via
+    /// `posix_spawn` + `POSIX_SPAWN_SETPGROUP` lets us kill descendants together
+    /// with `killpg(pid, SIG)`.
     ///
-    /// `Task.cancel` が伝播した時も同じ TERM→KILL 経路を通る。turn を
-    /// cancel した時に shell コマンドが裏で走り続ける挙動を避ける。
+    /// `Task.cancel` propagation also goes through the same TERM→KILL path. This
+    /// avoids shell commands running on in the background after a turn is
+    /// cancelled.
     static func run(
         executable: String,
         arguments: [String],
@@ -273,24 +283,26 @@ enum ShellHelper {
         timeoutSeconds: Int? = nil,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> ShellResult {
-        // run() は `runRaw` の thin wrapper。spawn / pipe / waitpid /
-        // cancellation の繊細な経路は単一実装 (`runRaw`) に集約することで、
-        // 将来 ShellHelper の subprocess 管理に手を入れる時に「両方に同じ
-        // パッチを当て忘れる」事故を構造的に防ぐ。
+        // run() is a thin wrapper over `runRaw`. Consolidating the delicate
+        // spawn / pipe / waitpid / cancellation paths into a single impl
+        // (`runRaw`) structurally prevents the accident of "forgetting to apply
+        // the same patch to both" when touching ShellHelper's subprocess
+        // management in the future.
         //
-        // run() 固有の責務:
-        // - chunk callback で UTF-8 を carry buffer 経由で漸進 decode
-        //   (4KB 境界で multi-byte 文字を分断しないため)
-        // - 既存 caller との互換のため `replaceEnvironment: false` 固定
-        //   (= 親 env を継承する元の挙動)
-        // - 最終 stdout は decoded chunk を accumulate した String で返す
-        //   (= `runRaw` の raw Data を最後にまとめて decode する場合と違い、
-        //    invalid UTF-8 sequence を含む chunk をスキップする旧挙動を維持)
+        // Responsibilities specific to run():
+        // - incrementally decode UTF-8 via a carry buffer in the chunk callback
+        //   (to avoid splitting multi-byte chars at 4KB boundaries)
+        // - fix `replaceEnvironment: false` for compatibility with existing
+        //   callers (= original behavior of inheriting the parent env)
+        // - return final stdout as a String accumulated from decoded chunks
+        //   (= unlike decoding `runRaw`'s raw Data all at once at the end, this
+        //    keeps the old behavior of skipping chunks with invalid UTF-8
+        //    sequences)
         //
-        // 実装ノート: `accumulateRawOutput: false` で runRaw 側の raw Data
-        // 累積を抑える。run() は decoded String 1 系統で十分なので、長時間
-        // ビルドログ (gradlew / npm) で stdout が数十 MB になっても raw +
-        // string の **2 重 buffering** が発生しない。
+        // Implementation note: `accumulateRawOutput: false` suppresses raw Data
+        // accumulation on the runRaw side. run() only needs the single decoded
+        // String stream, so even if stdout reaches tens of MB on long build logs
+        // (gradlew / npm), there is no **double buffering** of raw + string.
         let utf8Decoder = UTF8ChunkDecoder()
         let stringBuffer = Locked<String>("")
         let raw = try await runRaw(
@@ -309,8 +321,9 @@ enum ShellHelper {
                 }
             }
         )
-        // EOF 後の最終 carry を flush。子が綺麗に EOF を出せていれば空のはずだが、
-        // 異常終了 / SIGKILL 経路では不完全シーケンスが残ることがある。
+        // Flush the final carry after EOF. It should be empty if the child
+        // emitted a clean EOF, but on abnormal exit / SIGKILL paths an
+        // incomplete sequence can remain.
         if let text = utf8Decoder.flushFinal(), !text.isEmpty {
             stringBuffer.mutate { $0 += text }
             onOutput?(text)
@@ -322,29 +335,33 @@ enum ShellHelper {
         )
     }
 
-    /// `runShell` の default timeout は 30 分。hung コマンド (auth 待ち /
-    /// 永遠にロック取得を試みる git / 詰まった gradle wrapper など) を全
-    /// caller 共通で打ち切る安全弁。明示的に長く要るケース (= 大規模
-    /// リポジトリの clone 等) では呼び出し側で `timeoutSeconds` を上書き
-    /// する。`nil` を渡すと完全無制限になるが、極力使わない。
+    /// `runShell`'s default timeout is 30 minutes. A safety valve common to all
+    /// callers that cuts off hung commands (waiting on auth / git endlessly
+    /// trying to acquire a lock / a stuck gradle wrapper, etc.). For cases that
+    /// explicitly need longer (= cloning a large repository, etc.), the caller
+    /// overrides `timeoutSeconds`. Passing `nil` makes it fully unbounded, but
+    /// avoid it whenever possible.
     static let runShellDefaultTimeoutSec = 1800
 
-    /// raw Data 出力 + 完全環境変数置換に対応した subprocess 起動ランチャ。
-    /// `run()` のロジックを土台にしつつ以下を変える:
-    /// - stdout を `String` ではなく `Data` で蓄積 (非 UTF-8 / バイナリ正対応)
-    /// - `replaceEnvironment: true` で `ProcessInfo.processInfo.environment` の
-    ///   継承を**完全に断つ** (web_fetch の `--proxy` / netrc 迂回防止に必須)
-    /// - `onOutput` が `Data` chunk を受け取る (生バイト数を真に数えるため)
-    /// - `accumulateRawOutput: false` で raw Data 累積を抑制できる (run() のように
-    ///   chunk callback だけで足りるケースで二重 buffering を避ける)
-    /// - `maxStdoutBytes` で蓄積上限 (cap) を指定でき、超過バイトは buffer に
-    ///   append しない (chunk callback には引き続き渡す)。`cap == 0` を渡すと
-    ///   全 chunk が skip されるが、それは `accumulateRawOutput: false` の方を
-    ///   使うべき (意図が明確で hot path も短くなる)。
+    /// Subprocess launcher supporting raw Data output + full environment-variable
+    /// replacement. Built on `run()`'s logic but changing:
+    /// - accumulate stdout as `Data` instead of `String` (correct for non-UTF-8
+    ///   / binary)
+    /// - `replaceEnvironment: true` **fully cuts off** inheritance of
+    ///   `ProcessInfo.processInfo.environment` (essential to prevent web_fetch's
+    ///   `--proxy` / netrc bypass)
+    /// - `onOutput` receives a `Data` chunk (to truly count raw bytes)
+    /// - `accumulateRawOutput: false` can suppress raw Data accumulation (avoids
+    ///   double buffering for cases like run() that only need the chunk callback)
+    /// - `maxStdoutBytes` can specify an accumulation cap; bytes over it are not
+    ///   appended to the buffer (still passed to the chunk callback). Passing
+    ///   `cap == 0` skips all chunks, but use `accumulateRawOutput: false`
+    ///   instead in that case (intent is clearer and the hot path is shorter).
     ///
-    /// 既存の `run()` API は変えない。code duplication は意図的だが、process
-    /// group / lifecycle / cancellation / EINTR の繊細な経路を冒さないために
-    /// 既存実装を壊さない方針を採っている。
+    /// Does not change the existing `run()` API. The code duplication is
+    /// intentional: the policy is to not break the existing impl, to avoid
+    /// disturbing the delicate process group / lifecycle / cancellation / EINTR
+    /// paths.
     static func runRaw(
         executable: String,
         arguments: [String],
@@ -438,9 +455,10 @@ enum ShellHelper {
             if let ptr { free(ptr) }
         } }
 
-        // **環境構築の分岐**: replaceEnvironment=true の場合、親プロセス環境を
-        // 一切継承せず `environment` だけを envp として渡す。`web_fetch` のように
-        // proxy / SSL_CERT_FILE / HOME などの外部影響をすべて断ちたいときに使う。
+        // **Environment-build branch**: when replaceEnvironment=true, inherit
+        // nothing from the parent process env and pass only `environment` as
+        // envp. Used when wanting to cut off all external influence such as
+        // proxy / SSL_CERT_FILE / HOME, like `web_fetch`.
         let mergedEnv: [String: String] = {
             if replaceEnvironment {
                 return environment ?? [:]
@@ -538,13 +556,14 @@ enum ShellHelper {
             }
         }
 
-        // raw Data accumulator: UTF-8 decode を**しない**。chunk callback も
-        // Data のまま渡す。生バイト数で size cap 判定する web_fetch の前提。
+        // raw Data accumulator: does **not** UTF-8 decode. Passes chunks to the
+        // callback as Data. Premise for web_fetch, which judges the size cap by
+        // raw byte count.
         //
-        // `accumulateRawOutput: false` の場合は outputBuffer への append を
-        // 完全に skip し、`maxStdoutBytes` が設定されている場合は cap 到達後の
-        // append だけ skip する (chunk callback には引き続き全 chunk を渡すので
-        // event-driven cancel は維持される)。
+        // With `accumulateRawOutput: false`, skip appending to outputBuffer
+        // entirely; with `maxStdoutBytes` set, skip only the append after the
+        // cap is reached (all chunks are still passed to the chunk callback, so
+        // event-driven cancel is preserved).
         let shouldAccumulate = accumulateRawOutput
         let cap = maxStdoutBytes
         let readerTask = Task<Void, Never>.detached {

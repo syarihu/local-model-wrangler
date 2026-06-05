@@ -88,9 +88,9 @@ struct ServerManagementView: View {
             .frame(width: 600, height: 450)
         }
         .sheet(isPresented: $showBenchDialog) {
-            // 現在セッションの選択 target をデフォルトのチェック状態として渡す。
-            // セッションがない / target 未選択ならダイアログ側で全 target を初期
-            // チェックして「ベンチが空打ちで終わる」事故を防ぐ。
+            // Pass the current session's selected targets as the default checked
+            // state. If there's no session / no target selected, the dialog initially
+            // checks all targets to prevent the "bench ends as a no-op" accident.
             let initialIDs: Set<UUID> = {
                 guard let id = chatService.currentSessionID,
                       let session = chatService.session(id: id) else { return [] }
@@ -111,13 +111,13 @@ struct ServerManagementView: View {
                 }
             }
             Button("OK", role: .cancel) {
-                // 完了 alert を閉じたら警告も一緒に消費する。alert 内に内包したので
-                // 別経路で再表示する必要はない。
+                // Consume the warning along with closing the completion alert. Since
+                // it's contained within the alert, no need to re-show it elsewhere.
                 benchRunner.clearWarning()
             }
         } message: {
-            // 結果ファイル + 警告 (あれば) を 1 メッセージに集約。lastError チャネルと
-            // 競合させない。
+            // Combine the result file + warning (if any) into one message. Don't
+            // conflict with the lastError channel.
             let pathLine: String = benchRunner.lastResultPath
                 .map { "結果ファイル: \($0.lastPathComponent)" } ?? "ベンチが完了しました"
             if let warn = benchRunner.lastWarning {
@@ -135,8 +135,9 @@ struct ServerManagementView: View {
             Text(benchRunner.lastError ?? "")
         }
         .onChange(of: benchRunner.phase) { oldPhase, newPhase in
-            // 終了直後 (idle に戻った瞬間) に成功なら結果アラートを出す。
-            // lastError 経路は専用 alert が拾うので、ここは結果あり時のみ。
+            // Show the result alert if it succeeded right at finish (the moment it
+            // returns to idle). The lastError path is caught by a dedicated alert, so
+            // this only fires when there's a result.
             if oldPhase != .idle, newPhase == .idle, benchRunner.lastResultPath != nil {
                 showBenchResultAlert = true
             }
@@ -182,8 +183,9 @@ struct ServerManagementView: View {
         guard processManager.status == .running else { return false }
         if chatService.isStreaming { return false }
         if semanticIndex.isIndexing { return false }
-        // 差分 reindex (FSEvents janitor 経由) 中も BenchRunnerService.start() で
-        // 拒否される。UI 契約をサービス層と一致させて、押せるのに即失敗するのを防ぐ。
+        // BenchRunnerService.start() also rejects during incremental reindex (via the
+        // FSEvents janitor). Keep the UI contract consistent with the service layer
+        // to avoid "clickable but instantly fails".
         if semanticIndex.isReindexingIncremental { return false }
         return true
     }
@@ -214,8 +216,8 @@ struct ServerManagementView: View {
             if let path = model.modelPath, !path.isEmpty { return PathResolver.expandTilde(path) }
             return model.id
         }()
-        // ベンチ用の target はダイアログ側で明示的に選んだものを使う。現在の
-        // セッションが何も選んでなくても、ベンチは config.targetIDs で確定。
+        // Use the targets explicitly chosen in the dialog for the bench. Even if the
+        // current session has nothing selected, the bench is fixed by config.targetIDs.
         let selectedIDs = Set(config.targetIDs)
         let selectedTargets = targetService.targets.filter { selectedIDs.contains($0.id) }
         benchRunner.start(
@@ -300,10 +302,10 @@ struct ServerManagementView: View {
 
     // MARK: - ServerCard state / action factories
 
-    /// 親で 1 度だけ各 service を読み取って `ServerCardState` を組み立てる。card 側
-    /// は `@ObservedObject` を持たず、`.equatable()` の比較で実際に値が変わった
-    /// 場合だけ body を再評価できる。これにより 1 サービスの publish が他カード
-    /// 全部の再評価に波及するのを防ぐ。
+    /// Build `ServerCardState` by reading each service once in the parent. The card
+    /// holds no `@ObservedObject` and, via `.equatable()` comparison, re-evaluates
+    /// its body only when a value actually changes. This prevents one service's
+    /// publish from cascading into re-evaluation of all the other cards.
     private func makeServerCardState(repoID: String, repo: RepoConfig) -> ServerCardState {
         let model = configService.selectedModel()
         let isActiveEngine: Bool = {
@@ -498,9 +500,9 @@ private struct ServerEditTarget: Identifiable, Equatable {
 
 // MARK: - Server Card
 
-/// `ServerCard` の描画に必要な値を 1 つの Equatable struct に集約。`@ObservedObject`
-/// を card に持たせず、親で computed 済みの state を渡すことで `EquatableView`
-/// 経由で「変化が無ければ body を skip」できる構造にする。
+/// Collects the values needed to render `ServerCard` into one Equatable struct.
+/// By not giving the card an `@ObservedObject` and passing pre-computed state from
+/// the parent, the structure can "skip body if nothing changed" via `EquatableView`.
 private struct ServerCardState: Equatable {
     let repoID: String
     let repo: RepoConfig
@@ -530,8 +532,9 @@ private struct ServerCard: View, Equatable {
 
     @State private var isCloning: Bool = false
 
-    /// `actions` クロージャは parent が body 評価のたびに新規構築するので比較対象に
-    /// しない。state の変更だけで body を再評価する。
+    /// The `actions` closures are newly built by the parent on every body
+    /// evaluation, so they're excluded from comparison. Re-evaluate body only on
+    /// state changes.
     nonisolated static func == (lhs: ServerCard, rhs: ServerCard) -> Bool {
         lhs.state == rhs.state
     }
@@ -936,9 +939,9 @@ private struct ServerEditSheet: View {
     @ObservedObject var repoService: RepoService
     @ObservedObject var mcpServerManager: MCPServerManager
     @ObservedObject var processManager: ProcessManager
-    /// noisy なログ系 publish を service 本体から分離したので、シート側で
-    /// 明示的に購読する必要がある (購読していないと build/server log が増えても
-    /// シートの再描画が走らない)。
+    /// Since noisy log-related publishes are separated from the service itself, the
+    /// sheet must subscribe explicitly (without it, the sheet won't redraw even as
+    /// build/server logs grow).
     @ObservedObject var buildLogStorage: KeyedLogBuffer
     @ObservedObject var mcpLogStorage: KeyedLogBuffer
     @Binding var isPresented: Bool
@@ -968,9 +971,9 @@ private struct ServerEditSheet: View {
     @State private var isBuilding: Bool = false
     @State private var showDeleteConfirm: Bool = false
     @State private var showXcodeSpaceFix: Bool = false
-    /// `findSpaceFreeXcode()` は `/Applications` を走査するので body から毎回
-    /// 呼ぶと build log flush ごとに FS 走査が走ってしまう。シート出現時に一度
-    /// だけ非同期で取得してキャッシュする。
+    /// `findSpaceFreeXcode()` scans `/Applications`, so calling it from body every
+    /// time would run an FS scan on every build-log flush. Fetch it asynchronously
+    /// once when the sheet appears and cache it.
     @State private var spaceFreeXcodeURL: URL?
 
     private var repo: RepoConfig? {
@@ -979,7 +982,6 @@ private struct ServerEditSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
             HStack {
                 Text(repo?.name ?? repoID)
                     .font(.title3.bold())
@@ -992,7 +994,6 @@ private struct ServerEditSheet: View {
 
             Divider()
 
-            // Form
             Form {
                 repoInfoSection
                 cloneSection
@@ -1017,7 +1018,6 @@ private struct ServerEditSheet: View {
 
             Divider()
 
-            // Footer actions
             HStack {
                 Button(role: .destructive) {
                     showDeleteConfirm = true
@@ -1038,9 +1038,9 @@ private struct ServerEditSheet: View {
         .frame(width: 720, height: 720)
         .onAppear { loadFields() }
         .task {
-            // `/Applications` 走査は数十〜数百ミリ秒かかるので、シート表示時に
-            // 1 度だけ非同期で取得してキャッシュ。`findSpaceFreeXcode()` は
-            // nonisolated なので detached でメインスレッドを占有しない。
+            // Scanning `/Applications` takes tens to hundreds of ms, so fetch and
+            // cache it asynchronously once when the sheet shows. `findSpaceFreeXcode()`
+            // is nonisolated, so running it detached doesn't occupy the main thread.
             let service = repoService
             let url = await Task.detached(priority: .utility) {
                 service.findSpaceFreeXcode()
@@ -1266,9 +1266,10 @@ private struct ServerEditSheet: View {
         let buildLog = buildLogStorage.logs(for: repoID)
         let serverLogs = mcpLogStorage.logs(for: repoID)
         let serverStatus = mcpServerManager.status(for: repoID)
-        // 旧コードは `buildLogContainsXcodeSpaceError` / `buildLogContainsMissingTool`
-        // / `missingToolInstallCommand` を body 内で個別に呼んでおり、`joined` が
-        // 1 body あたり最大 3 回走っていた。1 度だけ計算した結果を enum で保持。
+        // The old code called `buildLogContainsXcodeSpaceError` /
+        // `buildLogContainsMissingTool` / `missingToolInstallCommand` separately in
+        // body, so `joined` ran up to 3 times per body. Compute once and hold the
+        // result in an enum.
         let diagnosis = buildLogDiagnosis(log: buildLog, xcodeURL: spaceFreeXcodeURL)
 
         if !buildLog.isEmpty {
@@ -1368,8 +1369,9 @@ private struct ServerEditSheet: View {
     }
 
     private func logScrollView(lines: [String], anchor: String) -> some View {
-        // `IncrementalLogTextView` は NSTextStorage に増分 append する設計なので、
-        // 数百行に達した状態でも 1 行追加されるたびのコストが O(delta) で済む。
+        // `IncrementalLogTextView` is designed to incrementally append to
+        // NSTextStorage, so even at hundreds of lines the cost per added line stays
+        // O(delta).
         ScrollViewReader { proxy in
             ScrollView {
                 IncrementalLogTextView(lines: lines)
@@ -1378,8 +1380,8 @@ private struct ServerEditSheet: View {
                 Color.clear.frame(height: 0).id(anchor)
             }
             .onChange(of: lines.count) {
-                // throttle 後の ~6Hz scrollTo を `withAnimation` でアニメさせると
-                // アニメーション manager が積み上がるので即時 scroll に統一する。
+                // Animating the post-throttle ~6Hz scrollTo with `withAnimation`
+                // piles up animation managers, so unify on immediate scroll.
                 proxy.scrollTo(anchor, anchor: .bottom)
             }
         }
@@ -1472,9 +1474,9 @@ private struct ServerEditSheet: View {
         ("not agreed to the Xcode license", "sudo xcodebuild -license accept")
     ]
 
-    /// build log を 1 度だけ `joined` してから判定する。判定結果は enum 1 つに
-    /// まとまるので body 側の switch も簡潔になる。`xcodeURL` は事前に async cache
-    /// 済みのもの (`spaceFreeXcodeURL`) を渡す。
+    /// `joined` the build log once, then diagnose. The result collapses into a
+    /// single enum, keeping the body-side switch concise. Pass the pre-async-cached
+    /// `xcodeURL` (`spaceFreeXcodeURL`).
     private func buildLogDiagnosis(log: [String], xcodeURL: URL?) -> BuildLogDiagnosis {
         guard !log.isEmpty else { return .none }
         let joined = log.joined(separator: "\n")
@@ -1925,8 +1927,9 @@ private struct AuxiliaryServerCard: View {
         if case let .running(port) = service.status {
             return "\(alias) · 127.0.0.1:\(port)"
         }
-        // 非稼働時は「現在 listen 中の host:port」と誤解されないよう、未起動の旨を
-        // 明示する。実際のポートは 8082-8090 から起動時に動的選択される。
+        // When not running, explicitly state "not started" so it isn't mistaken for
+        // "the host:port currently listening". The actual port is chosen dynamically
+        // from 8082-8090 at startup.
         return "\(alias) · 未起動 (起動時に 8082-8090 から自動選択)"
     }
 
@@ -2061,11 +2064,11 @@ private struct AuxiliaryServerCard: View {
             }
         case let .backoffCoolingDown(until):
             VStack(alignment: .leading, spacing: 4) {
-                // 残り時間表示を 1 分粒度で実時間に追従させる。`TimelineView` は
-                // クロックが進むたびに body だけを評価し、親 View ツリーや他の
-                // セルは再評価されないので、サイドバーの再描画を巻き込まない
-                // (codex review 3 rd pass: 開きっぱなしで残り時間が stale に
-                // なる問題への対応)。
+                // Track the remaining-time display to real time at 1-minute
+                // granularity. `TimelineView` evaluates only its body as the clock
+                // advances; the parent view tree and other cells aren't re-evaluated,
+                // so it doesn't drag the sidebar into a redraw (codex review 3rd pass:
+                // fix for remaining time going stale while left open).
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     Text(
                         "連続起動失敗のため自動起動を停止中 (\(Self.backoffCountdown(until: until, now: context.date)))"
@@ -2090,12 +2093,12 @@ private struct AuxiliaryServerCard: View {
         }
     }
 
-    /// backoff の残り時間を相対表記 (例: "あと約47分") で返す。絶対時刻だと
-    /// 「あと何分か」が直感的に分からないため。日跨ぎや 1 時間超のケースにも
-    /// 対応する。
+    /// Return the backoff's remaining time in relative form (e.g. "あと約47分").
+    /// Because an absolute time doesn't intuitively convey "how many minutes left".
+    /// Also handles day-crossing and over-one-hour cases.
     ///
-    /// `now` は `TimelineView` の `context.date` を受け取って差分を計算するため
-    /// に外注し、static にして view life-time から切り離している。
+    /// `now` is injected to compute the delta from `TimelineView`'s `context.date`,
+    /// and made static to decouple it from the view life-time.
     private static func backoffCountdown(until: Date, now: Date) -> String {
         let remaining = max(0, until.timeIntervalSince(now))
         if remaining < 60 { return "あと約 1 分以内に再試行可" }
@@ -2271,7 +2274,8 @@ private struct EmbeddingIndexSheet: View {
                 )
             }
 
-            // 差分 reindex の進行表示。フル indexing と同居しないので排他で OK
+            // Progress display for incremental reindex. It never coexists with full
+            // indexing, so exclusive handling is fine.
             if let target = janitor.currentReindexingTarget {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -2303,7 +2307,8 @@ private struct EmbeddingIndexSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             } else if let last = janitor.lastReindexAt {
-                // 最終差分 reindex の履歴。「動いてる証拠」+「壊れてないか確認」用
+                // History of the last incremental reindex. For "proof it's working" +
+                // "checking it isn't broken".
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
@@ -2341,13 +2346,14 @@ private struct EmbeddingIndexSheet: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        // top-level 抽出と「親→子」グルーピングを 1 パスで行い、
-                        // parent ごとに `targets.filter` を回していた O(M^2) を解消。
+                        // Do top-level extraction and "parent→child" grouping in one
+                        // pass, eliminating the O(M^2) of running `targets.filter` per
+                        // parent.
                         let tree = targetTree()
                         ForEach(tree.topLevel) { parent in
                             targetRow(parent, isChild: false)
                             Divider()
-                            // 親直下の worktree を子として展開表示
+                            // Expand worktrees directly under the parent as children.
                             let children = tree.childrenByParent[parent.id] ?? []
                             ForEach(children) { child in
                                 targetRow(child, isChild: true)
@@ -2369,9 +2375,10 @@ private struct EmbeddingIndexSheet: View {
         .frame(width: 640, height: 480)
     }
 
-    /// 「3 秒前」「5 分前」みたいな相対表示。Foundation 標準の RelativeDateTimeFormatter
-    /// だと「3 秒前」「5 分前」を日本語で出してくれる。インスタンスは生成コストが
-    /// 重めなので、body 経路で毎回 new しないよう 1 度だけ作って使い回す。
+    /// Relative display like "3 seconds ago" / "5 minutes ago". Foundation's standard
+    /// RelativeDateTimeFormatter renders these in Japanese. Instances are fairly
+    /// expensive to create, so build one once and reuse it rather than newing it on
+    /// every body pass.
     private static let relativeTimeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
@@ -2404,7 +2411,7 @@ private struct EmbeddingIndexSheet: View {
     private func targetRow(_ target: ExplorationTarget, isChild: Bool = false) -> some View {
         let isIndexed = indexService.indexedTargetIDs.contains(target.id)
         return HStack {
-            // 子 (worktree) はインデント + ツリー文字で視覚的に親と紐付ける
+            // Visually tie children (worktrees) to the parent with indentation + a tree character.
             if isChild {
                 Text("└")
                     .foregroundColor(.secondary)
@@ -2582,9 +2589,10 @@ private struct GlobalContextIndexSheet: View {
     }
 }
 
-/// 高頻度の progress 値を購読する側を独立した View に分離。これで親 sheet
-/// (`indexService` 全体を購読) はインデックス開始/終了の boolean 切り替えだけ
-/// で再評価され、フィル毎・チャンク毎の更新ではこのサブビューだけが再描画される。
+/// Separate the side that subscribes to high-frequency progress values into its own
+/// View. With this, the parent sheet (subscribing to all of `indexService`) is
+/// re-evaluated only on the indexing start/end boolean toggle, while per-file /
+/// per-chunk updates redraw only this subview.
 private struct IndexingDetailRow: View {
     let targetName: String?
     @ObservedObject var progress: SemanticIndexProgress

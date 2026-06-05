@@ -1,16 +1,19 @@
 import Foundation
 
-/// 親リポ配下の worktree を自動検出して、ExplorationTarget の子として登録する常駐サービス。
+/// Resident service that auto-detects worktrees under a parent repo and
+/// registers them as children of an ExplorationTarget.
 ///
-/// 役割:
-/// - `git worktree list --porcelain` で各 top-level target 配下の worktree を取得
-/// - まだ登録されてない worktree を子 target として `ExplorationTargetService` に追加
-/// - 既に登録された子 target で worktree が消えてる (= ユーザーが `git worktree remove`)
-///   ものは target からも削除し、対応する chunks もクリーンアップ
+/// Responsibilities:
+/// - Get worktrees under each top-level target via `git worktree list --porcelain`
+/// - Add not-yet-registered worktrees to `ExplorationTargetService` as child targets
+/// - For already-registered child targets whose worktree is gone (= the user
+///   ran `git worktree remove`), remove them from the targets and clean up the
+///   corresponding chunks
 ///
-/// 親子関係: `ExplorationTarget.parentID == nil` を top-level、`parentID == 親.id`
-/// を子 (= worktree) とする。子は WorktreeRegistrar が完全管理する規約 — 手動で
-/// `parentID` 付きで作る用途は無い前提。
+/// Parent/child relationship: `ExplorationTarget.parentID == nil` is top-level,
+/// `parentID == parent.id` is a child (= worktree). The convention is that
+/// children are fully managed by WorktreeRegistrar — it assumes there is no use
+/// case for manually creating them with a `parentID`.
 @MainActor
 class WorktreeRegistrarService: ObservableObject {
     static let shared = WorktreeRegistrarService()
@@ -23,7 +26,7 @@ class WorktreeRegistrarService: ObservableObject {
 
     func start() {
         guard loopTask == nil else { return }
-        // 起動直後に 1 回走らせて、検出済み worktree がすぐ UI に出るように。
+        // Run once right at startup so detected worktrees show up in the UI immediately.
         Task { @MainActor [weak self] in
             await self?.reconcile()
         }
@@ -37,7 +40,8 @@ class WorktreeRegistrarService: ObservableObject {
         loopTask = nil
     }
 
-    /// target 追加時等、次のティックを待たずに反映させたいとき。
+    /// For when you want to reflect changes without waiting for the next tick,
+    /// e.g. on target addition.
     func refresh() {
         Task { @MainActor [weak self] in
             await self?.reconcile()
@@ -58,7 +62,7 @@ class WorktreeRegistrarService: ObservableObject {
     }
 
     private func reconcile() async {
-        // top-level targets だけ対象 (子 = worktree 自身を再帰的に展開する必要なし)
+        // Only top-level targets (no need to recursively expand children = worktrees themselves).
         let topLevels = targetService.targets.filter { $0.parentID == nil }
         for parent in topLevels {
             await reconcileWorktrees(for: parent)
@@ -74,13 +78,13 @@ class WorktreeRegistrarService: ObservableObject {
             Self.parseWorktrees(under: rootURL)
         }.value
 
-        // 親自身は detected の最初に含まれるので除外
+        // The parent itself is the first entry in detected, so exclude it.
         let standardizedRoot = rootURL.standardizedFileURL.path
         let childWorktrees = detected.filter { $0.path != standardizedRoot }
 
         let existingChildren = targetService.targets.filter { $0.parentID == parent.id }
 
-        // 追加: detected にあって existingChildren に無い
+        // Add: in detected but not in existingChildren.
         for wt in childWorktrees {
             if existingChildren.contains(where: { PathResolver.expandTilde($0.path) == wt.path }) {
                 continue
@@ -95,12 +99,12 @@ class WorktreeRegistrarService: ObservableObject {
             targetService.add(newTarget)
         }
 
-        // 削除: existingChildren にあって detected に無い (worktree が外で消された)
+        // Delete: in existingChildren but not in detected (worktree removed externally).
         for child in existingChildren {
             let childPath = PathResolver.expandTilde(child.path)
             if !childWorktrees.contains(where: { $0.path == childPath }) {
-                // chunks も巻き取って消す。残しておくと「存在しない worktree」を
-                // 検索で誤ヒットする原因になる。
+                // Sweep up the chunks too. Leaving them causes searches to
+                // falsely hit a "nonexistent worktree".
                 SemanticIndexService.shared.removeTarget(child)
                 targetService.delete(id: child.id)
             }
@@ -114,8 +118,8 @@ class WorktreeRegistrarService: ObservableObject {
         let branchName: String?
     }
 
-    /// `git worktree list --porcelain` の出力を `(path, branchName)` の配列に変換。
-    /// 出力例:
+    /// Converts the output of `git worktree list --porcelain` into an array of
+    /// `(path, branchName)`. Example output:
     /// ```
     /// worktree /Users/x/repo
     /// HEAD abc...
@@ -129,7 +133,7 @@ class WorktreeRegistrarService: ObservableObject {
     /// HEAD ghi...
     /// detached
     /// ```
-    /// `branch refs/heads/<name>` の `<name>` だけ抜き出す。detached ならブランチ nil。
+    /// Extracts just the `<name>` from `branch refs/heads/<name>`. Branch is nil if detached.
     nonisolated static func parseWorktrees(under root: URL) -> [ParsedWorktree] {
         let gitDir = root.appendingPathComponent(".git")
         guard FileManager.default.fileExists(atPath: gitDir.path) else { return [] }
@@ -155,7 +159,6 @@ class WorktreeRegistrarService: ObservableObject {
         var currentBranch: String?
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             if line.hasPrefix("worktree ") {
-                // 前のブロックを flush
                 if let p = currentPath {
                     results.append(ParsedWorktree(path: p, branchName: currentBranch))
                 }
@@ -166,7 +169,6 @@ class WorktreeRegistrarService: ObservableObject {
                 currentBranch = String(line.dropFirst("branch refs/heads/".count))
             }
         }
-        // 最後のブロック
         if let p = currentPath {
             results.append(ParsedWorktree(path: p, branchName: currentBranch))
         }

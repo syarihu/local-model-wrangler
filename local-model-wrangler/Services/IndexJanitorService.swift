@@ -1,32 +1,39 @@
 import Foundation
 
-/// FSEvents で検知したファイル変更を idle 時にまとめて再 index する常駐サービス。
+/// Resident service that batches file changes detected via FSEvents and re-indexes
+/// them while idle.
 ///
-/// 設計の要点:
-/// - 即時 reindex はしない (chat と CPU 食い合うので)
-/// - dirty file Set に蓄積しておき、30 秒ティックで条件を見てバッチ処理
-/// - 処理中は次の sleep に入らない (ループは直列、重複起動なし)
-/// - chat ストリーミング中は処理開始しない (ファイル単位で都度チェックして pause)
-/// - 編集の波 (短時間に連続保存) を吸収するため、最終イベントから一定時間経過するまで待つ
+/// Design points:
+/// - No immediate reindex (it would contend for CPU with chat)
+/// - Accumulate into a dirty file Set and batch-process on a 30-second tick when
+///   conditions are met
+/// - Don't enter the next sleep while processing (the loop is serial, no
+///   re-entrancy)
+/// - Don't start processing during chat streaming (checked per file and paused)
+/// - Wait until a fixed time has elapsed since the last event, to absorb edit
+///   bursts (rapid consecutive saves)
 ///
-/// FSEvents コールバックは MainActor 外から飛んでくるので、`Task @MainActor` で
-/// hop してから dirty Set に積む。
+/// FSEvents callbacks arrive off the MainActor, so hop with `Task @MainActor`
+/// before pushing onto the dirty Set.
 @MainActor
 class IndexJanitorService: ObservableObject {
     static let shared = IndexJanitorService()
 
-    /// ティック間隔 (秒)。処理に時間がかかった場合は処理完了後にこの時間 sleep する。
+    /// Tick interval (seconds). If processing took a while, sleep this long after
+    /// it completes.
     private static let tickInterval: TimeInterval = 30
-    /// 編集の波が落ち着いたとみなす猶予 (秒)。最終イベントからこの秒数経過してから処理開始。
+    /// Grace period (seconds) before considering an edit burst settled. Start
+    /// processing only after this many seconds have elapsed since the last event.
     private static let editSettleSeconds: TimeInterval = 5
 
-    /// target.id → watcher。indexed な target ごとに 1 つ。
+    /// target.id → watcher. One per indexed target.
     private var watchers: [UUID: FSEventsWatcher] = [:]
-    /// target.id → dirty file URL の Set。tick で drain する。
+    /// target.id → Set of dirty file URLs. Drained on tick.
     private var dirtyFiles: [UUID: Set<URL>] = [:]
-    /// target.id → 最終イベント受信時刻。編集の波の落ち着き判定に使う。
+    /// target.id → last event receipt time. Used to judge whether the edit burst
+    /// has settled.
     private var lastEventAt: [UUID: Date] = [:]
-    /// target.id → ネストされた worktree のパス Set。tick 時に refresh。
+    /// target.id → Set of nested worktree paths. Refreshed on tick.
     private var nestedWorktreesCache: [UUID: Set<String>] = [:]
 
     private var loopTask: Task<Void, Never>?
@@ -35,19 +42,19 @@ class IndexJanitorService: ObservableObject {
     private let indexService = SemanticIndexService.shared
     private let chatService = ChatService.shared
 
-    /// 現在差分 reindex 中の target 名 (UI 表示用)
+    /// Name of the target currently being incrementally reindexed (for UI display)
     @Published private(set) var currentReindexingTarget: String?
-    /// 現在 embed 中のファイルの相対パス (UI 表示用)
+    /// Relative path of the file currently being embedded (for UI display)
     @Published private(set) var currentReindexingFile: String?
-    /// 現バッチで処理済みのファイル数
+    /// Number of files processed in the current batch
     @Published private(set) var currentReindexingDone: Int = 0
-    /// 現バッチの総ファイル数
+    /// Total number of files in the current batch
     @Published private(set) var currentReindexingTotal: Int = 0
-    /// 最後に差分 reindex を完了した時刻
+    /// Time the last incremental reindex completed
     @Published private(set) var lastReindexAt: Date?
-    /// 最後の差分 reindex で処理した件数
+    /// Number of files processed in the last incremental reindex
     @Published private(set) var lastReindexFileCount: Int = 0
-    /// 最後の差分 reindex で処理したファイル (最新側 5 件まで)
+    /// Files processed in the last incremental reindex (up to the 5 most recent)
     @Published private(set) var lastReindexedFiles: [String] = []
 
     func start() {
@@ -67,8 +74,9 @@ class IndexJanitorService: ObservableObject {
         watchers.removeAll()
     }
 
-    /// `indexTarget` 完了直後等、target が新しく indexed 状態になったタイミングで
-    /// 呼ぶと、次のティックを待たずに watcher を立ち上げられる。
+    /// Call this when a target newly becomes indexed (e.g. right after
+    /// `indexTarget` completes) to spin up its watcher without waiting for the next
+    /// tick.
     func refresh() {
         reconcileWatchers()
     }
@@ -76,8 +84,8 @@ class IndexJanitorService: ObservableObject {
     // MARK: - Loop
 
     private func runLoop() async {
-        // パターン A (直列ループ): 処理 → sleep → また確認 を繰り返す。処理中に
-        // 重複起動しない設計なので排他フラグ不要。
+        // Pattern A (serial loop): repeat process → sleep → check again. Designed
+        // for no re-entrancy during processing, so no mutex flag is needed.
         while !Task.isCancelled {
             do {
                 try await Task.sleep(for: .seconds(Self.tickInterval))
@@ -91,13 +99,15 @@ class IndexJanitorService: ObservableObject {
     private func tick() async {
         reconcileWatchers()
 
-        // フル indexing 走行中はそもそも触らない。完了後の次ティックで処理される。
+        // Don't touch anything at all during full indexing. It's handled on the
+        // next tick after completion.
         if indexService.isIndexing { return }
 
-        // ベンチ実行中も全 target の処理を持ち越す。`SemanticIndexService.reindexFiles`
-        // 側にも safety net としての拒否を入れているが、janitor で drain 自体を
-        // 止めないと「dirty を空にしたあと拒否される」→ 編集差分が黙って捨てられて
-        // 「処理したように見える (lastReindexAt が更新される)」事故になる。
+        // Carry over all targets' processing during a bench run too. There's a
+        // safety-net refusal on the `SemanticIndexService.reindexFiles` side too,
+        // but unless the janitor stops draining itself, you get "emptied dirty,
+        // then refused" → edit diffs silently discarded → "looks processed
+        // (lastReindexAt updated)" accidents.
         if BenchRunnerService.shared.isRunning { return }
 
         let now = Date()
@@ -106,14 +116,13 @@ class IndexJanitorService: ObservableObject {
             guard indexService.indexedTargetIDs.contains(target.id) else { continue }
             let dirty = dirtyFiles[target.id] ?? []
             if dirty.isEmpty { continue }
-            // 編集の波が落ち着いてないなら次回まで持ち越し
+            // Carry over to next time if the edit burst hasn't settled
             if let last = lastEventAt[target.id], now.timeIntervalSince(last) < Self.editSettleSeconds {
                 continue
             }
-            // chat ストリーミング中なら今回はスキップ。次ティックで再評価
+            // Skip this time if chat is streaming; re-evaluate next tick
             if chatService.isStreaming { continue }
 
-            // drain
             dirtyFiles[target.id] = []
             let urls = Array(dirty)
             currentReindexingTarget = target.name
@@ -125,10 +134,10 @@ class IndexJanitorService: ObservableObject {
                 urls,
                 in: target,
                 shouldContinue: { [weak self] in
-                    // ファイル毎に「chat / ベンチ開始してたら中断」できるよう
-                    // SemanticIndexService 側から問い合わせさせる。tick 冒頭の
-                    // ガードで通常は到達しないが、`reindexFiles` 進行中に
-                    // ベンチが開始する race の保険。
+                    // Let SemanticIndexService query per file so it can abort if
+                    // chat / bench has started. The guard at the top of tick
+                    // normally prevents reaching here, but this insures against the
+                    // race where a bench starts while `reindexFiles` is in progress.
                     guard let self else { return false }
                     if self.chatService.isStreaming { return false }
                     if BenchRunnerService.shared.isRunning { return false }
@@ -140,14 +149,16 @@ class IndexJanitorService: ObservableObject {
                     self.currentReindexingDone += 1
                 }
             )
-            // 中断で残った URL は dirty queue に戻して次 tick で再処理。これが
-            // 無いと chat/bench で中断された差分が silent drop される。
+            // Return URLs left over from an abort to the dirty queue for
+            // reprocessing next tick. Without this, diffs aborted by chat/bench are
+            // silently dropped.
             if !unprocessed.isEmpty {
                 dirtyFiles[target.id, default: []].formUnion(unprocessed)
             }
-            // メタ情報を更新。完走しなかった場合 (= unprocessed が残った場合) は
-            // 「処理した」とみなさず lastReindexAt も触らない。再キューした dirty
-            // は次 tick の同経路で改めて drain される。
+            // Update metadata. If it didn't fully complete (= unprocessed
+            // remains), don't treat it as "processed" and don't touch
+            // lastReindexAt. The requeued dirty is drained again via the same path
+            // next tick.
             if unprocessed.isEmpty {
                 let processed = urls.map { Self.relativePath(from: rootURL, to: $0) }
                 lastReindexAt = Date()
@@ -161,9 +172,10 @@ class IndexJanitorService: ObservableObject {
         }
     }
 
-    /// 指定 target に対して、ディスクの現状と既存チャンクの mtime を比較して
-    /// 「変わった / 新規 / 削除」のファイルを検出し、dirty queue に積む。
-    /// 重い処理 (全ファイル走査) なので detached で動かして MainActor を専有しない。
+    /// For the given target, compare the disk's current state against existing
+    /// chunks' mtime to detect "changed / new / deleted" files and push them onto
+    /// the dirty queue. It's heavy (full file scan), so run detached to avoid
+    /// monopolizing the MainActor.
     private func scheduleStaleCheck(for target: ExplorationTarget) {
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -172,8 +184,8 @@ class IndexJanitorService: ObservableObject {
             for url in stale {
                 self.dirtyFiles[target.id, default: []].insert(url)
             }
-            // 編集の波 settle 判定をスキップさせるため、lastEventAt は意図的に
-            // 「十分過去」に倒す。次の tick で即 drain される。
+            // Intentionally set lastEventAt to "far enough in the past" so the
+            // edit-burst settle check is skipped. Drained immediately next tick.
             self.lastEventAt[target.id] = Date(timeIntervalSinceNow: -3600)
         }
     }
@@ -191,7 +203,7 @@ class IndexJanitorService: ObservableObject {
     // MARK: - Watcher reconciliation
 
     private func reconcileWatchers() {
-        // indexed な target に watcher 無ければ作る
+        // Create a watcher for each indexed target that lacks one
         for target in targetService.targets {
             guard indexService.indexedTargetIDs.contains(target.id) else { continue }
             if watchers[target.id] != nil { continue }
@@ -209,12 +221,12 @@ class IndexJanitorService: ObservableObject {
             watcher.start()
             watchers[target.id] = watcher
 
-            // 新しく watch を始める = 「アプリ起動直後」or「target が今 indexed になった」
-            // タイミングなので、ディスクと保存済みチャンクの mtime を突き合わせて、
-            // FSEvents が拾えなかった変更を dirty queue に積む。
+            // Starting a new watch = the moment "right after app launch" or "target
+            // just became indexed," so reconcile disk against saved chunks' mtime
+            // and push changes FSEvents couldn't catch onto the dirty queue.
             scheduleStaleCheck(for: target)
         }
-        // indexed じゃなくなった / target 自体消えた → watcher 停止
+        // No longer indexed / target itself gone → stop the watcher
         let activeIDs = Set(targetService.targets
             .filter { indexService.indexedTargetIDs.contains($0.id) }
             .map(\.id))
@@ -236,22 +248,23 @@ class IndexJanitorService: ObservableObject {
         var added = 0
         for url in urls {
             let path = url.standardizedFileURL.path
-            // 拡張子フィルタ — 監視対象タイプ以外は捨てる
+            // Extension filter — drop types not being watched
             let ext = url.pathExtension.lowercased()
             if !SemanticIndexService.allowedExtensions.contains(ext) { continue }
-            // 編集中バックアップ・swap 等は捨てる
+            // Drop in-progress backups, swap files, etc.
             let last = url.lastPathComponent
-            if last.hasPrefix(".") { continue } // .DS_Store, .swp 等は ext で大体落ちるが念のため
+            if last.hasPrefix(".") { continue } // .DS_Store, .swp etc. mostly get dropped by ext, but just in case
             if last.hasSuffix("~") { continue }
-            // .git 配下の churn は無視 (commit / checkout / rebase 等の中間状態)
+            // Ignore churn under .git (intermediate states of commit / checkout / rebase etc.)
             if path.contains("/.git/") { continue }
-            // ネストされた worktree は親 target からは除外
+            // Exclude nested worktrees from the parent target
             if nestedPrefixes.contains(where: { path.hasPrefix($0) }) { continue }
-            // root 外は念のため弾く (FSEvents が parent path も時々返すケース対策)
+            // Reject paths outside root just in case (handles FSEvents sometimes returning the parent path too)
             if !path.hasPrefix(rootPrefix) { continue }
-            // ビルド出力等は collect 側で除外してるので、ここでも揃えて FSEvents
-            // 由来の dirty 追加を防ぐ。Android の `app/build/...` 等で FSEvents が
-            // 連発したとき、dirty に積んで「どうせ collect で弾く」では無駄な仕事になる。
+            // Build output etc. is excluded on the collect side, so align here too
+            // to prevent FSEvents-originated dirty additions. When FSEvents fires
+            // repeatedly for Android's `app/build/...` etc., pushing onto dirty with
+            // "collect will reject it anyway" is wasted work.
             let relPath = String(path.dropFirst(rootPrefix.count))
             let components = relPath.split(separator: "/").map(String.init)
             if components.contains(where: { SemanticIndexService.ignoredDirectoryNames.contains($0) }) {

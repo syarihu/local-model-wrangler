@@ -10,11 +10,12 @@ import Foundation
 enum BuiltinToolProvider {
     private static let maxFileSize = 1024 * 1024
     private static let maxFilesResult = 100
-    /// 1 ツール呼び出しあたりの結果上限。32KB → 16KB に引き下げ。
-    /// 観測 (turn 1 で 16+ ラウンド): 個々の tool result は 1〜11KB だが累積で
-    /// 80KB 近くまで膨張し、後半 round の TTFT が 50〜70s に達する。1 件あたりを
-    /// 削っても累積問題は完全には消えないが、`read_file` を含む大物呼び出しの
-    /// 上限を半減させて、`offset`/`limit` 経由の絞り込み読みへ誘導する。
+    /// Result cap per tool call. Lowered 32KB → 16KB.
+    /// Observation (16+ rounds in turn 1): individual tool results are 1–11KB but
+    /// accumulate to nearly 80KB, pushing later rounds' TTFT to 50–70s. Cutting per
+    /// call doesn't fully eliminate the accumulation problem, but halving the cap on
+    /// large calls (including `read_file`) steers toward narrowed reads via
+    /// `offset`/`limit`.
     private static let maxResultChars = 16 * 1024
     private static let maxLineChars = 500
 
@@ -33,15 +34,16 @@ enum BuiltinToolProvider {
         "vendor"
     ]
 
-    /// Static tool list. `semanticSearchTool` は条件付きで `dynamicTools(...)` 経由で
-    /// 出し入れする。
+    /// Static tool list. `semanticSearchTool` is toggled in/out conditionally via
+    /// `dynamicTools(...)`.
     static var tools: [MCPTool] {
         fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools + [BuiltinWebFetchTool.tool]
     }
 
-    /// `semantic_search` を含めるかどうかは ChatService から有効状態を見て切り替える。
-    /// `web_fetch` は `.command` / `.autoCommand` でしか使えないが、tools[] への
-    /// 出し入れは ChatService 側の mode フィルタ (`allowedBuiltinNames`) に任せる。
+    /// Whether to include `semantic_search` is toggled based on the enabled state
+    /// seen from ChatService. `web_fetch` is only usable in `.command` /
+    /// `.autoCommand`, but toggling it in/out of tools[] is left to ChatService's
+    /// mode filter (`allowedBuiltinNames`).
     static func dynamicTools(includingSemanticSearch: Bool) -> [MCPTool] {
         var result = fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools
         result.append(BuiltinWebFetchTool.tool)
@@ -51,11 +53,12 @@ enum BuiltinToolProvider {
         return result
     }
 
-    /// 探索対象が無くても常に提供されるツール群。ローカル LLM の知識カットオフを
-    /// 補うために target 未選択チャットでも呼び出せる必要があるツール、つまり
-    /// 「ローカルパスに依存しない外部情報源」をここに置く。
-    /// - `current_datetime`: 現在日時 (training data lag 補正)
-    /// - `web_search`: live web 検索 (Gemini grounding 経由 / target 不要)
+    /// Tools always provided even without an exploration target. Place here tools
+    /// that must be callable even in a chat with no target selected, to compensate
+    /// for the local LLM's knowledge cutoff — i.e. "external information sources not
+    /// dependent on a local path".
+    /// - `current_datetime`: current date/time (training-data-lag correction)
+    /// - `web_search`: live web search (via Gemini grounding / no target needed)
     static var alwaysOnTools: [MCPTool] {
         [currentDatetimeTool, BuiltinWebSearchTool.tool]
     }
@@ -246,59 +249,61 @@ enum BuiltinToolProvider {
 
     private static let fileToolNames: Set<String> = Set(fileTools.map(\.name))
 
-    /// 各 builtin ツールの「最低必要な SessionMode」の単一ソース (広告と権限制御
-    /// に限る)。`allowedBuiltinNames(in:)` (publish 側) と
-    /// `BuiltinWriteTools.enforceSessionMode(...)` (実行時 enforcement) の両方が
-    /// このマップを参照することで、新ツール追加時に「広告したのに enforcement で
-    /// 拒否される」「逆に弾かれない」といったズレ事故を防ぐ。
-    /// 戻り値が `nil` のものは builtin として認識されないツール (= 実行時に
-    /// reject 対象)。
+    /// Single source of each builtin tool's "minimum required SessionMode" (limited
+    /// to advertising and permission control). Both `allowedBuiltinNames(in:)`
+    /// (publish side) and `BuiltinWriteTools.enforceSessionMode(...)` (runtime
+    /// enforcement) reference this map, preventing drift accidents when adding a new
+    /// tool — "advertised but rejected by enforcement" or, conversely, "not rejected".
+    /// A `nil` return means a tool not recognized as builtin (= rejected at runtime).
     ///
-    /// 注: 新しい mutating ツール (例: `run_command`) を追加するときは、ここに
-    /// 加えるだけでなく `ChatService.mutatingToolNames` (per-turn dedup の
-    /// invalidation 判定) と必要なら `ChatService.approvalToolNames`
-    /// (`_session_id` 注入経路) も追随させる必要がある。これらは「広告/権限」
-    /// ではなく「実行セマンティクス」に属するので別管理のままにしている。
+    /// Note: when adding a new mutating tool (e.g. `run_command`), you must not only
+    /// add it here but also keep `ChatService.mutatingToolNames` (per-turn dedup
+    /// invalidation decision) and, if needed, `ChatService.approvalToolNames`
+    /// (`_session_id` injection path) in sync. Those belong to "execution semantics"
+    /// rather than "advertising/permission", so they're kept managed separately.
     static func minimumSessionMode(for toolName: String) -> SessionMode? {
-        // always-on / 探索系は read-only で `.explore` から使える。
+        // always-on / exploration tools are read-only and usable from `.explore`.
         if toolName == currentDatetimeTool.name { return .explore }
         if toolName == semanticSearchTool.name { return .explore }
         if fileToolNames.contains(toolName) { return .explore }
-        // gh / git は `BuiltinShellTools` 側でサブコマンド allowlist が破壊操作を弾く。
+        // gh / git have a subcommand allowlist on the `BuiltinShellTools` side that rejects destructive ops.
         if toolName == "gh" || toolName == "git" { return .explore }
-        // web_search は外部 API 呼び出しだがローカル副作用は無いので explore から
-        // 許可する。コスト面の暴走防止は `web_search_max_calls_per_session` で
-        // セッション内回数を制限する経路に分離してある。
+        // web_search calls an external API but has no local side effects, so allow
+        // it from explore. Cost runaway prevention is split into the path that caps
+        // per-session calls via `web_search_max_calls_per_session`.
         if toolName == BuiltinWebSearchTool.toolName { return .explore }
-        // 局所書き込み: `.edit` 以上で許可。
+        // Local writes: allowed at `.edit` or higher.
         if ["Write", "Edit", "git_commit", "git_create_branch"].contains(toolName) {
             return .edit
         }
-        // 外部公開を伴う操作 / 任意 shell 実行 / 任意 URL 取得: `.command` 限定。
-        // `web_fetch` は副作用無いが、外部ネットワークへの egress + 承認 UI を
-        // 必要とするため、explore 系よりもう一段強いモードに置く。
+        // Operations involving external publishing / arbitrary shell execution /
+        // arbitrary URL fetching: `.command` only. `web_fetch` has no side effects
+        // but needs external network egress + an approval UI, so it sits one step
+        // stronger than the explore tier.
         if ["git_push", "gh_pr_create", "run_command", BuiltinWebFetchTool.toolName].contains(toolName) {
             return .command
         }
-        // `read_command_log` は run_command のフルログを読む read-only ツール。
-        // run_command と同じ `.command` 限定にし、approval / mutating 登録は不要
-        // (副作用なし)。
+        // `read_command_log` is a read-only tool that reads run_command's full log.
+        // Keep it `.command`-only like run_command; no approval / mutating
+        // registration needed (no side effects).
         if toolName == "read_command_log" {
             return .command
         }
         return nil
     }
 
-    /// `SessionMode` ごとに許可される builtin ツール名集合。`always-on` 系
-    /// (`current_datetime`) は mode に関わらず使えるので含めない (上位で union
-    /// する)。MCP 由来のツールは builtin 集合の外なので、ChatService 側で
-    /// 「`.command` のみ通す」判断を別途行う (出自不明の MCP を `.explore` /
-    /// `.edit` で公開すると read-only / write-only の境界が約束できないため)。
+    /// Set of builtin tool names allowed per `SessionMode`. `always-on` tools
+    /// (`current_datetime`) are usable regardless of mode, so they're not included
+    /// here (unioned at a higher level). MCP-origin tools are outside the builtin
+    /// set, so ChatService separately decides to "pass only `.command`" (exposing an
+    /// MCP of unknown origin at `.explore` / `.edit` can't guarantee the
+    /// read-only / write-only boundary).
     static func allowedBuiltinNames(in mode: SessionMode, semanticSearchEnabled: Bool) -> Set<String> {
-        // dynamicTools(...) で expose しうる builtin ツール群を全列挙し、
-        // `minimumSessionMode(for:) <= mode` を満たすものだけ通す。`current_datetime`
-        // は always-on で別経路だが、ここでも `.explore` 以上で必ず allowed に
-        // 入る (= 利用側 union と一致する) ので含めても無害。
+        // Enumerate all builtin tools that dynamicTools(...) might expose and pass
+        // only those satisfying `minimumSessionMode(for:) <= mode`. `current_datetime`
+        // is always-on via a separate path, but here too it's always allowed at
+        // `.explore` or higher (= matches the consumer-side union), so including it
+        // is harmless.
         var candidates: [String] = dynamicTools(includingSemanticSearch: semanticSearchEnabled)
             .map(\.name)
         candidates.append(currentDatetimeTool.name)
@@ -354,10 +359,10 @@ enum BuiltinToolProvider {
             raw = await BuiltinWebFetchTool.callTool(arguments: arguments)
         } else if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
-            // Default 8 → 5: 観測 (`tool_call` JSONL 集計) で semantic_search が
-            // 累積 tool 出力の 29% を占めていて、1 call あたり 9-11KB に達して
-            // いた。k=5 にすると 1 call あたり ~5-6KB に縮み、prompt 累積を抑制
-            // できる。LLM 側は ranked top-k を見て十分判断できるケースが多い。
+            // Default 8 → 5: observation (`tool_call` JSONL aggregation) showed
+            // semantic_search was 29% of cumulative tool output, reaching 9-11KB per
+            // call. k=5 shrinks it to ~5-6KB per call, curbing prompt accumulation.
+            // The LLM can usually decide well enough from the ranked top-k.
             let k = (arguments["k"] as? Int) ?? 5
             let targetIDStrings = (arguments["_target_ids"] as? [String]) ?? []
             let targetHint = arguments["target_hint"] as? String
@@ -401,8 +406,9 @@ enum BuiltinToolProvider {
         clean.removeValue(forKey: "_target_ids")
         clean.removeValue(forKey: "_session_id")
         clean.removeValue(forKey: "_session_mode")
-        // CLAUDE.md 規約: dict キー順を `.sortedKeys` で固定。観測値 (inputBytes)
-        // を turn 跨ぎで再現可能にするため、計測経路でも同じ規約を守る。
+        // CLAUDE.md rule: fix dict key order with `.sortedKeys`. To keep the measured
+        // value (inputBytes) reproducible across turns, follow the same rule on the
+        // measurement path too.
         if let data = try? JSONSerialization.data(withJSONObject: clean, options: [.sortedKeys]) {
             return data.count
         }
@@ -430,11 +436,11 @@ enum BuiltinToolProvider {
         if service.totalChunks == 0 {
             return "Error: インデックスが空です。サーバー管理タブから対象リポジトリをインデックスしてください"
         }
-        // セッション選択 target ID を基本スコープにしつつ、`target_hint` (絶対パス) が
-        // 渡されてればそれにマッチする単一 target に絞り込む。マッチ判定は「target.path
-        // の絶対化版が hint の prefix になっている」もの中で最長 prefix を採用 — repo
-        // 内で worktree 含めて複数候補ある時に最も具体的な (= 自分が居る worktree)
-        // を選ぶ。
+        // Use the session-selected target IDs as the base scope, but if `target_hint`
+        // (absolute path) is passed, narrow to the single matching target. Matching
+        // uses the longest prefix among those where "the absolutized target.path is a
+        // prefix of the hint" — when there are multiple candidates within a repo
+        // (including worktrees), pick the most specific (= the worktree you're in).
         var scopedTargetIDs: Set<UUID>? = targetIDStrings.isEmpty
             ? nil
             : Set(targetIDStrings.compactMap(UUID.init(uuidString:)))
@@ -513,9 +519,9 @@ enum BuiltinToolProvider {
             }
             if let scopeError = ensureAbsolute(root) { return scopeError }
             let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
-            // Default 50 → 25: 観測上 grep は 1 call あたり 1-2KB と小さいが、
-            // 大量ヒット時にスパイクするので予防的に半減。LLM が「足りない」と
-            // 判断したら明示的に上げて呼べる。
+            // Default 50 → 25: grep is small at 1-2KB per call by observation, but
+            // spikes on large hit counts, so halve it preventively. The LLM can
+            // explicitly raise it if it decides that's "not enough".
             let maxMatches = (arguments["max_matches"] as? Int) ?? 25
             return grep(pattern: pattern, rootPath: root, filePattern: filePattern, maxMatches: maxMatches)
         default:
@@ -523,10 +529,10 @@ enum BuiltinToolProvider {
         }
     }
 
-    /// `~/...` または `/...` で始まる絶対パスのみ受け付ける。`.` や `foo/bar`
-    /// 等の相対パスはアプリ CWD (Finder 経由起動だと `/` や `~`) に解決されて
-    /// 意図せず Desktop/Documents 等に到達し macOS の TCC ダイアログを誘発する
-    /// ので、明示的に絶対パスを要求する。
+    /// Accept only absolute paths starting with `~/...` or `/...`. Relative paths
+    /// like `.` or `foo/bar` resolve against the app's CWD (`/` or `~` when launched
+    /// via Finder) and can unintentionally reach Desktop/Documents etc., triggering
+    /// macOS TCC dialogs, so require an explicit absolute path.
     private static func ensureAbsolute(_ path: String) -> String? {
         if path.hasPrefix("/") || path.hasPrefix("~") {
             return nil
@@ -534,8 +540,9 @@ enum BuiltinToolProvider {
         return "Error: relative path '\(path)' is not allowed — pass an absolute path (e.g. /Users/.../repo) under one of the listed exploration targets"
     }
 
-    /// `current_datetime` の出力。ISO 8601 + 曜日 + ローカルタイムゾーン名を
-    /// 1 行に詰めて返す。LLM が parse しやすい形と人間が読みやすい形の両立。
+    /// Output for `current_datetime`. Returns ISO 8601 + day-of-week + local
+    /// timezone name packed on one line. Balances a form easy for the LLM to parse
+    /// and one easy for a human to read.
     private static func currentDatetimeOutput() -> String {
         let now = Date()
         let iso = ISO8601DateFormatter()
@@ -603,17 +610,19 @@ enum BuiltinToolProvider {
             }
             let data = try Data(contentsOf: resolved)
             let content = String(decoding: data, as: UTF8.self)
-            // offset/limit のどちらも指定がなければ従来動作 (= 全文返す、上限超は
-            // BuiltinToolProvider.callTool 側で truncate される)。指定がある場合だけ
-            // 行スライスして、ヘッダ行で「ファイル中の何行目〜何行目を返したか」を
-            // 明示する (LLM が次に読む範囲を判断しやすいように)。
+            // If neither offset nor limit is given, keep the legacy behavior (=
+            // return the whole content; over-cap is truncated on the
+            // BuiltinToolProvider.callTool side). Only slice by line when given, and
+            // make the header line state "which lines of the file were returned" (so
+            // the LLM can decide what range to read next).
             guard offset != nil || limit != nil else {
                 return content
             }
-            // 行スライス時の末尾改行ルール: ファイル末尾に単一の `\n` がある場合
-            // (= POSIX 慣例) はその空要素を行数に数えない。`...\n\n` のように
-            // 連続改行で終わるファイルだと、最後の空行 1 つだけが潰れて行番号が
-            // 1 ずれるが、ファイル全体の意味は保たれるので許容している。
+            // Trailing-newline rule when slicing by line: if the file ends with a
+            // single `\n` (= POSIX convention), don't count that empty element as a
+            // line. For a file ending in consecutive newlines like `...\n\n`, only
+            // the last empty line collapses and the line number shifts by 1, but the
+            // overall meaning of the file is preserved, so we accept it.
             var lines = content.components(separatedBy: "\n")
             if lines.last == "" {
                 lines.removeLast()
@@ -621,9 +630,9 @@ enum BuiltinToolProvider {
             let totalLines = lines.count
             let startIndex = max(0, (offset ?? 1) - 1)
             guard startIndex < totalLines else {
-                // EOF 越えは Error: にする。retry 経路に乗せて、続けて offset を
-                // 巻き戻すなり別ファイルを読むなり LLM 側で軌道修正させる。
-                // メトリクス上も「無意味な成功」を避ける。
+                // Make going past EOF an Error:. Put it on the retry path so the LLM
+                // can course-correct by rewinding offset or reading another file.
+                // Also avoids a "meaningless success" in metrics.
                 return "Error: read_file offset \(offset ?? 1) is past EOF "
                     + "(file has \(totalLines) lines). Use a smaller offset or omit it to read from the start."
             }
@@ -632,8 +641,8 @@ enum BuiltinToolProvider {
                 return min(totalLines, startIndex + limit)
             }()
             let slice = lines[startIndex ..< endIndex].joined(separator: "\n")
-            // ヘッダはコード以外のファイル (md/html/yaml 等) で本文と混ざらない
-            // ように `// ...` 形式 (コメントマーカー) を避け、bracket 形式にする。
+            // Use bracket form for the header rather than `// ...` (comment marker)
+            // so it doesn't blend into the body of non-code files (md/html/yaml etc.).
             let header = "[read_file slice: lines \(startIndex + 1)–\(endIndex) of \(totalLines)]\n"
             return header + slice
         } catch {

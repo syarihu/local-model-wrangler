@@ -22,60 +22,65 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let appSettings = AppSettingsService.shared
         appSettings.ensureDirectoryStructure()
 
-        // repos.yaml が無ければデフォルトリポジトリが自動登録される
+        // If repos.yaml is missing, the default repositories are auto-registered.
         _ = RepoService.shared
 
         statusBarManager = StatusBarManager()
         statusBarManager?.createStatusBar()
 
-        // 意味検索が有効化済みなら埋め込みサーバーを自動起動
+        // Auto-start the embedding server if semantic search is already enabled.
         let embedding = EmbeddingServerService.shared
         embedding.refreshStatus()
         if case .stopped = embedding.status {
             embedding.startServer()
         }
 
-        // 補助 LLM (タイトル生成等) が有効化済みなら自動起動。`refreshStatus()` 内で
-        // バックオフ期限が確認されるので、起動失敗ループ中は `.backoffCoolingDown`
-        // のまま起動しない (codex review M4)。
+        // Auto-start the auxiliary LLM (title generation, etc.) if already
+        // enabled. `refreshStatus()` checks the backoff deadline, so during a
+        // start-failure loop it stays `.backoffCoolingDown` and won't start
+        // (codex review M4).
         let auxiliary = AuxiliaryLLMService.shared
         auxiliary.refreshStatus()
         if case .stopped = auxiliary.status {
             auxiliary.startServer()
         }
 
-        // FSEvents 監視 + idle 再 index の janitor を常駐起動。indexed な target
-        // にだけ watcher が張られ、idle 時にバッチ処理される。
+        // Run the janitor (FSEvents watching + idle re-indexing) as a resident
+        // service. Watchers are attached only to indexed targets and processed
+        // in batches when idle.
         IndexJanitorService.shared.start()
 
-        // 各 target の現在 git ブランチを追跡。`.git/HEAD` を FSEvents で監視して
-        // checkout 即反映。UI で「いまどのブランチを見てるか」を表示するため。
+        // Track each target's current git branch. Watches `.git/HEAD` via
+        // FSEvents to reflect checkouts immediately, so the UI can show "which
+        // branch are we on right now".
         GitBranchService.shared.start()
 
-        // 親リポ配下の worktree を自動検出して子 target として登録する常駐サービス。
-        // 60 秒ごとに reconcile して、新規 worktree は子に追加、削除済みは整理する。
+        // Resident service that auto-detects worktrees under parent repos and
+        // registers them as child targets. Reconciles every 60s, adding new
+        // worktrees as children and cleaning up removed ones.
         WorktreeRegistrarService.shared.start()
 
         setupSignalHandler()
     }
 
     func applicationWillTerminate(_: Notification) {
-        // アプリが消える前に子プロセスを確実に終了させる。各サブシステムには
-        // 1.5 秒の budget を渡し、合計でも 5 秒以内に収まるようにする
-        // (macOS の applicationWillTerminate のタイムアウトは 5-10 秒程度)。
+        // Reliably terminate child processes before the app disappears. Each
+        // subsystem gets a 1.5s budget so the total stays within 5s (macOS's
+        // applicationWillTerminate timeout is roughly 5-10s).
         IndexJanitorService.shared.stop()
         GitBranchService.shared.stop()
         WorktreeRegistrarService.shared.stop()
-        // 永続ハッシュキャッシュを同期で保存。終了寸前で detached が race するのを避ける。
+        // Save the persistent hash cache synchronously to avoid a detached task racing the shutdown.
         EmbeddingCacheService.shared.saveSync()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
         AuxiliaryLLMService.shared.stopServerSync(timeout: 1.5)
         statusBarManager?.stopServerSync(timeout: 3.0)
-        // SSE 用の専用 URLSession を解放。他の長寿命リソースと足並みを揃えて、
-        // 接続・内部キューを明示的に閉じる。
+        // Release the dedicated URLSession used for SSE. In step with the other
+        // long-lived resources, explicitly close connections and internal queues.
         ChatService.shared.shutdown()
-        // 承認待ちで suspend してる継続を全て解放。残ったままアプリが終了すると
-        // SWIFT TASK CONTINUATION MISUSE 相当の警告が出るので必ず払う。
+        // Release all continuations suspended awaiting approval. If they remain
+        // when the app exits, a SWIFT TASK CONTINUATION MISUSE-style warning is
+        // emitted, so always drain them.
         WriteApprovalService.shared.cancelAll()
     }
 

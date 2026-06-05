@@ -1,19 +1,21 @@
 import Foundation
 
-/// 各 ExplorationTarget の現在 git ブランチを追跡するサービス。
+/// Service that tracks the current git branch of each ExplorationTarget.
 ///
-/// 役割: UI に「いま何のブランチを検索してるか」を見せるため。`.git/HEAD` を
-/// FSEvents で監視して、`git checkout` が走ったら即座にブランチ名を更新する。
+/// Purpose: to show the UI "which branch you're currently searching".
+/// Watches `.git/HEAD` via FSEvents and updates the branch name immediately
+/// when `git checkout` runs.
 ///
-/// Worktree 対応: worktree 内では `<root>/.git` がディレクトリではなくファイル
-/// (gitdir 参照) になるが、`git rev-parse --abbrev-ref HEAD` を `-C <root>` で
-/// 呼べば git 自身が解決してくれるので、こちら側で特別な分岐は不要。
+/// Worktree support: inside a worktree, `<root>/.git` is a file (a gitdir
+/// reference) rather than a directory, but calling `git rev-parse
+/// --abbrev-ref HEAD` with `-C <root>` lets git resolve it itself, so no
+/// special branching is needed here.
 @MainActor
 class GitBranchService: ObservableObject {
     static let shared = GitBranchService()
 
-    /// target.id → 現在ブランチ名 (e.g. "main", "feature-x")。
-    /// 取得失敗 / 非 git ディレクトリは entry 自体が無し。
+    /// target.id → current branch name (e.g. "main", "feature-x").
+    /// No entry at all on fetch failure / non-git directory.
     @Published private(set) var branches: [UUID: String] = [:]
 
     private var watchers: [UUID: FSEventsWatcher] = [:]
@@ -41,7 +43,8 @@ class GitBranchService: ObservableObject {
         branches.removeAll()
     }
 
-    /// target 追加直後等、次のティックを待たずに反映させたい時に呼ぶ。
+    /// Call when you want to reflect changes without waiting for the next tick,
+    /// e.g. right after adding a target.
     func refresh() {
         reconcile()
     }
@@ -63,13 +66,11 @@ class GitBranchService: ObservableObject {
         let activeTargets = targetService.targets
         let activeIDs = Set(activeTargets.map(\.id))
 
-        // 新規 target に watcher を立てて初回ブランチ取得
         for target in activeTargets where watchers[target.id] == nil {
             ensureWatcher(for: target)
             refreshBranch(for: target)
         }
 
-        // 消えた target の watcher を停止
         for (id, watcher) in watchers where !activeIDs.contains(id) {
             watcher.stop()
             watchers[id] = nil
@@ -81,18 +82,20 @@ class GitBranchService: ObservableObject {
 
     private func ensureWatcher(for target: ExplorationTarget) {
         let rootPath = PathResolver.expandTilde(target.path)
-        // 旧実装は repo root 全体を監視していて、通常のソース編集・ビルド生成物
-        // などの大量イベントを毎回 MainActor へ流していた。実際に必要なのは
-        // `<gitdir>/HEAD` の変化だけなので、監視範囲を `.git` (worktree なら
-        // 参照先 gitdir) に絞り、フィルタも FSEvents の bg queue 側で済ませる。
+        // The old implementation watched the entire repo root, flooding the
+        // MainActor with the mass of events from normal source edits, build
+        // artifacts, etc. All we actually need is changes to `<gitdir>/HEAD`,
+        // so narrow the watch scope to `.git` (the referenced gitdir for a
+        // worktree) and do the filtering on the FSEvents bg queue too.
         guard let gitDirPath = Self.resolveGitDir(rootPath: rootPath) else {
-            // 非 git ディレクトリは watcher を立てない。branches[id] も nil のまま。
+            // Don't set up a watcher for non-git directories. branches[id] stays nil too.
             return
         }
         let targetID = target.id
         let watcher = FSEventsWatcher(path: gitDirPath) { [weak self] urls in
-            // bg queue 上で filter する。`/HEAD` を末尾に持つパスだけ意味があり、
-            // それ以外 (refs/, packed-refs, COMMIT_EDITMSG 等) はブランチ名と無関係。
+            // Filter on the bg queue. Only paths ending in `/HEAD` matter;
+            // others (refs/, packed-refs, COMMIT_EDITMSG, etc.) are unrelated
+            // to the branch name.
             let needsRefresh = urls.contains { url in
                 url.standardizedFileURL.path.hasSuffix("/HEAD")
             }
@@ -108,10 +111,10 @@ class GitBranchService: ObservableObject {
         watchers[target.id] = watcher
     }
 
-    /// repo root から監視すべき gitdir パスを解決する。`<root>/.git` が
-    /// ディレクトリなら通常リポなのでそのまま、ファイル (worktree の `.git`
-    /// 参照) なら `gitdir: ` 行を読み取って worktrees/<name> を返す。git 配下
-    /// でないなら nil。
+    /// Resolves the gitdir path to watch from the repo root. If `<root>/.git`
+    /// is a directory it's a normal repo, so return it as-is; if it's a file
+    /// (a worktree's `.git` reference), read the `gitdir: ` line and return
+    /// worktrees/<name>. nil if not under git.
     private nonisolated static func resolveGitDir(rootPath: String) -> String? {
         let fm = FileManager.default
         let gitURL = URL(fileURLWithPath: rootPath).appendingPathComponent(".git")
@@ -129,8 +132,8 @@ class GitBranchService: ObservableObject {
         let prefix = "gitdir: "
         guard trimmed.hasPrefix(prefix) else { return nil }
         let raw = String(trimmed.dropFirst(prefix.count))
-        // 相対パスが書かれていることもある (`gitdir: ../.git/worktrees/foo`)。
-        // root 基準で解決する。
+        // The path can be relative (`gitdir: ../.git/worktrees/foo`); resolve
+        // it relative to root.
         if raw.hasPrefix("/") {
             return raw
         }
@@ -148,8 +151,8 @@ class GitBranchService: ObservableObject {
         }
     }
 
-    /// `git rev-parse --abbrev-ref HEAD` を実行してブランチ名を取得。
-    /// detached / 重い処理 (Process 起動) なので必ずバックグラウンドで呼ぶ。
+    /// Runs `git rev-parse --abbrev-ref HEAD` to get the branch name.
+    /// Always call in the background since it's heavy (spawning a Process).
     nonisolated static func readBranch(at rootPath: String) async -> String? {
         await Task.detached(priority: .utility) {
             let gitDir = URL(fileURLWithPath: rootPath).appendingPathComponent(".git")
@@ -166,13 +169,13 @@ class GitBranchService: ObservableObject {
             } catch {
                 return nil
             }
-            // pipe デッドロック回避: 先に読んでから exit 待ち。
+            // Avoid pipe deadlock: read first, then wait for exit.
             let data = stdout.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
             guard proc.terminationStatus == 0 else { return nil }
             let text = String(data: data, encoding: .utf8) ?? ""
             let branch = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            // detached HEAD 等で `HEAD` が返ってきた場合は短縮 SHA で代用。
+            // When `HEAD` is returned (e.g. detached HEAD), substitute the short SHA.
             if branch == "HEAD" {
                 return await readShortSHA(at: rootPath)
             }
@@ -180,9 +183,9 @@ class GitBranchService: ObservableObject {
         }.value
     }
 
-    /// detached HEAD 状態 (`HEAD~3` をチェックアウト等) で `--abbrev-ref` が
-    /// "HEAD" を返したときの fallback。短縮 SHA を出して「detached」と分かる
-    /// ようにする (UI では "@abc123" 等で表示する想定)。
+    /// Fallback for when `--abbrev-ref` returns "HEAD" in a detached HEAD state
+    /// (e.g. checking out `HEAD~3`). Emits the short SHA so it's recognizable
+    /// as "detached" (the UI is expected to show it as "@abc123" etc.).
     private nonisolated static func readShortSHA(at rootPath: String) async -> String? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
