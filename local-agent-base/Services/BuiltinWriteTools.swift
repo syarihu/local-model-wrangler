@@ -1018,17 +1018,28 @@ enum BuiltinWriteTools {
     /// 同時書き込みレース回避: この秒数より新しいログは prune 対象にしない。
     private static let runCommandLogMinPruneAgeSec: TimeInterval = 300
 
-    /// error_lines プレフィルタの 2 階層正規表現。hard-error tier を優先表示し、
-    /// 余った予算を warning tier で埋める。`static let` で一度だけコンパイルする。
-    /// 行頭 `e:` / `w:` は Kotlin コンパイラ (Gradle) のエラー / 警告マーカー。
-    /// 本文に error/fail 等の英単語を含まないため、単語マッチだけだと取りこぼす
-    /// (例: `e: Foo.kt:1:1 Argument type mismatch`)。Windows ドライブレター
-    /// (`E:\\path`) との誤爆を避けるため `e:` の直後に空白を要求する。
+    /// error_lines プレフィルタの 3 階層正規表現。compiler marker → hard-error →
+    /// warning の順に優先表示し、余った予算を下位 tier で埋める。`static let` で
+    /// 一度だけコンパイルする。
+    ///
+    /// 行頭 (インデント許容) `e:` / `w:` は Kotlin コンパイラ (Gradle) のエラー /
+    /// 警告マーカー。本文に error/fail 等の英単語を含まないため、単語マッチだけだと
+    /// 取りこぼす (例: `e: Foo.kt:1:1 Argument type mismatch`)。Windows ドライブ
+    /// レター (`E:\\path`) との誤爆を避けるため `e:` の直後に空白を要求する
+    /// (`E:\\` は `:` の直後が `\\` なので非マッチ)。
+    ///
+    /// `e:` マーカーはコンパイル失敗の真の原因行である確度が最も高いので、独立した
+    /// 最優先 tier にする。hard tier 内を行番号順で埋めると、依存解決ノイズ等の
+    /// error 含み行が件数 cap / byte 予算を先に食い尽くして後方の原因行が押し出される
+    /// (tail にも入らなければ labeled 結果から完全に消える) ため。
+    private static let runCommandCompilerErrorMarkerRegex = try! NSRegularExpression(
+        pattern: "(?i)^\\s*e:\\s"
+    )
     private static let runCommandHardErrorRegex = try! NSRegularExpression(
-        pattern: "(?i)(^e:\\s|\\b(error|errors|failed|failure|fail|exception|fatal|panic|traceback|undefined reference|segmentation fault|assert(ion)? failed)\\b)"
+        pattern: "(?i)\\b(error|errors|failed|failure|fail|exception|fatal|panic|traceback|undefined reference|segmentation fault|assert(ion)? failed)\\b"
     )
     private static let runCommandWarningRegex = try! NSRegularExpression(
-        pattern: "(?i)(^w:\\s|\\b(warning|warnings|warn)\\b)"
+        pattern: "(?i)(^\\s*w:\\s|\\b(warning|warnings|warn)\\b)"
     )
     /// 承認パネル上部の resolvedCommand は 1 行に圧縮して表示する都合上、
     /// 巨大な command が来ると panel が縦に伸びすぎる。LLM が誤って 10KB の
@@ -1764,29 +1775,33 @@ enum BuiltinWriteTools {
         return sections.joined(separator: "\n\n")
     }
 
-    /// 出力行から error/warning 行を 2 階層 (hard-error 優先 → warning) で抽出する。
-    /// 件数 cap と byte 予算のどちらかに達したら表示打ち切り。総マッチ数は数え続ける。
+    /// 出力行から error/warning 行を 3 階層 (compiler marker → hard-error →
+    /// warning) で抽出する。件数 cap と byte 予算のどちらかに達したら表示打ち切り。
+    /// 総マッチ数は数え続ける。
     private static func collectErrorLines(
         _ lines: [Substring],
         cap: Int,
         byteBudget: Int
     ) -> (displayed: [(Int, String)], totalMatched: Int) {
         guard cap > 0 else { return ([], 0) }
+        var marker: [(Int, String)] = []
         var hard: [(Int, String)] = []
         var warn: [(Int, String)] = []
         for (idx, line) in lines.enumerated() {
             let s = String(line)
             let range = NSRange(s.startIndex ..< s.endIndex, in: s)
-            if runCommandHardErrorRegex.firstMatch(in: s, range: range) != nil {
+            if runCommandCompilerErrorMarkerRegex.firstMatch(in: s, range: range) != nil {
+                marker.append((idx + 1, s))
+            } else if runCommandHardErrorRegex.firstMatch(in: s, range: range) != nil {
                 hard.append((idx + 1, s))
             } else if runCommandWarningRegex.firstMatch(in: s, range: range) != nil {
                 warn.append((idx + 1, s))
             }
         }
-        let totalMatched = hard.count + warn.count
+        let totalMatched = marker.count + hard.count + warn.count
         var displayed: [(Int, String)] = []
         var usedBytes = 0
-        for item in hard + warn {
+        for item in marker + hard + warn {
             if displayed.count >= cap { break }
             let rendered = "  L\(item.0): \(capLine(item.1))\n"
             let bytes = rendered.utf8.count
