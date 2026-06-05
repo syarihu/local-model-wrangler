@@ -706,7 +706,7 @@ class SemanticIndexService: ObservableObject {
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["input": text, "model": "embedding"]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
