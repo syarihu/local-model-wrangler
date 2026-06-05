@@ -1,136 +1,138 @@
 # Local Model Wrangler
 
+**English** | [日本語](README.ja.md)
+
 <img alt="local-model-wrangler-logo" src="docs/images/local-model-wrangler-logo.png" />
 
-ローカルLLM (llama.cpp / MLX) を起動・管理し、内蔵チャットで自分のコードベースを探索できる macOS メニューバーアプリです。
+A macOS menu bar app that launches and manages local LLMs (llama.cpp / MLX) and lets you explore your own codebases through a built-in chat.
 
-## 機能
+## Features
 
-### サーバー管理
-- llama.cpp / mlx_lm.server の起動・停止をメニューバーから一元管理
-- 複数モデルをワンクリック切替（GGUF ファイル / HuggingFace Repo どちらも対応）
-- llama.cpp バックエンドは `n_ctx`, `--n-gpu-layers`, サンプラーパラメータ（temp / top-p / 等）をフォームから編集
-- MLX Proxy（Claude Code 連携用 Anthropic 互換）の同時起動オプション
-- リポジトリ自動クローン・ビルド（llama.cpp / claude-code-mlx-proxy）
-- ビルドエラー時の cmake / Xcode 再選択フローを自動検出
-- 任意の MCP サーバー（Streamable HTTP / 標準 HTTP）を repos.yaml に追加して同時起動可能
+### Server management
+- Start / stop llama.cpp and mlx_lm.server from the menu bar in one place
+- One-click switching between multiple models (both GGUF files and HuggingFace repos supported)
+- For the llama.cpp backend, edit `n_ctx`, `--n-gpu-layers`, and sampler parameters (temp / top-p / etc.) from a form
+- Optional simultaneous launch of MLX Proxy (Anthropic-compatible, for Claude Code integration)
+- Automatic repository clone & build (llama.cpp / claude-code-mlx-proxy)
+- Auto-detects the cmake / Xcode re-selection flow on build errors
+- Add arbitrary MCP servers (Streamable HTTP / plain HTTP) to repos.yaml and launch them together
 
-### 内蔵チャット
-- アプリ内蔵のチャットタブで OpenAI 互換ストリーミング (`/v1/chat/completions`) に直接接続
-- IME 対応エディタ（NSTextView ベース、Enter 送信 / Shift+Enter 改行）
-- 探索対象リポジトリを複数選択して横断探索
-- アシスタント応答を Markdown レンダリング（コードブロック・リスト・heading・inline 装飾、コピー可）
-- ライブステータスバー: `Context: 1234/65536 (1.9%)  Output: 287  53.8 t/s`（85% 超で警告色）
-- ターン全体のライブタイマーと完了時の合計表示
-- ツール呼び出しは折りたたみカードで一覧化、クリックで展開
+### Built-in chat
+- The in-app chat tab connects directly to OpenAI-compatible streaming (`/v1/chat/completions`)
+- IME-friendly editor (NSTextView-based, Enter to send / Shift+Enter for newline)
+- Select multiple target repositories and explore across them
+- Assistant responses rendered as Markdown (code blocks, lists, headings, inline styles, copyable)
+- Live status bar: `Context: 1234/65536 (1.9%)  Output: 287  53.8 t/s` (warning color above 85%)
+- Live timer for the whole turn plus a total shown on completion
+- Tool calls listed as collapsible cards, click to expand
 
-### Builtin Tools（チャットから LLM が呼べる）
-| ツール | 用途 |
+### Builtin tools (callable by the LLM from chat)
+| Tool | Purpose |
 |---|---|
-| `list_directory` / `read_file` | ファイル探索 |
-| `search_files` / `search_files_regex` | glob / 正規表現でファイル名検索 |
-| `grep` | 内容検索 |
-| `git` | `log` / `diff` / `show` / `blame` 等の読み取り系のみ |
-| `gh` | `pr view/list/diff`, `issue view/list`, `search`, `run view/list` 等の読み取り系のみ |
+| `list_directory` / `read_file` | File exploration |
+| `search_files` / `search_files_regex` | File name search by glob / regex |
+| `grep` | Content search |
+| `git` | Read-only subcommands such as `log` / `diff` / `show` / `blame` |
+| `gh` | Read-only subcommands such as `pr view/list/diff`, `issue view/list`, `search`, `run view/list` |
 
-すべてアプリ内ネイティブ実装。HTTP ラウンドトリップなし、出力は 32KB ハードキャップ、再帰走査は `node_modules`/`Pods`/`build`/`dist`/`target`/`DerivedData`/`__pycache__`/`vendor` を自動スキップ、`grep` の長い行は 500 文字で切り詰め。
+All implemented natively in the app. No HTTP round trips, output hard-capped at 32KB, recursive traversal automatically skips `node_modules`/`Pods`/`build`/`dist`/`target`/`DerivedData`/`__pycache__`/`vendor`, and `grep` truncates long lines at 500 characters.
 
-外部 MCP サーバーを追加登録すれば名前衝突しない範囲で併用可能（GitHub MCP・Notion MCP 等を後付け可能）。
+External MCP servers can be registered alongside the builtin tools as long as names don't collide (GitHub MCP, Notion MCP, etc. can be added later).
 
-### メニューバー
-- 表示モード切替（アイコンのみ / アイコン + 状態ドット / アイコン + モデル名）— ノッチ右側で他アプリに押し出される問題対策
-- 状態色付き SF Symbol（`brain.head.profile`）で running / starting / stopped / error を表示
-- 「チャット」項目から直接チャットタブを開ける
+### Menu bar
+- Switchable display modes (icon only / icon + status dot / icon + model name) — a workaround for getting pushed out by other apps to the right of the notch
+- Status-colored SF Symbol (`brain.head.profile`) showing running / starting / stopped / error
+- Open the chat tab directly from the "Chat" menu item
 
-## 要件
+## Requirements
 
 - macOS 15.0+ (Sequoia)
 - Apple Silicon Mac
-- Xcode コマンドラインツール（llama.cpp ビルド用）
-- `uv`（MCP / MLX Proxy 用、`~/.local/bin/uv` または Homebrew）
-- MLX を使う場合: `mlx_lm` を `~/venvs/mlx/bin/mlx_lm.server` 等にインストール
-- GitHub ツールを使う場合: `gh` CLI（Homebrew で `brew install gh`、`gh auth login` 済）
+- Xcode command line tools (for building llama.cpp)
+- `uv` (for MCP / MLX Proxy; `~/.local/bin/uv` or Homebrew)
+- If using MLX: install `mlx_lm`, e.g. at `~/venvs/mlx/bin/mlx_lm.server`
+- If using the GitHub tools: `gh` CLI (`brew install gh` via Homebrew, with `gh auth login` done)
 
-## ビルド
+## Build
 
 ```bash
-./build.sh             # .app バンドル生成
-./build.sh --install   # ~/Applications にコピー
+./build.sh             # produce the .app bundle
+./build.sh --install   # copy to ~/Applications
 ```
 
-生成物:
-- `.build/release/local-model-wrangler` — 実行バイナリ
-- `.build/release/Local Model Wrangler.app` — アプリバンドル
-- `~/Applications/Local Model Wrangler.app` — `--install` 時
+Artifacts:
+- `.build/release/local-model-wrangler` — executable binary
+- `.build/release/Local Model Wrangler.app` — app bundle
+- `~/Applications/Local Model Wrangler.app` — with `--install`
 
-## 起動と初期セットアップ
+## Launch and initial setup
 
-1. `./build.sh --install` 後、Spotlight から「Local Model Wrangler」を起動
-2. 初回起動で `~/.local-model-wrangler/` 配下に設定ディレクトリと `repos.yaml`（llama.cpp / claude-code-mlx-proxy のデフォルトエントリ）が作られる
-3. メニューバーアイコンから「設定」→「サーバー管理」を開く
-4. llama.cpp の「クローン」→「ビルド」を実行
-5. 「モデル設定」タブで使う GGUF / MLX モデルを登録
-6. メニューバーから対象モデルを選んで「起動」
-7. 「チャット」タブを開いて、対象リポジトリを選んで質問
+1. After `./build.sh --install`, launch "Local Model Wrangler" from Spotlight
+2. On first launch, the config directory and `repos.yaml` (with default entries for llama.cpp / claude-code-mlx-proxy) are created under `~/.local-model-wrangler/`
+3. From the menu bar icon, open "Settings" → "Server Management"
+4. Run "Clone" → "Build" for llama.cpp
+5. Register the GGUF / MLX models you want to use in the "Model Settings" tab
+6. Pick the target model from the menu bar and hit "Start"
+7. Open the "Chat" tab, select target repositories, and ask away
 
-## 設定ファイル
+## Config files
 
-すべて `~/.local-model-wrangler/` 配下:
+Everything lives under `~/.local-model-wrangler/`:
 
-| ファイル | 内容 |
+| File | Contents |
 |---|---|
-| `config/settings.yaml` | ベースディレクトリ・uv パス・mlx_lm.server パス・メニューバー表示モード |
-| `config/models.yaml` | モデル定義（GGUF パス・hfRepo・サンプラー等） |
-| `config/repos.yaml` | リポジトリ + MCP サーバー定義 |
-| `config/exploration_targets.yaml` | チャットの探索対象リポジトリ |
-| `repos/<id>/` | クローン済みリポジトリ |
-| `models/` | ローカル GGUF モデル置き場（推奨） |
+| `config/settings.yaml` | Base directory, uv path, mlx_lm.server path, menu bar display mode |
+| `config/models.yaml` | Model definitions (GGUF path, hfRepo, samplers, etc.) |
+| `config/repos.yaml` | Repository + MCP server definitions |
+| `config/exploration_targets.yaml` | Target repositories for chat exploration |
+| `repos/<id>/` | Cloned repositories |
+| `models/` | Local GGUF model storage (recommended) |
 
-## 構成
+## Layout
 
 ```
 local-model-wrangler/
-├── Package.swift                       # SPM マニフェスト (macOS 15, Yams 依存)
-├── build.sh                            # ビルド + .app パッケージ + 任意インストール
+├── Package.swift                       # SPM manifest (macOS 15, depends on Yams)
+├── build.sh                            # build + .app packaging + optional install
 ├── lint.sh / gen-xcode.sh
 ├── Info.plist
 └── local-model-wrangler/
     ├── LocalModelWranglerApp.swift         # @main + AppDelegate
     ├── Models/
-    │   ├── AppSettings.swift           # ~/.local-model-wrangler 設定 + 表示モード
-    │   ├── ChatSession.swift           # チャット履歴 / メッセージ / ツール呼び出し
-    │   ├── ExplorationTarget.swift     # 探索対象リポジトリ
-    │   ├── ModelsConfig.swift          # モデル定義スキーマ
-    │   ├── RepoConfig.swift            # リポジトリ + MCP サーバー定義
+    │   ├── AppSettings.swift           # ~/.local-model-wrangler settings + display mode
+    │   ├── ChatSession.swift           # chat history / messages / tool calls
+    │   ├── ExplorationTarget.swift     # exploration target repositories
+    │   ├── ModelsConfig.swift          # model definition schema
+    │   ├── RepoConfig.swift            # repository + MCP server definitions
     │   └── ServerStatus.swift
     ├── Services/
-    │   ├── AppSettingsService.swift    # settings.yaml の I/O
-    │   ├── ConfigService.swift         # models.yaml の I/O
+    │   ├── AppSettingsService.swift    # settings.yaml I/O
+    │   ├── ConfigService.swift         # models.yaml I/O
     │   ├── RepoService.swift           # repos.yaml + clone / pull / build
-    │   ├── ProcessManager.swift        # LLM サーバープロセス管理
-    │   ├── MCPServerManager.swift      # 複数 MCP サーバーの起動管理
-    │   ├── ServerHealthMonitor.swift   # ヘルスチェック
-    │   ├── ChatService.swift           # チャット会話ループ + ツールコール
+    │   ├── ProcessManager.swift        # LLM server process management
+    │   ├── MCPServerManager.swift      # multi MCP server launch management
+    │   ├── ServerHealthMonitor.swift   # health checks
+    │   ├── ChatService.swift           # chat conversation loop + tool calls
     │   ├── MCPClient.swift             # JSON-RPC over Streamable HTTP
-    │   ├── BuiltinToolProvider.swift   # ファイル探索ツール (in-process)
-    │   ├── BuiltinShellTools.swift     # gh / git CLI ラッパー
-    │   ├── BackendStatsService.swift   # context / t/s ライブ統計
+    │   ├── BuiltinToolProvider.swift   # file exploration tools (in-process)
+    │   ├── BuiltinShellTools.swift     # gh / git CLI wrappers
+    │   ├── BackendStatsService.swift   # live context / t/s stats
     │   └── ExplorationTargetService.swift
     ├── UI/
-    │   ├── StatusBarManager.swift      # メニューバーアイテム
-    │   ├── SettingsWindow.swift        # 設定ウィンドウ + タブ状態
-    │   ├── SettingsFormView.swift      # ルート TabView
-    │   ├── ServerManagementView.swift  # サーバー管理ダッシュボード
-    │   ├── GeneralSettingsView.swift   # 一般設定 sheet
-    │   ├── ChatView.swift              # チャット UI (HSplitView, ChatTextEditor)
-    │   ├── MarkdownText.swift          # 自前 Markdown レンダラー
+    │   ├── StatusBarManager.swift      # menu bar item
+    │   ├── SettingsWindow.swift        # settings window + tab state
+    │   ├── SettingsFormView.swift      # root TabView
+    │   ├── ServerManagementView.swift  # server management dashboard
+    │   ├── GeneralSettingsView.swift   # general settings sheet
+    │   ├── ChatView.swift              # chat UI (HSplitView, ChatTextEditor)
+    │   ├── MarkdownText.swift          # homegrown Markdown renderer
     │   ├── LogViewerWindow.swift / LogViewerView.swift
     └── Utilities/
-        ├── PathResolver.swift          # ~/.local-model-wrangler パス解決
-        ├── ShellHelper.swift           # zsh -l -c でログインシェル実行
-        └── CommandLineBuilder.swift    # llama-server / mlx_lm.server 引数構築
+        ├── PathResolver.swift          # ~/.local-model-wrangler path resolution
+        ├── ShellHelper.swift           # runs via login shell (zsh -l -c)
+        └── CommandLineBuilder.swift    # llama-server / mlx_lm.server argument builder
 ```
 
-## ライセンス
+## License
 
-私的利用前提の自作ツールにつき特に明記なし。
+[Apache License 2.0](LICENSE)
