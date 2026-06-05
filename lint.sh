@@ -1,5 +1,5 @@
 #!/bin/bash
-# local-agent-base/lint.sh
+# local-model-wrangler/lint.sh
 
 set -e
 

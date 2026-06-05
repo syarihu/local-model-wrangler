@@ -47,9 +47,9 @@ llama.cpp の prompt cache は **送信プロンプトの先頭からの prefix 
 
 ## 観測ハーネス
 
-- **`stream_round` JSONL** (`~/.local-agent-base/logs/agent.jsonl`): per-round の `prompt_bytes` / `first_byte_ms` / `tool_result_bytes_total` / `payload_hash` / `payload_messages[]` (per-message hash) / `nudge_present`
+- **`stream_round` JSONL** (`~/.local-model-wrangler/logs/agent.jsonl`): per-round の `prompt_bytes` / `first_byte_ms` / `tool_result_bytes_total` / `payload_hash` / `payload_messages[]` (per-message hash) / `nudge_present`
 - **per-message hash の diff** で「どのメッセージで cache prefix が壊れたか」即座に切り分けできる
-- **`llama-server.log`** (`~/.local-agent-base/logs/llama-server.log`): server 側 `n_past` / `restored context checkpoint` で cache hit 状況確認
+- **`llama-server.log`** (`~/.local-model-wrangler/logs/llama-server.log`): server 側 `n_past` / `restored context checkpoint` で cache hit 状況確認
 
 ## レビュー時の確認チェックリスト
 

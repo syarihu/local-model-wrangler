@@ -147,7 +147,7 @@ class ProcessManager: ObservableObject {
         qos: .utility
     )
 
-    /// `~/.local-agent-base/logs/llama-server.log`
+    /// `~/.local-model-wrangler/logs/llama-server.log`
     var serverLogFileURL: URL {
         AppSettingsService.shared.baseDirectoryURL
             .appendingPathComponent("logs", isDirectory: true)

@@ -466,7 +466,7 @@ enum BuiltinWebFetchTool {
             "--connect-timeout", "\(connectTimeoutSec)",
             "--max-filesize", "\(curlMaxFilesize)",
             "--proto", "=http,https",
-            "--user-agent", "local-agent-base/1.0 (web_fetch)",
+            "--user-agent", "local-model-wrangler/1.0 (web_fetch)",
             "--header", "Accept: " + allowedMimePrefixes.joined(separator: ", ")
         ]
         // 検証済み IP を `--resolve host:port:ip,ip,...` で渡す。curl manual

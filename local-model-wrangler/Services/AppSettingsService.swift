@@ -45,7 +45,7 @@ class AppSettingsService: ObservableObject {
     // MARK: - Directory Setup
 
     func ensureDirectoryStructure() {
-        // settings.yaml は固定位置 (`~/.local-agent-base/config/settings.yaml`) に
+        // settings.yaml は固定位置 (`~/.local-model-wrangler/config/settings.yaml`) に
         // 書くので、その親ディレクトリも必ず作成しておく。base_directory が
         // ユーザによって変更されても save() の write で先が無いエラーにならないように
         // するためのガード。settings.baseDirectory が default のままなら同一 URL で
@@ -211,7 +211,7 @@ class AppSettingsService: ObservableObject {
             // `base_directory` を変えた直後の保存先と次回起動時の読み込み元がズレ、
             // 変更が runtime に届かない不具合になる。base_directory は repos/ /
             // models/ 等の置き場の制御に限定し、設定ファイル本体はブートストラップ
-            // 用に固定位置 (= ~/.local-agent-base/config/settings.yaml) に置く。
+            // 用に固定位置 (= ~/.local-model-wrangler/config/settings.yaml) に置く。
             let url = PathResolver.settingsURL(for: .default)
             try yamlString.write(to: url, atomically: true, encoding: .utf8)
             lastError = nil

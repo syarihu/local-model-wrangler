@@ -217,7 +217,7 @@ struct AppSettings: Codable {
     /// 呼び出しごとに best-effort で古いログを掃除する閾値。
     var runCommandLogRetentionDays: Int
 
-    static let defaultBaseDirectory = "~/.local-agent-base"
+    static let defaultBaseDirectory = "~/.local-model-wrangler"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
     static let defaultMaxToolRounds = 30

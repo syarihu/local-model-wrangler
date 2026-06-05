@@ -75,7 +75,7 @@ class MCPClient: ObservableObject {
                 "protocolVersion": "2024-11-05",
                 "capabilities": [:] as [String: Any],
                 "clientInfo": [
-                    "name": "local-agent-base",
+                    "name": "local-model-wrangler",
                     "version": "0.1.0"
                 ]
             ]

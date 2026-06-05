@@ -4,12 +4,12 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-APP_NAME="Local Agent Base"
-BUNDLE_NAME="local-agent-base"
+APP_NAME="Local Model Wrangler"
+BUNDLE_NAME="local-model-wrangler"
 BUILD_DIR=".build/release"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 
-echo "=== Local Agent Base Build Script ==="
+echo "=== Local Model Wrangler Build Script ==="
 
 # Install lint tools if missing
 if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null 2>&1; then

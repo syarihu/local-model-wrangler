@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @main
-struct LocalAgentBaseApp: App {
+struct LocalModelWranglerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {

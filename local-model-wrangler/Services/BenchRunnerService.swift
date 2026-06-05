@@ -207,7 +207,7 @@ final class BenchRunnerService: ObservableObject {
         // 明示的に紐付ける。`ChatService.executeToolCalls` は session.targetIDs を
         // 直接見て `semantic_search` の scope を決めているので、ここで設定しない
         // と「対象なし」状態で走って tool が空振りする (= ベンチプロンプトが
-        // local-agent-base 配下のコードを探せない)。
+        // local-model-wrangler 配下のコードを探せない)。
         if let session = chat.session(id: newSessionID) {
             session.targetIDs = targets.map(\.id)
         }
@@ -284,11 +284,11 @@ struct BenchConfig: Equatable {
         switch slug {
         case "bench-shallow-fixed":
             return """
-            local-agent-base/Services/AgentMetricsLogger.swift の logTurnSummary 関数を読んで、JSONL に出してるフィールドを箇条書きで列挙して。コード変更不要。簡潔に、追加の探索は不要。
+            local-model-wrangler/Services/AgentMetricsLogger.swift の logTurnSummary 関数を読んで、JSONL に出してるフィールドを箇条書きで列挙して。コード変更不要。簡潔に、追加の探索は不要。
             """
         case "bench-shallow-explore":
             return """
-            local-agent-base の AgentMetricsLogger.logTurnSummary 関数が JSONL に出すフィールドを、コードを参照して教えて。
+            local-model-wrangler の AgentMetricsLogger.logTurnSummary 関数が JSONL に出すフィールドを、コードを参照して教えて。
 
             - 必須フィールド一覧
             - 条件付きフィールド (set されないことがあるもの) の判別条件
@@ -298,7 +298,7 @@ struct BenchConfig: Equatable {
             """
         case "bench-medium":
             return """
-            local-agent-base で empty_response auto-retry がどう動くか、関連コードを引用しながら時系列で説明して:
+            local-model-wrangler で empty_response auto-retry がどう動くか、関連コードを引用しながら時系列で説明して:
 
             1. 検出条件 (どのフィールドを見て「空応答」と判定するか)
             2. nudge メッセージの生成 (system role / transportRoleOverride の役割)
@@ -310,7 +310,7 @@ struct BenchConfig: Equatable {
             """
         case "bench-path-trace":
             return """
-            local-agent-base で preassembly テキストが「組み立てられて」「LLM に送られる」までの経路を、関数呼び出しチェーンで順を追って説明して。
+            local-model-wrangler で preassembly テキストが「組み立てられて」「LLM に送られる」までの経路を、関数呼び出しチェーンで順を追って説明して。
 
             開始点: GlobalContextIndexService と SemanticIndexService から関連チャンクを引いてくる箇所
             終着点: streamOnce が body の messages として llama-server に POST する箇所
@@ -328,6 +328,6 @@ struct BenchConfig: Equatable {
     }
 
     static let defaultWarmupPrompt: String = """
-    local-agent-base の README.md を読んで、このプロジェクトが何をするツールか 2 行で要約して。コード変更不要。
+    local-model-wrangler の README.md を読んで、このプロジェクトが何をするツールか 2 行で要約して。コード変更不要。
     """
 }

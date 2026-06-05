@@ -8,7 +8,7 @@
 # `turn_id` (= one run = one user submission of the bench prompt), and
 # prints one summary line per run plus aggregate stats across runs.
 #
-# Default log path: ~/.local-agent-base/logs/agent.jsonl
+# Default log path: ~/.local-model-wrangler/logs/agent.jsonl
 #
 # Exit codes:
 #   0 — at least one run found
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 slug="${1:-}"
-log_path="${2:-$HOME/.local-agent-base/logs/agent.jsonl}"
+log_path="${2:-$HOME/.local-model-wrangler/logs/agent.jsonl}"
 
 if [[ -z "$slug" ]]; then
   echo "Usage: $0 <bench_slug> [path/to/agent.jsonl]" >&2

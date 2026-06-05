@@ -41,7 +41,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Local Agent Base 設定"
+        win.title = "Local Model Wrangler 設定"
         win.minSize = NSSize(width: 800, height: 550)
         win.center()
         win.contentView = hostingView
@@ -63,7 +63,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Local Agent Base 設定"
+        win.title = "Local Model Wrangler 設定"
         win.minSize = NSSize(width: 800, height: 550)
         win.center()
         win.contentView = hostingView

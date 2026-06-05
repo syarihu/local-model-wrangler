@@ -2,23 +2,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "local-agent-base",
+    name: "local-model-wrangler",
     platforms: [
         .macOS(.v15)
     ],
     products: [
-        .executable(name: "local-agent-base", targets: ["local-agent-base"])
+        .executable(name: "local-model-wrangler", targets: ["local-model-wrangler"])
     ],
     dependencies: [
         .package(url: "https://github.com/jpsim/Yams.git", from: "6.0.0")
     ],
     targets: [
         .executableTarget(
-            name: "local-agent-base",
+            name: "local-model-wrangler",
             dependencies: [
                 "Yams"
             ],
-            path: "local-agent-base"
+            path: "local-model-wrangler"
         )
     ]
 )

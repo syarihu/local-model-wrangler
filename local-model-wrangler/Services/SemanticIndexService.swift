@@ -4,7 +4,7 @@ import Foundation
 /// プロジェクト探索対象のコードを意味検索可能にするインデックスサービス。
 ///
 /// チャンクごとに `EmbeddingServerService` の `/v1/embeddings` を叩いて
-/// ベクトル化し、`~/.local-agent-base/embeddings/index.json` に永続化する。
+/// ベクトル化し、`~/.local-model-wrangler/embeddings/index.json` に永続化する。
 /// 検索は in-memory の cosine similarity 線形スキャン (典型的な数十K-数百K
 /// チャンクなら 50-200ms 程度)。
 /// 高頻度に更新される progress 系の値をまとめた lightweight ObservableObject。

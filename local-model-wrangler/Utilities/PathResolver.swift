@@ -55,7 +55,7 @@ enum PathResolver {
         baseDirectoryURL(for: settings).appendingPathComponent("logs")
     }
 
-    /// `run_command` のフルログ退避先 (`~/.local-agent-base/logs/commands`)。
+    /// `run_command` のフルログ退避先 (`~/.local-model-wrangler/logs/commands`)。
     /// labeled 結果には bare `log_id` だけを渡し、`read_command_log` がここから
     /// `cmd-<log_id>.log` を解決する。
     static func commandLogsDirectoryURL(for settings: AppSettings) -> URL {

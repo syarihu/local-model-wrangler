@@ -5,7 +5,7 @@ import Foundation
 /// whether prompt / RAG changes actually reduce tool round-trips and token
 /// waste. Two sinks: an in-app `LogBuffer` (consumed by `LogPanelView`'s
 /// "エージェント" tab) and an append-only JSONL file under
-/// `~/.local-agent-base/logs/agent.jsonl` for offline analysis with `jq`.
+/// `~/.local-model-wrangler/logs/agent.jsonl` for offline analysis with `jq`.
 ///
 /// File writes are dispatched off MainActor so the chat hot path is never
 /// blocked by disk I/O. The buffer / formatters are MainActor-isolated; the
@@ -43,7 +43,7 @@ final class AgentMetricsLogger: ObservableObject {
         return formatter
     }()
 
-    /// `~/.local-agent-base/logs/agent.jsonl`
+    /// `~/.local-model-wrangler/logs/agent.jsonl`
     var logFileURL: URL {
         AppSettingsService.shared.baseDirectoryURL
             .appendingPathComponent("logs", isDirectory: true)

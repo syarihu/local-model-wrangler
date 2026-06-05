@@ -1,6 +1,6 @@
-# local-agent-base benchmarks
+# local-model-wrangler benchmarks
 
-`local-agent-base` 自体に対する固定プロンプトのベンチマーク集。実プロジェクトの実装タスクで計測すると改善が組み込まれた瞬間に再現性を失うので、本リポジトリ自身を対象にした read-only タスクで Before/After 比較するためのもの。
+`local-model-wrangler` 自体に対する固定プロンプトのベンチマーク集。実プロジェクトの実装タスクで計測すると改善が組み込まれた瞬間に再現性を失うので、本リポジトリ自身を対象にした read-only タスクで Before/After 比較するためのもの。
 
 ## ファイル構成
 
@@ -15,7 +15,7 @@
 `baselines/` 配下に「コミット A 時点 / モデル X / ハード Y」で取った既知のレポートを置いてある。最適化前後の比較で使う:
 
 1. 比較したい状態 (= 自分の作業ブランチ) で同じ slug を `n=5` 程度回す
-   - アプリ内なら「ベンチ」ボタン → ダイアログ → 開始。結果は `~/.local-agent-base/logs/bench-results-<slug>-<timestamp>.txt` に保存される
+   - アプリ内なら「ベンチ」ボタン → ダイアログ → 開始。結果は `~/.local-model-wrangler/logs/bench-results-<slug>-<timestamp>.txt` に保存される
    - CLI 派は本 README の「計測手順」を踏んで `./bench/analyze.sh <slug>` を叩く
 2. baseline ファイルの「aggregate across runs」セクションと、自分の集計の同セクションを並べて見る
 3. **絶対値ではなく改善率 (%) で比較する**。baseline と異なるハード / 量子化で取ると `median TTFT` の絶対 ms はほぼ別物になるので、`(baseline - new) / baseline * 100` を採用基準にする
@@ -28,8 +28,8 @@
 ### 1. 事前準備
 
 - llama-server を**新規起動**（KV cache を完全クリア）
-- `local-agent-base` を exploration target に追加 / 選択
-- `~/.local-agent-base/config/settings.yaml` の `bench_slug` は **空のまま** にしておく（warmup を計測対象から外すため）
+- `local-model-wrangler` を exploration target に追加 / 選択
+- `~/.local-model-wrangler/config/settings.yaml` の `bench_slug` は **空のまま** にしておく（warmup を計測対象から外すため）
 
 ```yaml
 # bench_slug を書かない、または空文字 ""
@@ -51,7 +51,7 @@ tool_benchmark_mode: full   # 通常運用と同じツール構成
 ウォームアップ完了後、別ターミナルから:
 
 ```bash
-yq -i '.bench_slug = "bench-shallow"' ~/.local-agent-base/config/settings.yaml
+yq -i '.bench_slug = "bench-shallow"' ~/.local-model-wrangler/config/settings.yaml
 ```
 
 `AgentMetricsLogger.logStreamRound` は **JSONL に書き出す直前に `settings.yaml` を再読込**して `bench_slug` を反映する設計なので、**アプリ再起動は不要**。次に走る `logStreamRound` 呼び出し（= 次にストリームが完了するラウンドの末尾）から JSONL に `"bench_slug": "bench-shallow"` が乗る。
@@ -69,7 +69,7 @@ yq -i '.bench_slug = "bench-shallow"' ~/.local-agent-base/config/settings.yaml
 ### 5. 後始末（運用ログを汚さないため）
 
 ```bash
-yq -i '.bench_slug = ""' ~/.local-agent-base/config/settings.yaml
+yq -i '.bench_slug = ""' ~/.local-model-wrangler/config/settings.yaml
 ```
 
 これも次の `logStreamRound` から反映される、再起動不要。
@@ -142,20 +142,20 @@ cold round 1 のスパイクが median を支配するので、warmup を確実�
 
 - ベンチ中は他アプリ負荷を下げる（特に GPU を使うもの）
 - 異なる PC では絶対値ではなく **改善率（%）で比較** する（モデル / GPU / 量子化の違いで TTFT が線形にスケールする）
-- `cat ~/.local-agent-base/logs/agent.jsonl | tail -300 > /tmp/last-bench.jsonl` でスナップショットを残しておくと後で再解析できる
+- `cat ~/.local-model-wrangler/logs/agent.jsonl | tail -300 > /tmp/last-bench.jsonl` でスナップショットを残しておくと後で再解析できる
 
 ## トラブルシューティング
 
 ### `bench_slug` を設定したのに JSONL に乗らない
 
-- `settings.yaml` の **YAML 構文エラー**（インデント / クォート漏れ）の可能性。`yq eval . ~/.local-agent-base/config/settings.yaml` で構文チェックできる
+- `settings.yaml` の **YAML 構文エラー**（インデント / クォート漏れ）の可能性。`yq eval . ~/.local-model-wrangler/config/settings.yaml` で構文チェックできる
 - `AgentMetricsLogger` の reload は parse エラー時に黙って no-op になる仕様なので、不正な YAML だと反映されない（次の正常な書き込みで復活）
 - 反映タイミングは「次の `logStreamRound` 実行時」(= ストリーム完了直後の JSONL 書き出し時点)。`settings.yaml` を書き換えた時点でストリーム中のラウンドがあれば、そのラウンド自身の `bench_slug` には反映される (round 開始時ではなく終了時に読まれるため)
 
 ### `analyze.sh` が runs=0 で終わる
 
 - `bench_slug` が JSONL に出てない可能性大（上記トラブルシューティング参照）
-- `jq -c 'select(.kind == "stream_round" and (.bench_slug // null) != null) | .bench_slug' ~/.local-agent-base/logs/agent.jsonl | sort -u` で実際の slug を確認
+- `jq -c 'select(.kind == "stream_round" and (.bench_slug // null) != null) | .bench_slug' ~/.local-model-wrangler/logs/agent.jsonl | sort -u` で実際の slug を確認
 
 ### p95 が median より小さい
 

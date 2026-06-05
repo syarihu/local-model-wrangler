@@ -218,7 +218,7 @@ class StatusBarManager: NSObject, ObservableObject {
         }
 
         let symbolConfig = NSImage.SymbolConfiguration(paletteColors: [dotColor])
-        let baseImage = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Local Agent Base")
+        let baseImage = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Local Model Wrangler")
         button.image = baseImage?.withSymbolConfiguration(symbolConfig)
         button.imagePosition = .imageLeading
 

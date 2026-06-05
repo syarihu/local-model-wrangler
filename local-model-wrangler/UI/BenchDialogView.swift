@@ -299,7 +299,7 @@ struct BenchDialogView: View {
                 • 各 run で新規セッションを作成 (履歴汚染防止)
                 • warmup の bench_slug は自動で空に → 集計対象外
                 • 実行中はチャット入力がロックされ、終了後に自動解除
-                • 集計結果は ~/.local-agent-base/logs/ に保存
+                • 集計結果は ~/.local-model-wrangler/logs/ に保存
                 """
             )
             .font(.caption)

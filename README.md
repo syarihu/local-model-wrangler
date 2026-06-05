@@ -1,4 +1,4 @@
-# Local Agent Base
+# Local Model Wrangler
 
 ローカルLLM (llama.cpp / MLX) を起動・管理し、内蔵チャットで自分のコードベースを探索できる macOS メニューバーアプリです。
 
@@ -57,14 +57,14 @@
 ```
 
 生成物:
-- `.build/release/local-agent-base` — 実行バイナリ
-- `.build/release/Local Agent Base.app` — アプリバンドル
-- `~/Applications/Local Agent Base.app` — `--install` 時
+- `.build/release/local-model-wrangler` — 実行バイナリ
+- `.build/release/Local Model Wrangler.app` — アプリバンドル
+- `~/Applications/Local Model Wrangler.app` — `--install` 時
 
 ## 起動と初期セットアップ
 
-1. `./build.sh --install` 後、Spotlight から「Local Agent Base」を起動
-2. 初回起動で `~/.local-agent-base/` 配下に設定ディレクトリと `repos.yaml`（llama.cpp / claude-code-mlx-proxy のデフォルトエントリ）が作られる
+1. `./build.sh --install` 後、Spotlight から「Local Model Wrangler」を起動
+2. 初回起動で `~/.local-model-wrangler/` 配下に設定ディレクトリと `repos.yaml`（llama.cpp / claude-code-mlx-proxy のデフォルトエントリ）が作られる
 3. メニューバーアイコンから「設定」→「サーバー管理」を開く
 4. llama.cpp の「クローン」→「ビルド」を実行
 5. 「モデル設定」タブで使う GGUF / MLX モデルを登録
@@ -73,7 +73,7 @@
 
 ## 設定ファイル
 
-すべて `~/.local-agent-base/` 配下:
+すべて `~/.local-model-wrangler/` 配下:
 
 | ファイル | 内容 |
 |---|---|
@@ -87,15 +87,15 @@
 ## 構成
 
 ```
-local-agent-base/
+local-model-wrangler/
 ├── Package.swift                       # SPM マニフェスト (macOS 15, Yams 依存)
 ├── build.sh                            # ビルド + .app パッケージ + 任意インストール
 ├── lint.sh / gen-xcode.sh
 ├── Info.plist
-└── local-agent-base/
-    ├── LocalAgentBaseApp.swift         # @main + AppDelegate
+└── local-model-wrangler/
+    ├── LocalModelWranglerApp.swift         # @main + AppDelegate
     ├── Models/
-    │   ├── AppSettings.swift           # ~/.local-agent-base 設定 + 表示モード
+    │   ├── AppSettings.swift           # ~/.local-model-wrangler 設定 + 表示モード
     │   ├── ChatSession.swift           # チャット履歴 / メッセージ / ツール呼び出し
     │   ├── ExplorationTarget.swift     # 探索対象リポジトリ
     │   ├── ModelsConfig.swift          # モデル定義スキーマ
@@ -124,7 +124,7 @@ local-agent-base/
     │   ├── MarkdownText.swift          # 自前 Markdown レンダラー
     │   ├── LogViewerWindow.swift / LogViewerView.swift
     └── Utilities/
-        ├── PathResolver.swift          # ~/.local-agent-base パス解決
+        ├── PathResolver.swift          # ~/.local-model-wrangler パス解決
         ├── ShellHelper.swift           # zsh -l -c でログインシェル実行
         └── CommandLineBuilder.swift    # llama-server / mlx_lm.server 引数構築
 ```

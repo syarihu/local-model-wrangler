@@ -202,7 +202,7 @@ private struct LogSummaryAndCopy: View {
 }
 
 /// エージェントの tool 呼び出し / turn 要約専用ヘッダー。"Finder で開く" ボタンで
-/// `~/.local-agent-base/logs/agent.jsonl` を直接見せるオプションを提供する。
+/// `~/.local-model-wrangler/logs/agent.jsonl` を直接見せるオプションを提供する。
 private struct AgentLogSummary: View {
     @ObservedObject var buffer: LogBuffer = AgentMetricsLogger.shared.logBuffer
 

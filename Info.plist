@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>local-agent-base</string>
+    <string>local-model-wrangler</string>
     <key>CFBundleIdentifier</key>
-    <string>net.syarihu.local-agent-base</string>
+    <string>net.syarihu.local-model-wrangler</string>
     <key>CFBundleName</key>
-    <string>Local Agent Base</string>
+    <string>Local Model Wrangler</string>
     <key>CFBundleDisplayName</key>
-    <string>Local Agent Base</string>
+    <string>Local Model Wrangler</string>
     <key>CFBundleVersion</key>
     <string>1.0</string>
     <key>CFBundleShortVersionString</key>

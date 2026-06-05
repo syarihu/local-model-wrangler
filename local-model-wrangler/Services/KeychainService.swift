@@ -16,7 +16,7 @@ import Security
 enum KeychainService {
     /// All items written by this app share this service identifier. Matches
     /// the bundle ID so Keychain Access groups them under a single row.
-    private static let service = "net.syarihu.local-agent-base"
+    private static let service = "net.syarihu.local-model-wrangler"
 
     /// Account identifier for individual entries. Add new cases when more
     /// secrets get stored — keeping this enum prevents typos in raw strings
