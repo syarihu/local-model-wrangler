@@ -43,6 +43,7 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources"
 
 cp "$BINARY" "${APP_BUNDLE}/Contents/MacOS/${BUNDLE_NAME}"
 cp "${SCRIPT_DIR}/Info.plist" "${APP_BUNDLE}/Contents/"
+cp "${SCRIPT_DIR}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/"
 
 echo "App bundle: ${APP_BUNDLE}"
 
