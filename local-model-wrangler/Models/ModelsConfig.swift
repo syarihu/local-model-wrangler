@@ -31,6 +31,7 @@ struct ModelConfig: Codable, Identifiable {
     var ctk: String?
     var ctv: String?
     var numParallel: Int?
+    var cacheRam: Int?
     var slots: Bool?
     var contBatching: Bool?
     var temp: Double?
@@ -75,6 +76,7 @@ struct ModelConfig: Codable, Identifiable {
         ctk: String? = nil,
         ctv: String? = nil,
         numParallel: Int? = nil,
+        cacheRam: Int? = nil,
         slots: Bool? = nil,
         contBatching: Bool? = nil,
         temp: Double? = nil,
@@ -112,6 +114,7 @@ struct ModelConfig: Codable, Identifiable {
         self.ctk = ctk
         self.ctv = ctv
         self.numParallel = numParallel
+        self.cacheRam = cacheRam
         self.slots = slots
         self.contBatching = contBatching
         self.temp = temp
@@ -151,6 +154,7 @@ struct ModelConfig: Codable, Identifiable {
         case ctk
         case ctv
         case numParallel = "num_parallel"
+        case cacheRam = "cache_ram"
         case slots
         case contBatching = "cont_batching"
         case temp
@@ -197,6 +201,7 @@ extension ModelConfig {
         ctk = yamlDict["ctk"] as? String
         ctv = yamlDict["ctv"] as? String
         numParallel = yamlDict["num_parallel"] as? Int
+        cacheRam = yamlDict["cache_ram"] as? Int
         slots = yamlDict["slots"] as? Bool
 
         contBatching = yamlDict["cont_batching"] as? Bool

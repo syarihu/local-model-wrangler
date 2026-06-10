@@ -161,6 +161,15 @@ struct CommandLineBuilder {
             args += ["-np", String(numParallel)]
         }
 
+        // Prompt cache (checkpoint) RAM budget in MiB. llama-server defaults to
+        // 8192; on long sessions the per-checkpoint state (300-575 MiB each)
+        // overflows it, evicting restore points and forcing a full re-prefill of
+        // the whole context (multi-minute TTFT spikes). Raise it when spare
+        // unified memory is available so checkpoints survive and resume hits cache.
+        if let cacheRam = model.cacheRam {
+            args += ["--cache-ram", String(cacheRam)]
+        }
+
         if model.slots == true {
             args.append("--slots")
         }

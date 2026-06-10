@@ -207,6 +207,7 @@ private struct ModelEditForm: View {
     @State private var editUbatchSize: Int?
     @State private var editCtxCheckpoints: Int?
     @State private var editNumParallel: Int?
+    @State private var editCacheRam: Int?
     @State private var editNgl: Int = 99
     @State private var editFlashAttn: Bool = false
     @State private var editCtk: String?
@@ -395,6 +396,13 @@ private struct ModelEditForm: View {
                         OptionalIntField(value: $editNumParallel, placeholder: "1")
                             .frame(width: 110)
                     }
+                    LabeledContent("cache_ram (MiB)") {
+                        OptionalIntField(value: $editCacheRam, placeholder: "8192")
+                            .frame(width: 110)
+                    }
+                    Text("プロンプトキャッシュ(checkpoint)のRAM上限。長セッションでcheckpointがevictされ全再prefill(TTFTスパイク)が起きる場合、空きメモリに応じて増やす。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 Section("KV キャッシュ") {
@@ -558,6 +566,7 @@ private struct ModelEditForm: View {
         editUbatchSize = model.ubatchSize
         editCtxCheckpoints = model.ctxCheckpoints
         editNumParallel = model.numParallel
+        editCacheRam = model.cacheRam
         editNgl = model.ngl
         editFlashAttn = model.flashAttn
         editCtk = model.ctk
@@ -653,6 +662,7 @@ private struct ModelEditForm: View {
         model.ubatchSize = editUbatchSize
         model.ctxCheckpoints = editCtxCheckpoints
         model.numParallel = editNumParallel
+        model.cacheRam = editCacheRam
         model.ngl = editNgl
         model.flashAttn = editFlashAttn
         model.ctk = editCtk

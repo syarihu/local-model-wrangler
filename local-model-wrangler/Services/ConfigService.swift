@@ -79,6 +79,7 @@ class ConfigService: ObservableObject {
                 if let v = model.ctk { m["ctk"] = v }
                 if let v = model.ctv { m["ctv"] = v }
                 if let v = model.numParallel { m["num_parallel"] = v }
+                if let v = model.cacheRam { m["cache_ram"] = v }
                 if let v = model.slots { m["slots"] = v }
                 if let v = model.contBatching { m["cont_batching"] = v }
                 if let v = model.temp { m["temp"] = v }
