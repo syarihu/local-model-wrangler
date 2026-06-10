@@ -610,14 +610,43 @@ enum BuiltinToolProvider {
             }
             let data = try Data(contentsOf: resolved)
             let content = String(decoding: data, as: UTF8.self)
-            // If neither offset nor limit is given, keep the legacy behavior (=
-            // return the whole content; over-cap is truncated on the
-            // BuiltinToolProvider.callTool side). Only slice by line when given, and
-            // make the header line state "which lines of the file were returned" (so
-            // the LLM can decide what range to read next).
+            // If neither offset nor limit is given: small files return whole (legacy).
+            // For a LARGE file, instead of letting callTool blind-truncate at the cap
+            // (which gives the model no line numbers and no way forward), return the
+            // first chunk sliced to fit the cap WITH a header + a concrete next-offset
+            // example. Measurement showed weak local models say "I'll use offset" but
+            // then re-issue the identical arg-less call, hitting the dedup wall and
+            // looping (6–17x); handing them a copy-pasteable `offset` value breaks it.
             guard offset != nil || limit != nil else {
-                return content
+                if content.count <= maxResultChars {
+                    return content
+                }
+                var lines = content.components(separatedBy: "\n")
+                if lines.last == "" {
+                    lines.removeLast()
+                }
+                let totalLines = lines.count
+                let budget = maxResultChars - 320 // leave room for header + hint
+                var used = 0
+                var endIndex = 0
+                while endIndex < totalLines {
+                    let lineLen = lines[endIndex].count + 1 // +1 for the newline
+                    if endIndex > 0 && used + lineLen > budget { break }
+                    used += lineLen
+                    endIndex += 1
+                }
+                let slice = lines[0 ..< endIndex].joined(separator: "\n")
+                let nextOffset = endIndex + 1
+                let header = "[read_file slice: lines 1–\(endIndex) of \(totalLines) "
+                    + "(file is large — returned the first chunk)]\n"
+                let hint = "\n\n... (truncated. To read the NEXT chunk, call read_file again "
+                    + "with offset/limit, e.g. {\"path\":\"\(path)\",\"offset\":\(nextOffset),\"limit\":200}. "
+                    + "Repeating the same call WITHOUT offset returns this same chunk.)"
+                return header + slice + hint
             }
+            // Only slice by line when given, and make the header line state "which
+            // lines of the file were returned" (so the LLM can decide what range to
+            // read next).
             // Trailing-newline rule when slicing by line: if the file ends with a
             // single `\n` (= POSIX convention), don't count that empty element as a
             // line. For a file ending in consecutive newlines like `...\n\n`, only

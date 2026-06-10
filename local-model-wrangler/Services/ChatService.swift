@@ -2209,9 +2209,10 @@ class ChatService: ObservableObject {
                     : "earlier in this turn"
                 let priorChars = priorFromHistory?.count ?? 0
                 let priorChunk = priorChars > 0 ? " (prior result was \(priorChars) chars)" : ""
+                let guidance = dedupGuidance(name: call.name, argumentsJSON: call.arguments)
                 let msg = "Error: this exact \(call.name) call was already issued \(scope)"
-                    + "\(priorChunk). Do NOT repeat — refer to the prior tool result above. "
-                    + "If you need different information, change the arguments or pick a different tool."
+                    + "\(priorChunk). Repeating the identical call returns the same result. "
+                    + guidance
                 let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
                 dupOutcomes.append((call: call, outcome: outcome))
             } else {
@@ -2628,6 +2629,26 @@ class ChatService: ObservableObject {
     /// re-sort the keys before making the signature. Internal metadata
     /// (`_turn_id` / `_target_ids`) is injected later by ChatService and isn't
     /// controlled by the LLM, so exclude it.
+    /// Tailored advice appended to a dedup error. Weak local models often re-issue
+    /// the identical call (e.g. measured: read_file without `offset` repeated 6–17x
+    /// while the model's own text said "I'll use offset"). A generic "refer to the
+    /// prior result" doesn't help a model that can't translate that intent into the
+    /// structured args, so for read_file we hand it a copy-pasteable `offset`/`limit`
+    /// example built from the actual path.
+    private func dedupGuidance(name: String, argumentsJSON: String) -> String {
+        if name == "read_file" {
+            let path = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)))
+                .flatMap { ($0 as? [String: Any])?["path"] as? String } ?? "<path>"
+            return "To read MORE of this file you MUST add `offset` (1-indexed start line) "
+                + "and `limit` (line count) to the arguments — the same args without `offset` "
+                + "always return the same chunk. Example: "
+                + "{\"path\":\"\(path)\",\"offset\":201,\"limit\":200}. "
+                + "The prior result's header shows which lines you already have."
+        }
+        return "Do NOT repeat — refer to the prior tool result above. "
+            + "If you need different information, change the arguments or pick a different tool."
+    }
+
     private func canonicalToolSignature(name: String, argumentsJSON: String) -> String {
         let argsData = argumentsJSON.data(using: .utf8) ?? Data()
         if var parsed = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] {
