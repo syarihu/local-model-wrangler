@@ -42,6 +42,10 @@ class AppSettingsService: ObservableObject {
         PathResolver.explorationTargetsConfigURL(for: settings)
     }
 
+    var externalMCPConfigURL: URL {
+        PathResolver.externalMCPConfigURL(for: settings)
+    }
+
     // MARK: - Directory Setup
 
     func ensureDirectoryStructure() {

@@ -81,6 +81,10 @@ enum PathResolver {
         configDirectoryURL(for: settings).appendingPathComponent("exploration_targets.yaml")
     }
 
+    static func externalMCPConfigURL(for settings: AppSettings) -> URL {
+        configDirectoryURL(for: settings).appendingPathComponent("external_mcp.yaml")
+    }
+
     static func settingsURL(for settings: AppSettings) -> URL {
         configDirectoryURL(for: settings).appendingPathComponent("settings.yaml")
     }

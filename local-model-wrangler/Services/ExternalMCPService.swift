@@ -1,0 +1,87 @@
+import Foundation
+import Yams
+
+/// Persists user-registered external MCP servers (`external_mcp.yaml`). Mirrors the
+/// Yams load/save pattern used by `RepoService`.
+@MainActor
+class ExternalMCPService: ObservableObject {
+    static let shared = ExternalMCPService()
+
+    @Published var config: ExternalMCPConfig = .init()
+    @Published var lastError: String?
+
+    private let appSettings = AppSettingsService.shared
+
+    init() {
+        _ = load()
+    }
+
+    var servers: [ExternalMCPServer] {
+        config.servers.sorted { $0.name < $1.name }
+    }
+
+    var enabledServers: [ExternalMCPServer] {
+        config.servers.filter(\.enabled)
+    }
+
+    // MARK: - Load / Save
+
+    @discardableResult
+    func load() -> Bool {
+        let url = appSettings.externalMCPConfigURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            config = ExternalMCPConfig()
+            return true
+        }
+        do {
+            let content = try String(contentsOf: url, encoding: .utf8)
+            config = try YAMLDecoder().decode(ExternalMCPConfig.self, from: content)
+            lastError = nil
+            return true
+        } catch {
+            lastError = "external_mcp.yaml の読み込みに失敗: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
+    func save() -> Bool {
+        appSettings.ensureDirectoryStructure()
+        do {
+            let yamlString = try YAMLEncoder().encode(config)
+            try yamlString.write(to: appSettings.externalMCPConfigURL, atomically: true, encoding: .utf8)
+            lastError = nil
+            return true
+        } catch {
+            lastError = "external_mcp.yaml の保存に失敗: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    // MARK: - CRUD
+
+    func add(_ server: ExternalMCPServer) {
+        config.servers.append(server)
+        _ = save()
+    }
+
+    func update(_ server: ExternalMCPServer) {
+        guard let idx = config.servers.firstIndex(where: { $0.id == server.id }) else {
+            add(server)
+            return
+        }
+        config.servers[idx] = server
+        _ = save()
+    }
+
+    func delete(id: String) {
+        config.servers.removeAll { $0.id == id }
+        _ = save()
+    }
+
+    func setEnabled(id: String, enabled: Bool) {
+        guard let idx = config.servers.firstIndex(where: { $0.id == id }) else { return }
+        config.servers[idx].enabled = enabled
+        _ = save()
+    }
+}

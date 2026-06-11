@@ -15,96 +15,46 @@ enum MCPError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidResponse: return "MCP応答の形式が不正です"
-        case .noResponse: return "MCP応答が空です"
+        case .noResponse: return "MCP応答が空です（タイムアウト）"
         case let .rpcError(code, message): return "MCPエラー (\(code)): \(message)"
         case let .http(status): return "MCP HTTPエラー: \(status)"
         }
     }
 }
 
+/// Transport-agnostic interface to a single MCP server. Both the HTTP and stdio
+/// transports speak JSON-RPC; the differences are framing (HTTP body / SSE vs.
+/// newline-delimited stdio) and lifecycle (no process vs. spawned process).
 @MainActor
-class MCPClient: ObservableObject {
-    static let shared = MCPClient()
+protocol MCPTransport: AnyObject {
+    /// `initialize` handshake + `notifications/initialized`.
+    func initializeSession() async throws
+    func listTools() async throws -> [MCPTool]
+    func callTool(name: String, arguments: [String: Any]) async throws -> String
+    /// Graceful teardown (async, fire-and-forget for stdio processes).
+    func shutdown()
+    /// Synchronous teardown used at app termination. HTTP is a no-op; stdio kills
+    /// its child process within `timeout`.
+    func terminateSync(timeout: TimeInterval)
+}
 
-    @Published var tools: [MCPTool] = []
-    @Published var lastError: String?
-    @Published var isInitialized: Bool = false
-
-    private var sessionID: String?
-    private var requestID: Int = 0
-    private let endpoint: URL = .init(string: "http://127.0.0.1:9000/mcp")!
-
-    private func nextID() -> Int {
-        requestID += 1
-        return requestID
-    }
-
-    /// Initialize handshake then fetch tool list.
-    @discardableResult
-    func setup() async -> Bool {
-        do {
-            try await initialize()
-            try await sendInitialized()
-            tools = try await fetchTools()
-            isInitialized = true
-            lastError = nil
-            return true
-        } catch {
-            lastError = error.localizedDescription
-            isInitialized = false
-            return false
+/// Shared JSON-RPC envelope parsing reused by every transport.
+enum MCPRPC {
+    /// Extract the `result` object from a decoded JSON-RPC payload, throwing on an
+    /// `error` envelope.
+    static func extractResult(_ payload: [String: Any]) throws -> [String: Any] {
+        if let error = payload["error"] as? [String: Any] {
+            let code = (error["code"] as? Int) ?? -1
+            let message = (error["message"] as? String) ?? "unknown"
+            throw MCPError.rpcError(code: code, message: message)
         }
-    }
-
-    func reset() {
-        sessionID = nil
-        requestID = 0
-        tools = []
-        isInitialized = false
-        lastError = nil
-    }
-
-    // MARK: - JSON-RPC Methods
-
-    private func initialize() async throws {
-        let body: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": nextID(),
-            "method": "initialize",
-            "params": [
-                "protocolVersion": "2024-11-05",
-                "capabilities": [:] as [String: Any],
-                "clientInfo": [
-                    "name": "local-model-wrangler",
-                    "version": "0.1.0"
-                ]
-            ]
-        ]
-        let (data, response) = try await postJSONRPC(body, expectsResponse: true)
-        if let httpResponse = response as? HTTPURLResponse,
-           let id = httpResponse.value(forHTTPHeaderField: "Mcp-Session-Id") {
-            sessionID = id
+        guard let result = payload["result"] as? [String: Any] else {
+            throw MCPError.invalidResponse
         }
-        // Validate response shape
-        _ = try parseRPCResult(data: data, contentType: contentType(of: response))
+        return result
     }
 
-    private func sendInitialized() async throws {
-        let body: [String: Any] = [
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        ]
-        _ = try await postJSONRPC(body, expectsResponse: false)
-    }
-
-    private func fetchTools() async throws -> [MCPTool] {
-        let body: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": nextID(),
-            "method": "tools/list"
-        ]
-        let (data, response) = try await postJSONRPC(body, expectsResponse: true)
-        let result = try parseRPCResult(data: data, contentType: contentType(of: response))
+    static func parseTools(_ result: [String: Any]) -> [MCPTool] {
         guard let toolsArray = result["tools"] as? [[String: Any]] else { return [] }
         return toolsArray.compactMap { dict in
             guard let name = dict["name"] as? String else { return nil }
@@ -114,19 +64,9 @@ class MCPClient: ObservableObject {
         }
     }
 
-    func callTool(name: String, arguments: [String: Any]) async throws -> String {
-        let body: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": nextID(),
-            "method": "tools/call",
-            "params": [
-                "name": name,
-                "arguments": arguments
-            ]
-        ]
-        let (data, response) = try await postJSONRPC(body, expectsResponse: true)
-        let result = try parseRPCResult(data: data, contentType: contentType(of: response))
-
+    /// Flatten a `tools/call` result's `content[]` into a single string, throwing
+    /// when `isError` is set.
+    static func parseToolCallResult(_ result: [String: Any]) throws -> String {
         let isError = (result["isError"] as? Bool) ?? false
         var parts: [String] = []
         if let content = result["content"] as? [[String: Any]] {
@@ -143,9 +83,91 @@ class MCPClient: ObservableObject {
         return combined
     }
 
+    static func initializeBody(id: Int) -> [String: Any] {
+        [
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": [
+                "protocolVersion": "2024-11-05",
+                "capabilities": [:] as [String: Any],
+                "clientInfo": [
+                    "name": "local-model-wrangler",
+                    "version": "0.1.0"
+                ]
+            ]
+        ]
+    }
+}
+
+/// MCP transport over HTTP (streamable HTTP / SSE). Endpoint and extra headers are
+/// configurable so it serves both the legacy local server and remote external MCPs.
+@MainActor
+final class HTTPMCPTransport: MCPTransport {
+    private let endpoint: URL
+    private let extraHeaders: [String: String]
+    private var sessionID: String?
+    private var requestID: Int = 0
+
+    init(endpoint: URL, extraHeaders: [String: String] = [:]) {
+        self.endpoint = endpoint
+        self.extraHeaders = extraHeaders
+    }
+
+    private func nextID() -> Int {
+        requestID += 1
+        return requestID
+    }
+
+    func initializeSession() async throws {
+        let (data, response) = try await post(MCPRPC.initializeBody(id: nextID()), expectsResponse: true)
+        if let httpResponse = response as? HTTPURLResponse,
+           let id = httpResponse.value(forHTTPHeaderField: "Mcp-Session-Id") {
+            sessionID = id
+        }
+        _ = try parseRPCResult(data: data, response: response)
+
+        _ = try await post(
+            ["jsonrpc": "2.0", "method": "notifications/initialized"],
+            expectsResponse: false
+        )
+    }
+
+    func listTools() async throws -> [MCPTool] {
+        let (data, response) = try await post(
+            ["jsonrpc": "2.0", "id": nextID(), "method": "tools/list"],
+            expectsResponse: true
+        )
+        let result = try parseRPCResult(data: data, response: response)
+        return MCPRPC.parseTools(result)
+    }
+
+    func callTool(name: String, arguments: [String: Any]) async throws -> String {
+        let body: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": nextID(),
+            "method": "tools/call",
+            "params": [
+                "name": name,
+                "arguments": arguments
+            ]
+        ]
+        let (data, response) = try await post(body, expectsResponse: true)
+        let result = try parseRPCResult(data: data, response: response)
+        return try MCPRPC.parseToolCallResult(result)
+    }
+
+    func shutdown() {
+        sessionID = nil
+    }
+
+    func terminateSync(timeout _: TimeInterval) {
+        // No child process to terminate for HTTP transports.
+    }
+
     // MARK: - HTTP / RPC plumbing
 
-    private func postJSONRPC(_ body: [String: Any], expectsResponse _: Bool) async throws -> (Data, URLResponse) {
+    private func post(_ body: [String: Any], expectsResponse _: Bool) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -153,13 +175,15 @@ class MCPClient: ObservableObject {
         if let sessionID {
             request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
         }
+        for (key, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        if let httpResponse = response as? HTTPURLResponse {
-            if !(200 ... 299).contains(httpResponse.statusCode) {
-                throw MCPError.http(status: httpResponse.statusCode)
-            }
+        if let httpResponse = response as? HTTPURLResponse,
+           !(200 ... 299).contains(httpResponse.statusCode) {
+            throw MCPError.http(status: httpResponse.statusCode)
         }
         return (data, response)
     }
@@ -172,8 +196,9 @@ class MCPClient: ObservableObject {
         return ""
     }
 
-    /// Parse the JSON-RPC response body (handling both plain JSON and SSE-wrapped JSON).
-    private func parseRPCResult(data: Data, contentType: String) throws -> [String: Any] {
+    /// Decode the response body (plain JSON or SSE-wrapped JSON) into the RPC result.
+    private func parseRPCResult(data: Data, response: URLResponse) throws -> [String: Any] {
+        let contentType = contentType(of: response)
         let payload: [String: Any]
         if contentType.contains("text/event-stream") {
             do {
@@ -194,16 +219,7 @@ class MCPClient: ObservableObject {
             }
             payload = json
         }
-
-        if let error = payload["error"] as? [String: Any] {
-            let code = (error["code"] as? Int) ?? -1
-            let message = (error["message"] as? String) ?? "unknown"
-            throw MCPError.rpcError(code: code, message: message)
-        }
-        guard let result = payload["result"] as? [String: Any] else {
-            throw MCPError.invalidResponse
-        }
-        return result
+        return try MCPRPC.extractResult(payload)
     }
 
     private func parseSSEPayload(data: Data) throws -> [String: Any] {
@@ -236,24 +252,5 @@ class MCPClient: ObservableObject {
             throw MCPError.rpcError(code: -1, message: "SSE応答のJSONパース失敗: \(snippet)")
         }
         return json
-    }
-
-    // MARK: - Tool Format Conversion
-
-    /// Convert MCP tools to OpenAI-compatible tool definitions.
-    func openAIToolDefinitions() -> [[String: Any]] {
-        tools.map { tool in
-            var function: [String: Any] = ["name": tool.name]
-            if let description = tool.description {
-                function["description"] = description
-            }
-            function["parameters"] = tool.inputSchema.isEmpty
-                ? ["type": "object", "properties": [:] as [String: Any]]
-                : tool.inputSchema
-            return [
-                "type": "function",
-                "function": function
-            ]
-        }
     }
 }

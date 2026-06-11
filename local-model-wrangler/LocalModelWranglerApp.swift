@@ -74,6 +74,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         EmbeddingCacheService.shared.saveSync()
         EmbeddingServerService.shared.stopServerSync(timeout: 1.5)
         AuxiliaryLLMService.shared.stopServerSync(timeout: 1.5)
+        // Terminate any stdio MCP child processes spawned for external MCP servers.
+        MCPRegistry.shared.shutdownAllSync(timeout: 1.5)
         statusBarManager?.stopServerSync(timeout: 3.0)
         // Release the dedicated URLSession used for SSE. In step with the other
         // long-lived resources, explicitly close connections and internal queues.

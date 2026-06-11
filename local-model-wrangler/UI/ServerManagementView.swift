@@ -9,8 +9,12 @@ struct ServerManagementView: View {
     @ObservedObject var chatService: ChatService = .shared
     @ObservedObject var targetService: ExplorationTargetService = .shared
     @ObservedObject var semanticIndex: SemanticIndexService = .shared
+    @ObservedObject var externalMCPService: ExternalMCPService = .shared
+    @ObservedObject var mcpRegistry: MCPRegistry = .shared
 
     @State private var editTarget: ServerEditTarget?
+    @State private var externalEditTarget: ExternalMCPServer?
+    @State private var showAddExternalSheet: Bool = false
     @State private var showAddSheet: Bool = false
     @State private var showSettingsSheet: Bool = false
     @State private var isCloningAll: Bool = false
@@ -36,7 +40,7 @@ struct ServerManagementView: View {
             VStack(alignment: .leading, spacing: 20) {
                 headerBar
 
-                if !hasAnyServer {
+                if !hasAnyServer, externalMCPService.config.servers.isEmpty {
                     ContentUnavailableView(
                         "サーバーがありません",
                         systemImage: "server.rack",
@@ -44,10 +48,13 @@ struct ServerManagementView: View {
                     )
                     .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
-                    llmSection
-                    if !mcpServers.isEmpty {
-                        serverSection(title: "MCP サーバー", subtitle: nil, repos: mcpServers)
+                    if hasAnyServer {
+                        llmSection
+                        if !mcpServers.isEmpty {
+                            serverSection(title: "MCP サーバー", subtitle: nil, repos: mcpServers)
+                        }
                     }
+                    externalMCPSection
                 }
             }
             .padding(16)
@@ -68,6 +75,25 @@ struct ServerManagementView: View {
         }
         .sheet(isPresented: $showAddSheet) {
             AddServerSheet(repoService: repoService, isPresented: $showAddSheet)
+        }
+        .sheet(isPresented: $showAddExternalSheet) {
+            ExternalMCPEditSheet(
+                service: externalMCPService,
+                registry: mcpRegistry,
+                existing: nil,
+                isPresented: $showAddExternalSheet
+            )
+        }
+        .sheet(item: $externalEditTarget) { server in
+            ExternalMCPEditSheet(
+                service: externalMCPService,
+                registry: mcpRegistry,
+                existing: server,
+                isPresented: Binding(
+                    get: { externalEditTarget != nil },
+                    set: { if !$0 { externalEditTarget = nil } }
+                )
+            )
         }
         .sheet(isPresented: $showSettingsSheet) {
             VStack(spacing: 0) {
@@ -486,6 +512,51 @@ struct ServerManagementView: View {
                         actions: makeServerCardActions(repoID: id)
                     )
                     .equatable()
+                }
+            }
+        }
+    }
+
+    private var externalMCPSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("外部 MCP サーバー")
+                    .font(.headline)
+                Text("リモート HTTP / SSE・ローカル stdio (npx / uvx)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button {
+                    showAddExternalSheet = true
+                } label: {
+                    Label("外部MCPを追加", systemImage: "plus")
+                }
+            }
+
+            if externalMCPService.servers.isEmpty {
+                Text("登録された外部 MCP サーバーはありません")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                    ForEach(externalMCPService.servers) { server in
+                        ExternalMCPCard(
+                            server: server,
+                            isConnected: mcpRegistry.isConnected(server.id),
+                            toolCount: mcpRegistry.toolCount(server.id),
+                            connectionError: mcpRegistry.error(server.id),
+                            onToggle: { enabled in
+                                externalMCPService.setEnabled(id: server.id, enabled: enabled)
+                                mcpRegistry.markDirty()
+                            },
+                            onEdit: { externalEditTarget = server },
+                            onDelete: {
+                                externalMCPService.delete(id: server.id)
+                                mcpRegistry.markDirty()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1630,6 +1701,322 @@ private struct AddServerSheet: View {
         }
         .padding()
         .frame(width: 480)
+    }
+}
+
+// MARK: - External MCP Card
+
+private struct ExternalMCPCard: View {
+    let server: ExternalMCPServer
+    let isConnected: Bool
+    let toolCount: Int
+    let connectionError: String?
+    let onToggle: (Bool) -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @State private var showDeleteConfirm: Bool = false
+
+    private var statusColor: Color {
+        if !server.enabled { return .secondary }
+        if isConnected { return .green }
+        return connectionError != nil ? .red : .secondary
+    }
+
+    private var statusLabel: String {
+        if !server.enabled { return "無効" }
+        if isConnected { return "接続中 · \(toolCount) tools" }
+        return connectionError != nil ? "接続エラー" : "未接続"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(server.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { server.enabled },
+                    set: { onToggle($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
+
+            Text(server.transportKind.displayName)
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            Text(server.endpointSummary)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                Text(statusLabel)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            if let connectionError, server.enabled, !isConnected {
+                Text(connectionError)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+            }
+
+            HStack {
+                Button {
+                    onEdit()
+                } label: {
+                    Label("編集", systemImage: "pencil")
+                }
+                .buttonStyle(.borderless)
+                Spacer()
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundColor(.red)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(12)
+        .background(Color(NSColor.controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+        )
+        .alert("外部 MCP を削除しますか？", isPresented: $showDeleteConfirm) {
+            Button("キャンセル", role: .cancel) {}
+            Button("削除", role: .destructive) { onDelete() }
+        } message: {
+            Text("「\(server.name)」を削除します。")
+        }
+    }
+}
+
+// MARK: - External MCP Edit Sheet
+
+private struct ExternalMCPEditSheet: View {
+    @ObservedObject var service: ExternalMCPService
+    @ObservedObject var registry: MCPRegistry
+    /// nil = add mode.
+    let existing: ExternalMCPServer?
+    @Binding var isPresented: Bool
+
+    @State private var id: String = ""
+    @State private var name: String = ""
+    @State private var enabled: Bool = true
+    @State private var transportKind: ExternalMCPTransportKind = .stdio
+
+    // HTTP
+    @State private var url: String = ""
+    @State private var headers: [(key: String, value: String)] = []
+    @State private var newHeaderKey: String = ""
+    @State private var newHeaderValue: String = ""
+
+    // stdio
+    @State private var command: String = ""
+    @State private var argsText: String = ""
+    @State private var cwd: String = ""
+    @State private var envVars: [(key: String, value: String)] = []
+    @State private var newEnvKey: String = ""
+    @State private var newEnvValue: String = ""
+
+    private var isAddMode: Bool {
+        existing == nil
+    }
+
+    private var canSave: Bool {
+        guard !id.isEmpty, !name.isEmpty else { return false }
+        switch transportKind {
+        case .http: return !url.isEmpty
+        case .stdio: return !command.isEmpty
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(isAddMode ? "外部 MCP を追加" : (existing?.name ?? "外部 MCP を編集"))
+                    .font(.title3.bold())
+                Spacer()
+                Button("閉じる") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            Form {
+                Section("基本") {
+                    TextField("ID (一意な識別子)", text: $id)
+                        .disabled(!isAddMode)
+                    TextField("表示名", text: $name)
+                    Toggle("有効", isOn: $enabled)
+                    Picker("トランスポート", selection: $transportKind) {
+                        ForEach(ExternalMCPTransportKind.allCases, id: \.self) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
+                    }
+                }
+
+                if transportKind == .http {
+                    Section("HTTP") {
+                        TextField("URL (例: https://example.com/mcp)", text: $url)
+                            .font(.system(.body, design: .monospaced))
+                    }
+                    keyValueSection(
+                        title: "ヘッダー",
+                        items: $headers,
+                        newKey: $newHeaderKey,
+                        newValue: $newHeaderValue,
+                        keyPlaceholder: "Authorization"
+                    )
+                } else {
+                    Section("stdio") {
+                        TextField("コマンド (例: npx)", text: $command)
+                            .font(.system(.body, design: .monospaced))
+                        TextField("引数 (スペース区切り)", text: $argsText)
+                            .font(.system(.body, design: .monospaced))
+                        TextField("作業ディレクトリ (省略可)", text: $cwd)
+                            .font(.system(.body, design: .monospaced))
+                    }
+                    keyValueSection(
+                        title: "環境変数",
+                        items: $envVars,
+                        newKey: $newEnvKey,
+                        newValue: $newEnvValue,
+                        keyPlaceholder: "KEY"
+                    )
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("保存") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSave)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 600, height: 560)
+        .onAppear { loadFields() }
+    }
+
+    private func keyValueSection(
+        title: String,
+        items: Binding<[(key: String, value: String)]>,
+        newKey: Binding<String>,
+        newValue: Binding<String>,
+        keyPlaceholder: String
+    ) -> some View {
+        Section(title) {
+            ForEach(Array(items.wrappedValue.enumerated()), id: \.offset) { index, item in
+                HStack {
+                    Text(item.key)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(width: 160, alignment: .leading)
+                    TextField("", text: Binding(
+                        get: { items.wrappedValue[index].value },
+                        set: { items.wrappedValue[index].value = $0 }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    Button {
+                        items.wrappedValue.remove(at: index)
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundColor(.red)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            HStack {
+                TextField(keyPlaceholder, text: newKey)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(width: 160)
+                TextField("値", text: newValue)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                Button {
+                    guard !newKey.wrappedValue.isEmpty else { return }
+                    items.wrappedValue.append((key: newKey.wrappedValue, value: newValue.wrappedValue))
+                    newKey.wrappedValue = ""
+                    newValue.wrappedValue = ""
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundColor(.green)
+                }
+                .buttonStyle(.borderless)
+                .disabled(newKey.wrappedValue.isEmpty)
+            }
+        }
+    }
+
+    private func loadFields() {
+        guard let server = existing else { return }
+        id = server.id
+        name = server.name
+        enabled = server.enabled
+        transportKind = server.transportKind
+        url = server.url
+        headers = server.headers.map { (key: $0.key, value: $0.value) }.sorted { $0.key < $1.key }
+        command = server.command
+        argsText = server.args.joined(separator: " ")
+        cwd = server.cwd ?? ""
+        envVars = server.env.map { (key: $0.key, value: $0.value) }.sorted { $0.key < $1.key }
+    }
+
+    private func save() {
+        let parsedArgs = argsText
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map(String.init)
+        var headerDict: [String: String] = [:]
+        for h in headers where !h.key.isEmpty {
+            headerDict[h.key] = h.value
+        }
+        var envDict: [String: String] = [:]
+        for e in envVars where !e.key.isEmpty {
+            envDict[e.key] = e.value
+        }
+
+        let server = ExternalMCPServer(
+            id: id,
+            name: name,
+            enabled: enabled,
+            transportKind: transportKind,
+            url: url,
+            headers: headerDict,
+            command: command,
+            args: parsedArgs,
+            env: envDict,
+            cwd: cwd.isEmpty ? nil : cwd
+        )
+
+        if isAddMode {
+            service.add(server)
+        } else {
+            service.update(server)
+        }
+        registry.markDirty()
+        isPresented = false
     }
 }
 

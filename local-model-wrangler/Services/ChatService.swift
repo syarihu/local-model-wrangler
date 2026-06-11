@@ -1178,7 +1178,7 @@ class ChatService: ObservableObject {
             // Optionally fold in any registered MCP servers. We don't fail the
             // conversation when MCP is unavailable — the builtin tools alone
             // are enough for code exploration.
-            let client = MCPClient.shared
+            let client = MCPRegistry.shared
             if !client.isInitialized {
                 _ = await client.setup()
             }
@@ -2141,7 +2141,7 @@ class ChatService: ObservableObject {
         advertisedToolNames: Set<String>,
         sessionMode: SessionMode
     ) async {
-        let client = MCPClient.shared
+        let client = MCPRegistry.shared
         let mcpReady = client.isInitialized
 
         // Snapshot the chat session's selected exploration targets so
