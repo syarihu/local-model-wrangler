@@ -15,6 +15,13 @@ class StatusBarManager: NSObject, ObservableObject {
     private var menu: NSMenu?
     private var cancellables = Set<AnyCancellable>()
 
+    /// Monochrome base image for the menu bar icon, tinted with the status color in `updateIcon`.
+    private lazy var menuIconBase: NSImage? = {
+        let img = NSImage(named: "MenuIcon")
+        img?.size = NSSize(width: 18, height: 18)
+        return img
+    }()
+
     // MARK: - Status bar setup
 
     func createStatusBar() {
@@ -217,9 +224,14 @@ class StatusBarManager: NSObject, ObservableObject {
             dotColor = .systemRed
         }
 
-        let symbolConfig = NSImage.SymbolConfiguration(paletteColors: [dotColor])
-        let baseImage = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Local Model Wrangler")
-        button.image = baseImage?.withSymbolConfiguration(symbolConfig)
+        if let icon = menuIcon(tintedWith: dotColor) {
+            button.image = icon
+        } else {
+            // Fallback to an SF Symbol if the bundled menu icon fails to load.
+            let symbolConfig = NSImage.SymbolConfiguration(paletteColors: [dotColor])
+            let baseImage = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Local Model Wrangler")
+            button.image = baseImage?.withSymbolConfiguration(symbolConfig)
+        }
         button.imagePosition = .imageLeading
 
         switch appSettingsService.settings.statusBarDisplayMode {
@@ -238,6 +250,21 @@ class StatusBarManager: NSObject, ObservableObject {
             }
             button.attributedTitle = title
         }
+    }
+
+    /// Tints the monochrome menu icon with the given status color, preserving its alpha shape.
+    private func menuIcon(tintedWith color: NSColor) -> NSImage? {
+        guard let base = menuIconBase else { return nil }
+        let size = base.size
+        let rect = NSRect(origin: .zero, size: size)
+        let tinted = NSImage(size: size)
+        tinted.lockFocus()
+        base.draw(in: rect)
+        color.set()
+        rect.fill(using: .sourceAtop)
+        tinted.unlockFocus()
+        tinted.isTemplate = false
+        return tinted
     }
 
     // MARK: - Actions
