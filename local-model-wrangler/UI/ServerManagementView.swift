@@ -554,7 +554,8 @@ struct ServerManagementView: View {
                             onDelete: {
                                 externalMCPService.delete(id: server.id)
                                 mcpRegistry.markDirty()
-                            }
+                            },
+                            onAuthChanged: { mcpRegistry.markDirty() }
                         )
                     }
                 }
@@ -1714,8 +1715,13 @@ private struct ExternalMCPCard: View {
     let onToggle: (Bool) -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
+    /// Called after an auth change so the registry can re-resolve on the next turn.
+    let onAuthChanged: () -> Void
 
+    @ObservedObject var oauthService: MCPOAuthService = .shared
     @State private var showDeleteConfirm: Bool = false
+
+    private var isOAuth: Bool { server.transportKind == .http && server.authMode == .oauth }
 
     private var statusColor: Color {
         if !server.enabled { return .secondary }
@@ -1771,6 +1777,10 @@ private struct ExternalMCPCard: View {
                     .lineLimit(2)
             }
 
+            if isOAuth {
+                oauthRow
+            }
+
             HStack {
                 Button {
                     onEdit()
@@ -1802,6 +1812,66 @@ private struct ExternalMCPCard: View {
             Text("「\(server.name)」を削除します。")
         }
     }
+
+    @ViewBuilder
+    private var oauthRow: some View {
+        let state = oauthService.authState(server.id)
+        HStack(spacing: 6) {
+            Image(systemName: oauthIcon(state))
+                .foregroundColor(oauthColor(state))
+                .font(.caption)
+            Text(oauthLabel(state))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            switch state {
+            case .authenticating:
+                ProgressView().controlSize(.small)
+            case .authenticated:
+                Button("サインアウト") {
+                    oauthService.signOut(server.id)
+                    onAuthChanged()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+            default:
+                Button("認証") {
+                    Task {
+                        await oauthService.authorize(server)
+                        onAuthChanged()
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+            }
+        }
+    }
+
+    private func oauthLabel(_ state: MCPAuthState) -> String {
+        switch state {
+        case .unauthenticated: return "未認証"
+        case .authenticating: return "認証中…"
+        case .authenticated: return "認証済み"
+        case .needsReauth: return "要再認証"
+        case let .failed(msg): return "認証失敗: \(msg)"
+        }
+    }
+
+    private func oauthIcon(_ state: MCPAuthState) -> String {
+        switch state {
+        case .authenticated: return "lock.open.fill"
+        case .needsReauth, .failed: return "lock.trianglebadge.exclamationmark.fill"
+        default: return "lock.fill"
+        }
+    }
+
+    private func oauthColor(_ state: MCPAuthState) -> Color {
+        switch state {
+        case .authenticated: return .green
+        case .needsReauth, .failed: return .orange
+        default: return .secondary
+        }
+    }
 }
 
 // MARK: - External MCP Edit Sheet
@@ -1823,6 +1893,9 @@ private struct ExternalMCPEditSheet: View {
     @State private var headers: [(key: String, value: String)] = []
     @State private var newHeaderKey: String = ""
     @State private var newHeaderValue: String = ""
+    @State private var authMode: ExternalMCPAuthMode = .none
+    @State private var oauthClientID: String = ""
+    @State private var oauthScopesText: String = ""
 
     // stdio
     @State private var command: String = ""
@@ -1875,14 +1948,32 @@ private struct ExternalMCPEditSheet: View {
                     Section("HTTP") {
                         TextField("URL (例: https://example.com/mcp)", text: $url)
                             .font(.system(.body, design: .monospaced))
+                        Picker("認証", selection: $authMode) {
+                            ForEach(ExternalMCPAuthMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
                     }
-                    keyValueSection(
-                        title: "ヘッダー",
-                        items: $headers,
-                        newKey: $newHeaderKey,
-                        newValue: $newHeaderValue,
-                        keyPlaceholder: "Authorization"
-                    )
+
+                    if authMode == .oauth {
+                        Section("OAuth") {
+                            TextField("client_id (空なら自動登録 DCR)", text: $oauthClientID)
+                                .font(.system(.body, design: .monospaced))
+                            TextField("scopes (スペース区切り・任意)", text: $oauthScopesText)
+                                .font(.system(.body, design: .monospaced))
+                            Text("保存後、カードの「認証」ボタンからブラウザでログインしてください。トークンは Keychain に保存されます。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    } else if authMode == .staticHeaders {
+                        keyValueSection(
+                            title: "ヘッダー",
+                            items: $headers,
+                            newKey: $newHeaderKey,
+                            newValue: $newHeaderValue,
+                            keyPlaceholder: "Authorization"
+                        )
+                    }
                 } else {
                     Section("stdio") {
                         TextField("コマンド (例: npx)", text: $command)
@@ -1982,6 +2073,9 @@ private struct ExternalMCPEditSheet: View {
         argsText = server.args.joined(separator: " ")
         cwd = server.cwd ?? ""
         envVars = server.env.map { (key: $0.key, value: $0.value) }.sorted { $0.key < $1.key }
+        authMode = server.authMode
+        oauthClientID = server.oauthClientID ?? ""
+        oauthScopesText = server.oauthScopes.joined(separator: " ")
     }
 
     private func save() {
@@ -1997,6 +2091,10 @@ private struct ExternalMCPEditSheet: View {
             envDict[e.key] = e.value
         }
 
+        let parsedScopes = oauthScopesText
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map(String.init)
+
         let server = ExternalMCPServer(
             id: id,
             name: name,
@@ -2004,6 +2102,9 @@ private struct ExternalMCPEditSheet: View {
             transportKind: transportKind,
             url: url,
             headers: headerDict,
+            authMode: authMode,
+            oauthClientID: oauthClientID.isEmpty ? nil : oauthClientID,
+            oauthScopes: parsedScopes,
             command: command,
             args: parsedArgs,
             env: envDict,

@@ -129,7 +129,17 @@ final class MCPRegistry: ObservableObject {
             switch server.transportKind {
             case .http:
                 let url = URL(string: server.url) ?? URL(string: "http://127.0.0.1")!
-                return HTTPMCPTransport(endpoint: url, extraHeaders: server.headers)
+                switch server.authMode {
+                case .oauth:
+                    return HTTPMCPTransport(
+                        endpoint: url,
+                        authProvider: OAuthMCPAuthProvider(serverID: server.id)
+                    )
+                case .staticHeaders:
+                    return HTTPMCPTransport(endpoint: url, extraHeaders: server.headers)
+                case .none:
+                    return HTTPMCPTransport(endpoint: url)
+                }
             case .stdio:
                 return StdioMCPTransport(command: server.command, args: server.args, env: server.env, cwd: server.cwd)
             }

@@ -15,6 +15,26 @@ enum ExternalMCPTransportKind: String, Codable, CaseIterable {
     }
 }
 
+/// Authentication strategy for an HTTP-transport external MCP server. Irrelevant
+/// for stdio servers.
+enum ExternalMCPAuthMode: String, Codable, CaseIterable {
+    /// No auth header attached.
+    case none
+    /// User-supplied static headers (e.g. a long-lived `Authorization` token).
+    case staticHeaders = "static_headers"
+    /// OAuth 2.1 authorization-code flow (MCP Authorization spec). Tokens live in
+    /// the Keychain, never in the YAML config.
+    case oauth
+
+    var displayName: String {
+        switch self {
+        case .none: return "なし"
+        case .staticHeaders: return "静的ヘッダ"
+        case .oauth: return "OAuth"
+        }
+    }
+}
+
 /// An external MCP server registered by the user. Flat (non-nested) on purpose so
 /// it round-trips cleanly through Yams and maps 1:1 onto the edit form fields.
 struct ExternalMCPServer: Codable, Identifiable, Equatable {
@@ -26,6 +46,14 @@ struct ExternalMCPServer: Codable, Identifiable, Equatable {
     // HTTP transport
     var url: String
     var headers: [String: String]
+    /// Auth strategy for HTTP transport (ignored for stdio).
+    var authMode: ExternalMCPAuthMode
+    /// Pre-registered OAuth client id. When empty, Dynamic Client Registration
+    /// (RFC 7591) is attempted. Non-secret, so it's fine in the YAML; the
+    /// client_secret and tokens live in the Keychain.
+    var oauthClientID: String?
+    /// Optional OAuth scopes to request.
+    var oauthScopes: [String]
 
     // stdio transport
     var command: String
@@ -40,6 +68,9 @@ struct ExternalMCPServer: Codable, Identifiable, Equatable {
         transportKind: ExternalMCPTransportKind = .stdio,
         url: String = "",
         headers: [String: String] = [:],
+        authMode: ExternalMCPAuthMode = .none,
+        oauthClientID: String? = nil,
+        oauthScopes: [String] = [],
         command: String = "",
         args: [String] = [],
         env: [String: String] = [:],
@@ -51,6 +82,9 @@ struct ExternalMCPServer: Codable, Identifiable, Equatable {
         self.transportKind = transportKind
         self.url = url
         self.headers = headers
+        self.authMode = authMode
+        self.oauthClientID = oauthClientID
+        self.oauthScopes = oauthScopes
         self.command = command
         self.args = args
         self.env = env
@@ -64,10 +98,30 @@ struct ExternalMCPServer: Codable, Identifiable, Equatable {
         case transportKind = "transport_kind"
         case url
         case headers
+        case authMode = "auth_mode"
+        case oauthClientID = "oauth_client_id"
+        case oauthScopes = "oauth_scopes"
         case command
         case args
         case env
         case cwd
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        transportKind = try c.decodeIfPresent(ExternalMCPTransportKind.self, forKey: .transportKind) ?? .stdio
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        authMode = try c.decodeIfPresent(ExternalMCPAuthMode.self, forKey: .authMode) ?? .none
+        oauthClientID = try c.decodeIfPresent(String.self, forKey: .oauthClientID)
+        oauthScopes = try c.decodeIfPresent([String].self, forKey: .oauthScopes) ?? []
+        command = try c.decodeIfPresent(String.self, forKey: .command) ?? ""
+        args = try c.decodeIfPresent([String].self, forKey: .args) ?? []
+        env = try c.decodeIfPresent([String: String].self, forKey: .env) ?? [:]
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
     }
 
     /// One-line summary of where this server connects, for card display.

@@ -11,6 +11,7 @@ enum MCPError: Error, LocalizedError {
     case noResponse
     case rpcError(code: Int, message: String)
     case http(status: Int)
+    case authRequired
 
     var errorDescription: String? {
         switch self {
@@ -18,8 +19,23 @@ enum MCPError: Error, LocalizedError {
         case .noResponse: return "MCP応答が空です（タイムアウト）"
         case let .rpcError(code, message): return "MCPエラー (\(code)): \(message)"
         case let .http(status): return "MCP HTTPエラー: \(status)"
+        case .authRequired: return "認証が必要です（OAuth ログインしてください）"
         }
     }
+}
+
+/// Supplies (and refreshes) the `Authorization` header for an HTTP MCP transport.
+/// Implemented by the OAuth layer; nil for unauthenticated / static-header servers.
+@MainActor
+protocol MCPAuthProvider: AnyObject {
+    /// Current bearer header (e.g. "Bearer xyz"), refreshing proactively if the
+    /// stored token is near expiry. nil means the user must (re)authorize.
+    func authorizationHeader() async -> String?
+    /// Force a token refresh after a server-side 401 and return the new header,
+    /// or nil if refresh failed.
+    func refreshedAuthorizationHeader() async -> String?
+    /// Flag that interactive re-authorization is required.
+    func onUnauthorized()
 }
 
 /// Transport-agnostic interface to a single MCP server. Both the HTTP and stdio
@@ -106,12 +122,14 @@ enum MCPRPC {
 final class HTTPMCPTransport: MCPTransport {
     private let endpoint: URL
     private let extraHeaders: [String: String]
+    private let authProvider: MCPAuthProvider?
     private var sessionID: String?
     private var requestID: Int = 0
 
-    init(endpoint: URL, extraHeaders: [String: String] = [:]) {
+    init(endpoint: URL, extraHeaders: [String: String] = [:], authProvider: MCPAuthProvider? = nil) {
         self.endpoint = endpoint
         self.extraHeaders = extraHeaders
+        self.authProvider = authProvider
     }
 
     private func nextID() -> Int {
@@ -168,6 +186,34 @@ final class HTTPMCPTransport: MCPTransport {
     // MARK: - HTTP / RPC plumbing
 
     private func post(_ body: [String: Any], expectsResponse _: Bool) async throws -> (Data, URLResponse) {
+        let payload = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+
+        var authHeader = await authProvider?.authorizationHeader()
+        var (data, response) = try await send(payload, authHeader: authHeader)
+
+        // On a server-side 401, force a token refresh and retry once before
+        // surfacing `authRequired` (which marks the connection "needs auth").
+        if let http = response as? HTTPURLResponse, http.statusCode == 401, let provider = authProvider {
+            authHeader = await provider.refreshedAuthorizationHeader()
+            if authHeader == nil {
+                provider.onUnauthorized()
+                throw MCPError.authRequired
+            }
+            (data, response) = try await send(payload, authHeader: authHeader)
+            if let retry = response as? HTTPURLResponse, retry.statusCode == 401 {
+                provider.onUnauthorized()
+                throw MCPError.authRequired
+            }
+        }
+
+        if let httpResponse = response as? HTTPURLResponse,
+           !(200 ... 299).contains(httpResponse.statusCode) {
+            throw MCPError.http(status: httpResponse.statusCode)
+        }
+        return (data, response)
+    }
+
+    private func send(_ payload: Data, authHeader: String?) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -178,14 +224,11 @@ final class HTTPMCPTransport: MCPTransport {
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let httpResponse = response as? HTTPURLResponse,
-           !(200 ... 299).contains(httpResponse.statusCode) {
-            throw MCPError.http(status: httpResponse.statusCode)
+        if let authHeader {
+            request.setValue(authHeader, forHTTPHeaderField: "Authorization")
         }
-        return (data, response)
+        request.httpBody = payload
+        return try await URLSession.shared.data(for: request)
     }
 
     private func contentType(of response: URLResponse) -> String {
