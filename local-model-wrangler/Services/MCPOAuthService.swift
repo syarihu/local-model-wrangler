@@ -60,7 +60,9 @@ final class MCPOAuthService: ObservableObject {
 
     // MARK: - State
 
-    private func account(_ serverID: String) -> String { "mcp_oauth_\(serverID)" }
+    private func account(_ serverID: String) -> String {
+        "mcp_oauth_\(serverID)"
+    }
 
     func authState(_ serverID: String) -> MCPAuthState {
         if let override = states[serverID] { return override }
@@ -108,7 +110,8 @@ final class MCPOAuthService: ObservableObject {
     /// Force a refresh (after a hard 401). nil marks the server as needing reauth.
     func forceRefreshToken(serverID: String) async -> String? {
         guard let tokens = loadTokens(serverID),
-              let refreshed = await refresh(tokens, serverID: serverID) else {
+              let refreshed = await refresh(tokens, serverID: serverID)
+        else {
             states[serverID] = .needsReauth
             return nil
         }
@@ -279,7 +282,8 @@ final class MCPOAuthService: ObservableObject {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200 ... 299).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let clientID = json["client_id"] as? String else {
+              let clientID = json["client_id"] as? String
+        else {
             let snippet = String(data: data, encoding: .utf8)?.prefix(200).description ?? ""
             throw OAuthError.registrationFailed(snippet)
         }
@@ -331,7 +335,8 @@ final class MCPOAuthService: ObservableObject {
         if let secret = tokens.clientSecret { form["client_secret"] = secret }
 
         guard let json = try? await postForm(tokens.tokenEndpoint, form: form),
-              let accessToken = json["access_token"] as? String else {
+              let accessToken = json["access_token"] as? String
+        else {
             return nil
         }
         let updated = OAuthTokenSet(

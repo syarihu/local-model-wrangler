@@ -1721,7 +1721,9 @@ private struct ExternalMCPCard: View {
     @ObservedObject var oauthService: MCPOAuthService = .shared
     @State private var showDeleteConfirm: Bool = false
 
-    private var isOAuth: Bool { server.transportKind == .http && server.authMode == .oauth }
+    private var isOAuth: Bool {
+        server.transportKind == .http && server.authMode == .oauth
+    }
 
     private var statusColor: Color {
         if !server.enabled { return .secondary }
