@@ -124,6 +124,60 @@ struct ExternalMCPServer: Codable, Identifiable, Equatable {
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
     }
 
+    /// Quote-aware split of a single-line args field into an argument array.
+    /// Supports `'...'` and `"..."` quoting (with `\"` / `\\` escapes inside
+    /// double quotes) so an argument containing spaces survives the edit form.
+    static func parseArgsLine(_ line: String) -> [String] {
+        var args: [String] = []
+        var current = ""
+        var inToken = false
+        var quote: Character?
+        var escaping = false
+
+        for ch in line {
+            if let activeQuote = quote {
+                if escaping {
+                    current.append(ch)
+                    escaping = false
+                } else if ch == "\\", activeQuote == "\"" {
+                    escaping = true
+                } else if ch == activeQuote {
+                    quote = nil
+                } else {
+                    current.append(ch)
+                }
+            } else if ch == "'" || ch == "\"" {
+                quote = ch
+                inToken = true
+            } else if ch == " " || ch == "\t" {
+                if inToken {
+                    args.append(current)
+                    current = ""
+                    inToken = false
+                }
+            } else {
+                current.append(ch)
+                inToken = true
+            }
+        }
+        if inToken { args.append(current) }
+        return args
+    }
+
+    /// Inverse of `parseArgsLine`: join args into one line, quoting any that
+    /// would otherwise be split or re-tokenized.
+    static func formatArgsLine(_ args: [String]) -> String {
+        args.map { arg in
+            guard arg.isEmpty || arg.contains(where: { " \t'\"\\".contains($0) }) else {
+                return arg
+            }
+            let escaped = arg
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
+        }.joined(separator: " ")
+    }
+
     /// One-line summary of where this server connects, for card display.
     var endpointSummary: String {
         switch transportKind {

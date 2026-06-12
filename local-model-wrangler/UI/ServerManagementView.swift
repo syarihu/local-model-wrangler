@@ -1912,7 +1912,7 @@ private struct ExternalMCPEditSheet: View {
     }
 
     private var canSave: Bool {
-        guard !id.isEmpty, !name.isEmpty else { return false }
+        guard !id.isEmpty, !name.isEmpty, id != MCPRegistry.localHTTPID else { return false }
         if isAddMode, service.config.servers.contains(where: { $0.id == id }) { return false }
         switch transportKind {
         case .http: return !url.isEmpty
@@ -2073,7 +2073,7 @@ private struct ExternalMCPEditSheet: View {
         url = server.url
         headers = server.headers.map { (key: $0.key, value: $0.value) }.sorted { $0.key < $1.key }
         command = server.command
-        argsText = server.args.joined(separator: " ")
+        argsText = ExternalMCPServer.formatArgsLine(server.args)
         cwd = server.cwd ?? ""
         envVars = server.env.map { (key: $0.key, value: $0.value) }.sorted { $0.key < $1.key }
         authMode = server.authMode
@@ -2082,9 +2082,7 @@ private struct ExternalMCPEditSheet: View {
     }
 
     private func save() {
-        let parsedArgs = argsText
-            .split(whereSeparator: { $0 == " " || $0 == "\t" })
-            .map(String.init)
+        let parsedArgs = ExternalMCPServer.parseArgsLine(argsText)
         var headerDict: [String: String] = [:]
         for h in headers where !h.key.isEmpty {
             headerDict[h.key] = h.value
