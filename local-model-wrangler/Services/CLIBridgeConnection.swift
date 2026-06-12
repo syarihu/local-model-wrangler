@@ -160,10 +160,19 @@ final class CLIBridgeConnection {
         forwarder = CLISessionForwarder(session: session) { [weak self] event in
             self?.send(event)
         }
+        let slashCommands = SlashCommandService.shared.commands(forTargetIDs: session.targetIDs).map {
+            CLIServerMessage.SlashCommandInfo(
+                name: $0.slashName,
+                argumentHint: $0.argumentHint,
+                description: $0.description,
+                scope: $0.scopeLabel
+            )
+        }
         send(.sessionStarted(.init(
             sessionId: session.id,
             mode: session.mode.rawValue,
-            targets: matched.map { [$0.name] } ?? []
+            targets: matched.map { [$0.name] } ?? [],
+            slashCommands: slashCommands
         )))
     }
 
@@ -198,10 +207,43 @@ final class CLIBridgeConnection {
         }
         let session = forwarder.session
         let targets = ExplorationTargetService.shared.targets.filter { session.targetIDs.contains($0.id) }
+        let modelName = ChatBackendEndpoint.modelIdentifier()
+
+        // Same slash expansion the app UI applies in ChatView.sendMessage: the
+        // CLI sends the raw "/cmd args" line and the body is expanded here so
+        // both front-ends produce identical payloads.
+        if let (command, args) = Self.slashMatch(text: p.text, targetIDs: session.targetIDs) {
+            let displayLabel = args.isEmpty ? "/\(command.slashName)" : "/\(command.slashName) \(args)"
+            let allTargets = ExplorationTargetService.shared.targets
+            Task { @MainActor [weak self] in
+                let argSubstituted = SlashCommandService.shared.expand(command, arguments: args)
+                let final = await SlashCommandService.shared.expandShellSubstitutions(
+                    in: argSubstituted,
+                    targets: allTargets,
+                    scope: command.scope
+                )
+                guard let self, !self.closed else { return }
+                let turnID = ChatService.shared.send(
+                    message: final,
+                    displayContent: displayLabel,
+                    baseURL: url,
+                    modelName: modelName,
+                    targets: targets,
+                    sessionID: session.id
+                )
+                guard turnID != nil else {
+                    self.send(.busy)
+                    return
+                }
+                self.forwarder?.beginTurn()
+            }
+            return
+        }
+
         let turnID = ChatService.shared.send(
             message: p.text,
             baseURL: url,
-            modelName: ChatBackendEndpoint.modelIdentifier(),
+            modelName: modelName,
             targets: targets,
             sessionID: session.id
         )
@@ -210,6 +252,25 @@ final class CLIBridgeConnection {
             return
         }
         forwarder.beginTurn()
+    }
+
+    /// Mirrors ChatView's slashMatch: `/name args` where name resolves against
+    /// the session's registered slash commands.
+    private static func slashMatch(text: String, targetIDs: [UUID]) -> (SlashCommand, String)? {
+        guard text.hasPrefix("/"), !text.contains("\n") else { return nil }
+        let rest = String(text.dropFirst())
+        let name: String
+        let args: String
+        if let firstSpace = rest.firstIndex(where: { $0.isWhitespace }) {
+            name = String(rest[..<firstSpace])
+            args = String(rest[rest.index(after: firstSpace)...])
+        } else {
+            name = rest
+            args = ""
+        }
+        let candidates = SlashCommandService.shared.commands(forTargetIDs: targetIDs)
+        guard let command = candidates.first(where: { $0.slashName == name }) else { return nil }
+        return (command, args)
     }
 
     private func handleContinueTurn() {

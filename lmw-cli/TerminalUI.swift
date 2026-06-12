@@ -20,6 +20,13 @@ final class TerminalUI: @unchecked Sendable {
     let lines: AsyncStream<String>
     private let lineContinuation: AsyncStream<String>.Continuation
 
+    /// One slash-command candidate shown in the suggestion panel.
+    struct Suggestion {
+        let name: String
+        let argumentHint: String
+        let description: String
+    }
+
     private let lock = NSLock()
     private var buffer: [Character] = []
     private var cursor = 0
@@ -31,9 +38,14 @@ final class TerminalUI: @unchecked Sendable {
     private var parkedRowsFromTop = 0
     private var savedTermios: termios?
     private var winchSource: DispatchSourceSignal?
+    /// All registered slash commands; the visible subset is derived from the
+    /// current buffer on every redraw.
+    private var suggestionSource: [Suggestion] = []
+    private var suggestionHighlight = 0
 
     private static let prompt = "❯ "
     private static let promptWidth = 2
+    private static let maxVisibleSuggestions = 8
 
     init() {
         interactive = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
@@ -122,7 +134,43 @@ final class TerminalUI: @unchecked Sendable {
         defer { lock.unlock() }
         buffer = Array(text)
         cursor = buffer.count
+        suggestionHighlight = 0
         redrawLocked()
+    }
+
+    /// Register the slash commands available for completion (builtins + the
+    /// app-defined ones delivered in session_started).
+    func setSuggestionSource(_ suggestions: [Suggestion]) {
+        lock.lock()
+        defer { lock.unlock() }
+        suggestionSource = suggestions
+        suggestionHighlight = 0
+        redrawLocked()
+    }
+
+    // MARK: - Suggestions (lock held)
+
+    /// Visible candidates for the current buffer. Mirrors the app UI: shown
+    /// while typing `/name`; hidden once arguments begin after an exact match
+    /// (the user finished selecting and is typing arguments).
+    private func visibleSuggestionsLocked() -> [Suggestion] {
+        guard !suggestionSource.isEmpty, buffer.first == "/" else { return [] }
+        let text = String(buffer.dropFirst())
+        let name: String
+        let hasSpace: Bool
+        if let firstSpace = text.firstIndex(where: { $0.isWhitespace }) {
+            name = String(text[..<firstSpace])
+            hasSpace = true
+        } else {
+            name = text
+            hasSpace = false
+        }
+        if hasSpace, suggestionSource.contains(where: { $0.name == name }) {
+            return []
+        }
+        let query = name.lowercased()
+        let matches = suggestionSource.filter { query.isEmpty || $0.name.lowercased().hasPrefix(query) }
+        return Array(matches.prefix(Self.maxVisibleSuggestions))
     }
 
     // MARK: - Rendering (lock held)
@@ -159,9 +207,24 @@ final class TerminalUI: @unchecked Sendable {
             out += "│ \(row)\(String(repeating: " ", count: pad)) │\r\n"
         }
         out += "╰\(horizontal)╯\r\n"
+
+        let suggestions = visibleSuggestionsLocked()
+        if !suggestions.isEmpty {
+            suggestionHighlight = min(max(0, suggestionHighlight), suggestions.count - 1)
+            let nameColumn = suggestions.map { Self.displayWidth($0.name[...]) }.max() ?? 0
+            for (index, suggestion) in suggestions.enumerated() {
+                out += suggestionRowLocked(
+                    suggestion,
+                    nameColumn: nameColumn,
+                    highlighted: index == suggestionHighlight
+                )
+                out += "\r\n"
+            }
+        }
+
         out += "\u{1B}[2m\(truncatedStatusLocked())\u{1B}[0m"
 
-        totalRows = rows.count + 3
+        totalRows = rows.count + 3 + suggestions.count
         parkedRowsFromTop = 1 + cursorRow
         let up = (totalRows - 1) - parkedRowsFromTop
         if up > 0 {
@@ -169,6 +232,34 @@ final class TerminalUI: @unchecked Sendable {
         }
         out += "\u{1B}[\(2 + cursorCol + 1)G"
         return out
+    }
+
+    /// One suggestion panel row: ` /name <hint>  description`, truncated to
+    /// the terminal width; the highlighted row is drawn in inverse video.
+    private func suggestionRowLocked(_ suggestion: Suggestion, nameColumn: Int, highlighted: Bool) -> String {
+        let namePad = String(repeating: " ", count: max(0, nameColumn - Self.displayWidth(suggestion.name[...])))
+        var plain = "  /\(suggestion.name)\(namePad)"
+        if !suggestion.argumentHint.isEmpty {
+            plain += "  \(suggestion.argumentHint)"
+        }
+        if !suggestion.description.isEmpty {
+            plain += "  \(suggestion.description)"
+        }
+        var truncated = ""
+        var width = 0
+        for ch in plain {
+            let cw = Self.charWidth(ch)
+            if width + cw > termWidth {
+                break
+            }
+            truncated.append(ch)
+            width += cw
+        }
+        if highlighted {
+            let pad = String(repeating: " ", count: max(0, termWidth - width))
+            return "\u{1B}[7m\(truncated)\(pad)\u{1B}[0m"
+        }
+        return "\u{1B}[2m\(truncated)\u{1B}[0m"
     }
 
     /// Wrap prompt+buffer into rows of `contentWidth` display cells and locate
@@ -363,6 +454,8 @@ final class TerminalUI: @unchecked Sendable {
             switch byte {
             case 0x0D, 0x0A:
                 submit()
+            case 0x09: // Tab — complete the highlighted suggestion
+                completeSuggestion()
             case 0x7F, 0x08:
                 backspace()
             case 0x04: // Ctrl+D on an empty line = EOF
@@ -445,6 +538,10 @@ final class TerminalUI: @unchecked Sendable {
 
     private func handleCSI(final: UInt8, params: [UInt8]) {
         switch final {
+        case UInt8(ascii: "A"): // up — suggestion highlight only (no history)
+            moveSuggestionHighlight(by: -1)
+        case UInt8(ascii: "B"): // down
+            moveSuggestionHighlight(by: 1)
         case UInt8(ascii: "C"):
             moveCursor(by: 1)
         case UInt8(ascii: "D"):
@@ -504,7 +601,33 @@ final class TerminalUI: @unchecked Sendable {
         lock.lock()
         mutate(&buffer, &cursor)
         cursor = min(max(0, cursor), buffer.count)
+        suggestionHighlight = 0
         redrawLocked()
+        lock.unlock()
+    }
+
+    private func moveSuggestionHighlight(by delta: Int) {
+        lock.lock()
+        let count = visibleSuggestionsLocked().count
+        if count > 0 {
+            suggestionHighlight = ((suggestionHighlight + delta) % count + count) % count
+            redrawLocked()
+        }
+        lock.unlock()
+    }
+
+    /// Tab: put the highlighted command name into the buffer (with a trailing
+    /// space, ready for arguments) without submitting.
+    private func completeSuggestion() {
+        lock.lock()
+        let suggestions = visibleSuggestionsLocked()
+        if !suggestions.isEmpty {
+            let chosen = suggestions[min(suggestionHighlight, suggestions.count - 1)]
+            buffer = Array("/\(chosen.name) ")
+            cursor = buffer.count
+            suggestionHighlight = 0
+            redrawLocked()
+        }
         lock.unlock()
     }
 
@@ -531,9 +654,17 @@ final class TerminalUI: @unchecked Sendable {
 
     private func submit() {
         lock.lock()
-        let line = String(buffer)
+        var line = String(buffer)
+        // Enter with the suggestion panel open submits the highlighted command
+        // (same as the app UI). Once arguments are being typed the panel is
+        // already hidden and the raw line goes through.
+        let suggestions = visibleSuggestionsLocked()
+        if !suggestions.isEmpty, !line.contains(" ") {
+            line = "/\(suggestions[min(suggestionHighlight, suggestions.count - 1)].name)"
+        }
         buffer.removeAll()
         cursor = 0
+        suggestionHighlight = 0
         redrawLocked()
         lock.unlock()
         lineContinuation.yield(line)

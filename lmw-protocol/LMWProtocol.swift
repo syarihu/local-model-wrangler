@@ -203,11 +203,34 @@ public enum CLIServerMessage: Codable, Sendable {
         /// Empty = no registered target contains cwd (chat works, repo tools
         /// are not exposed to the LLM).
         public var targets: [String]
+        /// Slash commands defined in the app (global + project scope for the
+        /// matched targets). The client merges these into its suggestion list
+        /// and sends an invocation as a plain user_message — the bridge
+        /// expands it server-side. Optional for wire compatibility.
+        public var slashCommands: [SlashCommandInfo]?
 
-        public init(sessionId: UUID, mode: String, targets: [String]) {
+        public init(sessionId: UUID, mode: String, targets: [String], slashCommands: [SlashCommandInfo]?) {
             self.sessionId = sessionId
             self.mode = mode
             self.targets = targets
+            self.slashCommands = slashCommands
+        }
+    }
+
+    public struct SlashCommandInfo: Codable, Sendable {
+        /// Command name without the leading slash (may be namespaced, e.g.
+        /// `project:deploy`).
+        public var name: String
+        public var argumentHint: String?
+        public var description: String?
+        /// `global` / `project`
+        public var scope: String
+
+        public init(name: String, argumentHint: String?, description: String?, scope: String) {
+            self.name = name
+            self.argumentHint = argumentHint
+            self.description = description
+            self.scope = scope
         }
     }
 

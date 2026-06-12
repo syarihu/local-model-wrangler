@@ -47,7 +47,19 @@ actor Repl {
     private var sessionID: UUID?
     private var currentMode: String
     private var targetsLabel = ""
+    /// App-defined slash commands (from session_started); invocations are sent
+    /// as plain user_messages and expanded by the bridge.
+    private var serverCommandNames: Set<String> = []
     private var lastSigint: Date?
+
+    private static let builtinSuggestions: [TerminalUI.Suggestion] = [
+        .init(name: "help", argumentHint: "", description: "ヘルプを表示"),
+        .init(name: "clear", argumentHint: "", description: "新しいセッションを開始"),
+        .init(name: "mode", argumentHint: "<mode>", description: "モード変更（送信前のみ）"),
+        .init(name: "continue", argumentHint: "", description: "止まったターンの続行"),
+        .init(name: "cancel", argumentHint: "", description: "実行中ターンのキャンセル"),
+        .init(name: "quit", argumentHint: "", description: "終了")
+    ]
     /// Set when the user asked to quit; the event loop ending then exits 0
     /// instead of reporting a lost connection.
     private(set) var quitting = false
@@ -130,6 +142,15 @@ actor Repl {
             sessionID = p.sessionId
             currentMode = p.mode
             targetsLabel = p.targets.joined(separator: ", ")
+            let serverCommands = p.slashCommands ?? []
+            serverCommandNames = Set(serverCommands.map(\.name))
+            ui.setSuggestionSource(Self.builtinSuggestions + serverCommands.map {
+                .init(
+                    name: $0.name,
+                    argumentHint: $0.argumentHint ?? "",
+                    description: [$0.description, "(\($0.scope))"].compactMap { $0 }.joined(separator: " ")
+                )
+            })
             let targets = p.targets.isEmpty
                 ? ANSI.yellow("なし（このディレクトリは探索対象に未登録。リポジトリツールは無効）")
                 : p.targets.joined(separator: ", ")
@@ -301,7 +322,14 @@ actor Repl {
             transition(to: .streaming)
             await client.send(.continueTurn)
         default:
-            ui.emit(ANSI.red("不明なコマンド: /\(command)（/help で一覧）") + "\n")
+            // App-defined slash command: send the raw line; the bridge expands
+            // the body server-side (same pipeline as the app UI).
+            if serverCommandNames.contains(command), let sessionID {
+                transition(to: .streaming)
+                await client.send(.userMessage(.init(sessionId: sessionID, text: input)))
+            } else {
+                ui.emit(ANSI.red("不明なコマンド: /\(command)（/help で一覧）") + "\n")
+            }
         }
     }
 
