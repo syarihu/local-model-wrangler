@@ -90,11 +90,17 @@ class ExternalMCPService: ObservableObject {
         // Purge any OAuth tokens keyed to this id — a later re-add under the
         // same id (possibly pointing elsewhere) must not inherit them.
         MCPOAuthService.shared.signOut(id)
+        // Stop the live connection (and any stdio child) now rather than at the
+        // next command chat's setup().
+        MCPRegistry.shared.removeConnection(id)
     }
 
     func setEnabled(id: String, enabled: Bool) {
         guard let idx = config.servers.firstIndex(where: { $0.id == id }) else { return }
         config.servers[idx].enabled = enabled
         _ = save()
+        if !enabled {
+            MCPRegistry.shared.removeConnection(id)
+        }
     }
 }

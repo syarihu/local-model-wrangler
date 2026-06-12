@@ -122,6 +122,18 @@ final class MCPRegistry: ObservableObject {
         isInitialized = false
     }
 
+    /// Immediately tear down one connection when its server is deleted or
+    /// disabled — a stdio child must not keep running until the next command
+    /// chat happens to call `setup()`. Leaves the published `tools` untouched
+    /// (an in-flight turn's call just fails route lookup); the aggregate is
+    /// rebuilt on the next turn via `markDirty()`.
+    func removeConnection(_ serverID: String) {
+        markDirty()
+        guard let conn = connections.removeValue(forKey: serverID) else { return }
+        conn.disconnect()
+        fingerprints.removeValue(forKey: serverID)
+    }
+
     private enum ConnectionKind {
         case localHTTP
         case external(ExternalMCPServer)
