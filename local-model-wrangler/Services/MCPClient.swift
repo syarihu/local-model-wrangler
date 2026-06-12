@@ -316,20 +316,22 @@ final class HTTPMCPTransport: MCPTransport {
         }
 
         for try await byte in bytes {
-            guard byte == 0x0A else {
+            if byte == 0x0A {
+                var line = String(decoding: lineBuffer, as: UTF8.self)
+                lineBuffer.removeAll(keepingCapacity: true)
+                if line.hasSuffix("\r") { line.removeLast() }
+                if line.isEmpty {
+                    if let match = completedEvent() { return match }
+                } else if line.hasPrefix("data:") {
+                    var payload = String(line.dropFirst(5))
+                    if payload.hasPrefix(" ") { payload.removeFirst() }
+                    dataLines.append(payload)
+                }
+            } else {
                 lineBuffer.append(byte)
-                continue
             }
-            var line = String(decoding: lineBuffer, as: UTF8.self)
-            lineBuffer.removeAll(keepingCapacity: true)
-            if line.hasSuffix("\r") { line.removeLast() }
-            if line.isEmpty {
-                if let match = completedEvent() { return match }
-            } else if line.hasPrefix("data:") {
-                var payload = String(line.dropFirst(5))
-                if payload.hasPrefix(" ") { payload.removeFirst() }
-                dataLines.append(payload)
-            }
+            // Per-byte (not per-line): a server dripping bytes without ever
+            // sending a newline would otherwise dodge the deadline.
             if Date() >= deadline { throw MCPError.noResponse }
         }
         // Stream closed without a trailing blank line; check the final event.
