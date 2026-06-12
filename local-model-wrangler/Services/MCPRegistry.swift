@@ -66,6 +66,13 @@ final class MCPRegistry: ObservableObject {
     /// Serialized config each connection was built from, so `setup()` can detect
     /// edits to an existing server id and rebuild its transport.
     private var fingerprints: [String: String] = [:]
+    /// Bumped by `markDirty()`. `setup()` suspends on `connect()`, and the main
+    /// actor re-enters during that await — a config change landing there must not
+    /// be clobbered when the stale setup resumes and writes its results back.
+    private var dirtyGeneration = 0
+    /// Coalesces concurrent `setup()` callers onto one run so two turns can't
+    /// interleave and double-spawn transports for the same server.
+    private var setupTask: Task<Void, Never>?
     /// advertised tool name -> owning connection + the server's original tool name.
     private var routes: [String: (connectionID: String, originalName: String)] = [:]
 
@@ -85,6 +92,18 @@ final class MCPRegistry: ObservableObject {
     /// set is resolved ONCE and frozen for the session. Connecting more servers mid
     /// session would grow `tools[]` and break llama.cpp's prefix cache.
     func setup() async {
+        if let inflight = setupTask {
+            await inflight.value
+            return
+        }
+        let task = Task { await performSetup() }
+        setupTask = task
+        await task.value
+        setupTask = nil
+    }
+
+    private func performSetup() async {
+        let generation = dirtyGeneration
         let specs = desiredConnections()
         let desiredIDs = Set(specs.map(\.id))
 
@@ -107,6 +126,15 @@ final class MCPRegistry: ObservableObject {
             connections[spec.id]?.disconnect()
             let conn = MCPConnection(id: spec.id, name: spec.name, transport: makeTransport(spec.kind))
             await conn.connect()
+            // The config changed while we were connecting (markDirty /
+            // removeConnection ran during the await). Registering this
+            // connection would resurrect a possibly deleted server, and
+            // finishing up would clobber the dirty flag — abandon, and let the
+            // next turn's setup() rebuild from the fresh config.
+            guard generation == dirtyGeneration else {
+                conn.disconnect()
+                return
+            }
             connections[spec.id] = conn
             fingerprints[spec.id] = fingerprint
         }
@@ -120,6 +148,7 @@ final class MCPRegistry: ObservableObject {
     /// turn (intentionally not mid-stream, to protect the prompt cache).
     func markDirty() {
         isInitialized = false
+        dirtyGeneration += 1
     }
 
     /// Immediately tear down one connection when its server is deleted or
