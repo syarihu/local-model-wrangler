@@ -60,6 +60,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // worktrees as children and cleaning up removed ones.
         WorktreeRegistrarService.shared.start()
 
+        // Unix-domain-socket bridge for the `lmw` terminal client. The CLI is
+        // a thin front-end; the agent loop keeps running in this process.
+        CLIBridgeServer.shared.start()
+
         setupSignalHandler()
     }
 
@@ -67,6 +71,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Reliably terminate child processes before the app disappears. Each
         // subsystem gets a 1.5s budget so the total stays within 5s (macOS's
         // applicationWillTerminate timeout is roughly 5-10s).
+        // Close CLI clients first (best-effort session_closed) so they see a
+        // clean shutdown instead of a bare EOF mid-turn.
+        CLIBridgeServer.shared.stop()
         IndexJanitorService.shared.stop()
         GitBranchService.shared.stop()
         WorktreeRegistrarService.shared.stop()

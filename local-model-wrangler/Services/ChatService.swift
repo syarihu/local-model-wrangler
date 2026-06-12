@@ -58,8 +58,11 @@ class ChatService: ObservableObject {
             }
     }
 
+    /// `select: false` creates the session without making it the app UI's
+    /// current selection — used by the CLI bridge so a terminal-initiated
+    /// session doesn't yank the chat window away from what the user is viewing.
     @discardableResult
-    func newSession(mode: SessionMode? = nil) -> UUID {
+    func newSession(mode: SessionMode? = nil, select: Bool = true) -> UUID {
         // If a mode is passed explicitly, use it; otherwise snapshot the default
         // from AppSettings **only at this moment**. Never read
         // `defaultSessionMode` directly from `runConversation` or `ChatView`: if
@@ -76,7 +79,9 @@ class ChatService: ObservableObject {
             mode: resolvedMode
         )
         sessions.insert(session, at: 0)
-        currentSessionID = session.id
+        if select {
+            currentSessionID = session.id
+        }
         return session.id
     }
 
@@ -109,7 +114,10 @@ class ChatService: ObservableObject {
         session.targetIDs.removeAll()
     }
 
-    func cancelStreaming() {
+    /// `sessionID` is only used to release a pending approval; it defaults to
+    /// the app UI's current selection. The CLI bridge passes its own session
+    /// (and only calls this while its own turn is the one streaming).
+    func cancelStreaming(sessionID: UUID? = nil) {
         streamTask?.cancel()
         streamTask = nil
         // If a new turn starts while the old one is still running asynchronously,
@@ -121,7 +129,7 @@ class ChatService: ObservableObject {
         // If a mutating tool was running, a Task suspended on the approval panel
         // is left behind, so release it as a denial (Task.cancel should fire
         // onCancel, but do it explicitly to be safe).
-        if let sid = currentSessionID {
+        if let sid = sessionID ?? currentSessionID {
             WriteApprovalService.shared.cancelPending(sessionID: sid)
         }
     }
@@ -135,15 +143,19 @@ class ChatService: ObservableObject {
         Self.sseSession.invalidateAndCancel()
     }
 
+    /// `sessionID` defaults to the app UI's current selection. The CLI bridge
+    /// passes its own session explicitly so a terminal turn is independent of
+    /// what the app window has selected.
     @discardableResult
     func send(
         message: String,
         displayContent: String? = nil,
         baseURL: URL,
         modelName: String,
-        targets: [ExplorationTarget]
+        targets: [ExplorationTarget],
+        sessionID: UUID? = nil
     ) -> UUID? {
-        guard let sessionID = currentSessionID, !isStreaming else { return nil }
+        guard let sessionID = sessionID ?? currentSessionID, !isStreaming else { return nil }
 
         appendUserMessage(sessionID: sessionID, content: message, displayContent: displayContent)
         let turnID = startTurn(sessionID: sessionID)
@@ -169,8 +181,13 @@ class ChatService: ObservableObject {
     }
 
     @discardableResult
-    func continueConversation(baseURL: URL, modelName: String, targets: [ExplorationTarget]) -> UUID? {
-        guard let sessionID = currentSessionID, !isStreaming else { return nil }
+    func continueConversation(
+        baseURL: URL,
+        modelName: String,
+        targets: [ExplorationTarget],
+        sessionID: UUID? = nil
+    ) -> UUID? {
+        guard let sessionID = sessionID ?? currentSessionID, !isStreaming else { return nil }
 
         let turnID = startTurn(sessionID: sessionID)
 

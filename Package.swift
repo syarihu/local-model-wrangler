@@ -7,7 +7,8 @@ let package = Package(
         .macOS(.v15)
     ],
     products: [
-        .executable(name: "local-model-wrangler", targets: ["local-model-wrangler"])
+        .executable(name: "local-model-wrangler", targets: ["local-model-wrangler"]),
+        .executable(name: "lmw", targets: ["lmw"])
     ],
     dependencies: [
         .package(url: "https://github.com/jpsim/Yams.git", from: "6.0.0")
@@ -16,9 +17,25 @@ let package = Package(
         .executableTarget(
             name: "local-model-wrangler",
             dependencies: [
-                "Yams"
+                "Yams",
+                "LMWProtocol"
             ],
             path: "local-model-wrangler"
+        ),
+        // Wire protocol shared between the app-side CLI bridge and the lmw
+        // executable. Pure Codable message types + NDJSON framing helpers.
+        .target(
+            name: "LMWProtocol",
+            path: "lmw-protocol"
+        ),
+        // Terminal front-end. Thin client: connects to the app's Unix domain
+        // socket and renders the chat; the agent loop itself runs in the app.
+        .executableTarget(
+            name: "lmw",
+            dependencies: [
+                "LMWProtocol"
+            ],
+            path: "lmw-cli"
         )
     ]
 )

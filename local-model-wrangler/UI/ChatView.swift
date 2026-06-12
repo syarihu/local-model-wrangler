@@ -1000,33 +1000,18 @@ struct ChatView: View {
         }
     }
 
+    /// Endpoint/model resolution lives in ChatBackendEndpoint, shared with the
+    /// CLI bridge so both front-ends drive ChatService identically.
     private func activeServerURL() -> URL? {
-        guard processManager.status == .running else { return nil }
-        return URL(string: "http://127.0.0.1:\(serverPort())/v1/chat/completions")
-    }
-
-    /// In-app chat connects directly to the backend (llama-server / mlx_lm.server) as OpenAI
-    /// compatible. It does not go through the MLX Proxy (8888), which is Anthropic compatible
-    /// (/v1/messages).
-    private func serverPort() -> Int {
-        8080
+        ChatBackendEndpoint.activeServerURL()
     }
 
     private func serverEndpoint() -> String {
-        "127.0.0.1:\(serverPort())"
+        ChatBackendEndpoint.serverEndpoint
     }
 
-    /// mlx_lm.server requires an identifier matching the --model argument given at startup, so
-    /// prefer hfRepo or modelPath.
     private func modelIdentifier() -> String {
-        guard let model = configService.selectedModel() else { return "default" }
-        if let hfRepo = model.hfRepo, !hfRepo.isEmpty {
-            return hfRepo
-        }
-        if let modelPath = model.modelPath, !modelPath.isEmpty {
-            return PathResolver.expandTilde(modelPath)
-        }
-        return model.id
+        ChatBackendEndpoint.modelIdentifier()
     }
 }
 
