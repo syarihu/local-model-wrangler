@@ -50,7 +50,12 @@ do {
     exit(1)
 }
 
-let repl = Repl(client: client, initialMode: requestedMode)
+/// Claude-code-style UI: input box pinned at the bottom, output stacks above.
+/// Falls back to plain line I/O when stdin/stdout is not a TTY (pipes, tests).
+let ui = TerminalUI()
+ui.start()
+
+let repl = Repl(client: client, ui: ui, initialMode: requestedMode)
 
 // Ctrl+C is a REPL action (cancel turn / double-tap quit), not process kill.
 signal(SIGINT, SIG_IGN)
@@ -60,16 +65,6 @@ sigintSource.setEventHandler {
 }
 
 sigintSource.resume()
-
-/// stdin lines on a dedicated thread; readLine blocks.
-let inputLines = AsyncStream<String> { continuation in
-    Thread {
-        while let line = readLine(strippingNewline: true) {
-            continuation.yield(line)
-        }
-        continuation.finish()
-    }.start()
-}
 
 /// Top-level storage is MainActor-isolated and can't host a mutating async
 /// iterator, so the loop body lives in a function with local state.
@@ -84,17 +79,19 @@ func runREPL() async -> Int32 {
     var eventIterator = client.events.makeAsyncIterator()
     while await !repl.hasSession {
         guard let event = await eventIterator.next() else {
+            ui.shutdown()
             fputs("\n接続が終了しました（アプリが終了した可能性があります）\n", stderr)
             return 1
         }
         await repl.handle(event)
         if await repl.quitting {
+            ui.shutdown()
             return 1
         }
     }
 
     let inputTask = Task {
-        for await line in inputLines {
+        for await line in ui.lines {
             await repl.handleInput(line)
             if await repl.quitting {
                 break
@@ -114,6 +111,7 @@ func runREPL() async -> Int32 {
 
     inputTask.cancel()
     client.close()
+    ui.shutdown()
 
     if await repl.quitting {
         return 0
