@@ -79,6 +79,19 @@ final class MCPOAuthService: ObservableObject {
         "mcp_oauth_\(serverID)"
     }
 
+    /// RFC 8707 canonical resource URI (MCP Authorization 2025-06-18): lowercase
+    /// scheme/host, no fragment, and a bare origin instead of a lone trailing
+    /// slash. Used for the `resource` parameter and for token matching, so the
+    /// same endpoint typed differently doesn't fracture into distinct resources.
+    static func canonicalResource(_ urlString: String) -> String {
+        guard var components = URLComponents(string: urlString) else { return urlString }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        components.fragment = nil
+        if components.path == "/" { components.path = "" }
+        return components.string ?? urlString
+    }
+
     func authState(_ serverID: String) -> MCPAuthState {
         if let override = states[serverID] { return override }
         return KeychainService.has(account: account(serverID)) ? .authenticated : .unauthenticated
@@ -159,7 +172,7 @@ final class MCPOAuthService: ObservableObject {
         // spurious reauth on mere reordering. An empty config means "whatever
         // the server granted", so any stored grant passes — too-narrow tokens
         // then surface through the normal 401 path.
-        guard tokens.resource == server.url,
+        guard tokens.resource == Self.canonicalResource(server.url),
               manualClientID.isEmpty || manualClientID == tokens.clientID,
               server.oauthScopes.isEmpty || Set(server.oauthScopes) == Set(tokens.scopes)
         else {
@@ -232,7 +245,7 @@ final class MCPOAuthService: ObservableObject {
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "state", value: state),
             // RFC 8707: bind the token to this MCP resource.
-            .init(name: "resource", value: server.url)
+            .init(name: "resource", value: Self.canonicalResource(server.url))
         ]
         if !scopes.isEmpty {
             query.append(.init(name: "scope", value: scopes.joined(separator: " ")))
@@ -261,9 +274,9 @@ final class MCPOAuthService: ObservableObject {
             clientSecret: clientSecret,
             tokenEndpoint: endpoints.tokenEndpoint,
             scopes: scopes,
-            resource: server.url
+            resource: Self.canonicalResource(server.url)
         )
-        tokens.resource = server.url
+        tokens.resource = Self.canonicalResource(server.url)
         saveTokens(tokens, serverID: server.id)
         bumpAuthGeneration(server.id)
     }
@@ -398,6 +411,10 @@ final class MCPOAuthService: ObservableObject {
 
     private func refresh(_ tokens: OAuthTokenSet, serverID: String) async -> OAuthTokenSet? {
         guard let refreshToken = tokens.refreshToken else { return nil }
+        // A signOut / re-auth landing while postForm is in flight must win:
+        // saving the refreshed token afterwards would resurrect credentials the
+        // user just revoked. Snapshot the generation and verify before saving.
+        let generation = authGeneration(serverID)
         var form: [String: String] = [
             "grant_type": "refresh_token",
             "refresh_token": refreshToken,
@@ -412,6 +429,7 @@ final class MCPOAuthService: ObservableObject {
         else {
             return nil
         }
+        guard generation == authGeneration(serverID) else { return nil }
         let updated = OAuthTokenSet(
             accessToken: accessToken,
             // Per OAuth, a refresh response may rotate the refresh token.
