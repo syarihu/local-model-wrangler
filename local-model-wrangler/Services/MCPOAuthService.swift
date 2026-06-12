@@ -114,6 +114,11 @@ final class MCPOAuthService: ObservableObject {
 
     private func bumpAuthGeneration(_ serverID: String) {
         authGenerations[serverID, default: 0] += 1
+        // The generation only matters once setup() re-resolves connections, and
+        // setup() is gated behind !isInitialized — without this the bumped
+        // fingerprint would never be re-evaluated. Takes effect on the next chat
+        // turn; never mid-stream.
+        MCPRegistry.shared.markDirty()
     }
 
     // MARK: - Token access (used by the transport)
@@ -124,7 +129,7 @@ final class MCPOAuthService: ObservableObject {
         guard var tokens = matchedTokens(for: server) else { return nil }
         if let expiry = tokens.expiresAt, expiry.timeIntervalSinceNow < 60 {
             guard let refreshed = await coalescedRefresh(tokens, serverID: server.id) else {
-                states[server.id] = .needsReauth
+                markNeedsReauth(server.id)
                 return nil
             }
             tokens = refreshed
@@ -137,7 +142,7 @@ final class MCPOAuthService: ObservableObject {
         guard let tokens = matchedTokens(for: server),
               let refreshed = await coalescedRefresh(tokens, serverID: server.id)
         else {
-            states[server.id] = .needsReauth
+            markNeedsReauth(server.id)
             return nil
         }
         return refreshed.accessToken
@@ -150,11 +155,15 @@ final class MCPOAuthService: ObservableObject {
     private func matchedTokens(for server: ExternalMCPServer) -> OAuthTokenSet? {
         guard let tokens = loadTokens(server.id) else { return nil }
         let manualClientID = server.oauthClientID ?? ""
+        // Scopes are an unordered set in OAuth; comparing arrays would force a
+        // spurious reauth on mere reordering. An empty config means "whatever
+        // the server granted", so any stored grant passes — too-narrow tokens
+        // then surface through the normal 401 path.
         guard tokens.resource == server.url,
               manualClientID.isEmpty || manualClientID == tokens.clientID,
-              server.oauthScopes.isEmpty || server.oauthScopes == tokens.scopes
+              server.oauthScopes.isEmpty || Set(server.oauthScopes) == Set(tokens.scopes)
         else {
-            states[server.id] = .needsReauth
+            markNeedsReauth(server.id)
             return nil
         }
         return tokens
@@ -251,7 +260,8 @@ final class MCPOAuthService: ObservableObject {
             clientID: clientID,
             clientSecret: clientSecret,
             tokenEndpoint: endpoints.tokenEndpoint,
-            scopes: scopes
+            scopes: scopes,
+            resource: server.url
         )
         tokens.resource = server.url
         saveTokens(tokens, serverID: server.id)
@@ -356,14 +366,18 @@ final class MCPOAuthService: ObservableObject {
         clientID: String,
         clientSecret: String?,
         tokenEndpoint: String,
-        scopes: [String]
+        scopes: [String],
+        resource: String
     ) async throws -> OAuthTokenSet {
         var form: [String: String] = [
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": redirectURI,
             "client_id": clientID,
-            "code_verifier": verifier
+            "code_verifier": verifier,
+            // RFC 8707: MCP Authorization requires the resource indicator on the
+            // token request as well, not just the authorization request.
+            "resource": resource
         ]
         if let clientSecret { form["client_secret"] = clientSecret }
 
@@ -390,6 +404,8 @@ final class MCPOAuthService: ObservableObject {
             "client_id": tokens.clientID
         ]
         if let secret = tokens.clientSecret { form["client_secret"] = secret }
+        // RFC 8707: keep the token bound to the same MCP resource on refresh.
+        if let resource = tokens.resource { form["resource"] = resource }
 
         guard let json = try? await postForm(tokens.tokenEndpoint, form: form),
               let accessToken = json["access_token"] as? String
