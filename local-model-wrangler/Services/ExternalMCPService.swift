@@ -67,6 +67,10 @@ class ExternalMCPService: ObservableObject {
             lastError = "ID '\(server.id)' の外部 MCP は既に存在します"
             return
         }
+        guard server.id != MCPRegistry.localHTTPID else {
+            lastError = "ID '\(server.id)' は予約されています"
+            return
+        }
         config.servers.append(server)
         _ = save()
     }
@@ -83,6 +87,9 @@ class ExternalMCPService: ObservableObject {
     func delete(id: String) {
         config.servers.removeAll { $0.id == id }
         _ = save()
+        // Purge any OAuth tokens keyed to this id — a later re-add under the
+        // same id (possibly pointing elsewhere) must not inherit them.
+        MCPOAuthService.shared.signOut(id)
     }
 
     func setEnabled(id: String, enabled: Bool) {

@@ -13,6 +13,10 @@ struct OAuthTokenSet: Codable {
     var clientID: String
     var clientSecret: String?
     var scopes: [String]
+    /// MCP server URL the token was issued for. Tokens are keyed by serverID in
+    /// the Keychain, so without this a URL edit under the same id would send the
+    /// old token to the new endpoint.
+    var resource: String?
 }
 
 /// UI-facing authorization state for an external MCP server.
@@ -40,6 +44,12 @@ final class MCPOAuthService: ObservableObject {
     /// must share one refresh — racing a rotating refresh token invalidates it and
     /// would flag `.needsReauth` spuriously.
     private var refreshTasks: [String: Task<OAuthTokenSet?, Never>] = [:]
+
+    /// Bumped on every auth lifecycle change (authorize / signOut / needsReauth).
+    /// `MCPRegistry` folds this into its connection fingerprint so the next
+    /// `setup()` rebuilds the transport (and drops its `Mcp-Session-Id`) instead
+    /// of keeping a session that outlives the credentials.
+    private var authGenerations: [String: Int] = [:]
 
     private static let clientName = "Local Model Wrangler"
 
@@ -89,22 +99,32 @@ final class MCPOAuthService: ObservableObject {
     func signOut(_ serverID: String) {
         KeychainService.delete(account: account(serverID))
         states[serverID] = .unauthenticated
+        bumpAuthGeneration(serverID)
     }
 
     /// Called by the transport on a 401 it couldn't refresh past.
     func markNeedsReauth(_ serverID: String) {
         states[serverID] = .needsReauth
+        bumpAuthGeneration(serverID)
+    }
+
+    func authGeneration(_ serverID: String) -> Int {
+        authGenerations[serverID] ?? 0
+    }
+
+    private func bumpAuthGeneration(_ serverID: String) {
+        authGenerations[serverID, default: 0] += 1
     }
 
     // MARK: - Token access (used by the transport)
 
     /// Returns a usable access token, refreshing if expired. nil means the user
     /// needs to (re)authorize.
-    func validAccessToken(serverID: String) async -> String? {
-        guard var tokens = loadTokens(serverID) else { return nil }
+    func validAccessToken(for server: ExternalMCPServer) async -> String? {
+        guard var tokens = matchedTokens(for: server) else { return nil }
         if let expiry = tokens.expiresAt, expiry.timeIntervalSinceNow < 60 {
-            guard let refreshed = await coalescedRefresh(tokens, serverID: serverID) else {
-                states[serverID] = .needsReauth
+            guard let refreshed = await coalescedRefresh(tokens, serverID: server.id) else {
+                states[server.id] = .needsReauth
                 return nil
             }
             tokens = refreshed
@@ -113,14 +133,31 @@ final class MCPOAuthService: ObservableObject {
     }
 
     /// Force a refresh (after a hard 401). nil marks the server as needing reauth.
-    func forceRefreshToken(serverID: String) async -> String? {
-        guard let tokens = loadTokens(serverID),
-              let refreshed = await coalescedRefresh(tokens, serverID: serverID)
+    func forceRefreshToken(for server: ExternalMCPServer) async -> String? {
+        guard let tokens = matchedTokens(for: server),
+              let refreshed = await coalescedRefresh(tokens, serverID: server.id)
         else {
-            states[serverID] = .needsReauth
+            states[server.id] = .needsReauth
             return nil
         }
         return refreshed.accessToken
+    }
+
+    /// Stored tokens are keyed only by serverID, so verify they were actually
+    /// issued for this server's current URL / client / scopes before use — a
+    /// token granted to one endpoint must never be sent to an edited one, and a
+    /// token from an old client registration can't refresh under a new client_id.
+    private func matchedTokens(for server: ExternalMCPServer) -> OAuthTokenSet? {
+        guard let tokens = loadTokens(server.id) else { return nil }
+        let manualClientID = server.oauthClientID ?? ""
+        guard tokens.resource == server.url,
+              manualClientID.isEmpty || manualClientID == tokens.clientID,
+              server.oauthScopes.isEmpty || server.oauthScopes == tokens.scopes
+        else {
+            states[server.id] = .needsReauth
+            return nil
+        }
+        return tokens
     }
 
     /// Share one in-flight refresh per server; late callers await the same task
@@ -207,7 +244,7 @@ final class MCPOAuthService: ObservableObject {
         guard params["state"] == state else { throw OAuthError.stateMismatch }
         guard let code = params["code"] else { throw OAuthError.authorizationDenied("code がありません") }
 
-        let tokens = try await exchangeCode(
+        var tokens = try await exchangeCode(
             code: code,
             redirectURI: redirectURI,
             verifier: verifier,
@@ -216,7 +253,9 @@ final class MCPOAuthService: ObservableObject {
             tokenEndpoint: endpoints.tokenEndpoint,
             scopes: scopes
         )
+        tokens.resource = server.url
         saveTokens(tokens, serverID: server.id)
+        bumpAuthGeneration(server.id)
     }
 
     // MARK: - Discovery
@@ -365,7 +404,8 @@ final class MCPOAuthService: ObservableObject {
             tokenEndpoint: tokens.tokenEndpoint,
             clientID: tokens.clientID,
             clientSecret: tokens.clientSecret,
-            scopes: tokens.scopes
+            scopes: tokens.scopes,
+            resource: tokens.resource
         )
         saveTokens(updated, serverID: serverID)
         return updated
@@ -452,24 +492,26 @@ final class MCPOAuthService: ObservableObject {
 /// `Authorization` header.
 @MainActor
 final class OAuthMCPAuthProvider: MCPAuthProvider {
-    private let serverID: String
+    /// Snapshot of the server config this transport was built for. Token lookups
+    /// validate against it, so a config edit can't reuse mismatched credentials.
+    private let server: ExternalMCPServer
 
-    init(serverID: String) {
-        self.serverID = serverID
+    init(server: ExternalMCPServer) {
+        self.server = server
     }
 
     func authorizationHeader() async -> String? {
-        guard let token = await MCPOAuthService.shared.validAccessToken(serverID: serverID) else { return nil }
+        guard let token = await MCPOAuthService.shared.validAccessToken(for: server) else { return nil }
         return "Bearer \(token)"
     }
 
     func refreshedAuthorizationHeader() async -> String? {
-        guard let token = await MCPOAuthService.shared.forceRefreshToken(serverID: serverID) else { return nil }
+        guard let token = await MCPOAuthService.shared.forceRefreshToken(for: server) else { return nil }
         return "Bearer \(token)"
     }
 
     func onUnauthorized() {
-        MCPOAuthService.shared.markNeedsReauth(serverID)
+        MCPOAuthService.shared.markNeedsReauth(server.id)
     }
 }
 

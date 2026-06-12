@@ -72,7 +72,8 @@ final class MCPRegistry: ObservableObject {
     private let externalService = ExternalMCPService.shared
 
     /// Legacy single local HTTP MCP endpoint, kept so existing setups keep working.
-    private static let localHTTPID = "__local_http__"
+    /// Exposed so external-server validation can reject this reserved id.
+    static let localHTTPID = "__local_http__"
     private let localHTTPEndpoint = URL(string: "http://127.0.0.1:9000/mcp")!
 
     // MARK: - Setup
@@ -134,7 +135,14 @@ final class MCPRegistry: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             guard let data = try? encoder.encode(server) else { return server.id }
-            return String(decoding: data, as: UTF8.self)
+            var fingerprint = String(decoding: data, as: UTF8.self)
+            if server.authMode == .oauth {
+                // Fold in the auth generation so signOut / re-auth rebuilds the
+                // transport — an `Mcp-Session-Id` must not outlive the credentials
+                // it was established with.
+                fingerprint += "#auth-gen:\(MCPOAuthService.shared.authGeneration(server.id))"
+            }
+            return fingerprint
         }
     }
 
@@ -166,7 +174,7 @@ final class MCPRegistry: ObservableObject {
                 case .oauth:
                     return HTTPMCPTransport(
                         endpoint: url,
-                        authProvider: OAuthMCPAuthProvider(serverID: server.id)
+                        authProvider: OAuthMCPAuthProvider(server: server)
                     )
                 case .staticHeaders:
                     return HTTPMCPTransport(endpoint: url, extraHeaders: server.headers)
