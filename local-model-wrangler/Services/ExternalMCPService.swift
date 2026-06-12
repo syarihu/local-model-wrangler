@@ -61,6 +61,12 @@ class ExternalMCPService: ObservableObject {
     // MARK: - CRUD
 
     func add(_ server: ExternalMCPServer) {
+        // IDs key the registry connection, tool routes, and the OAuth Keychain
+        // account; a duplicate would silently shadow the existing entry.
+        guard !config.servers.contains(where: { $0.id == server.id }) else {
+            lastError = "ID '\(server.id)' の外部 MCP は既に存在します"
+            return
+        }
         config.servers.append(server)
         _ = save()
     }

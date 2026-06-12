@@ -1913,6 +1913,7 @@ private struct ExternalMCPEditSheet: View {
 
     private var canSave: Bool {
         guard !id.isEmpty, !name.isEmpty else { return false }
+        if isAddMode, service.config.servers.contains(where: { $0.id == id }) { return false }
         switch transportKind {
         case .http: return !url.isEmpty
         case .stdio: return !command.isEmpty
