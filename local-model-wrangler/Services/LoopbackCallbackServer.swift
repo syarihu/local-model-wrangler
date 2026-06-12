@@ -15,6 +15,9 @@ final class LoopbackCallbackServer: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<[String: String], Error>?
     private var finished = false
+    /// Result that arrived before `waitForCallback()` installed its continuation
+    /// (the browser redirect can land first), buffered for the late waiter.
+    private var pendingResult: Result<[String: String], Error>?
     private var startContinuation: CheckedContinuation<Int, Error>?
 
     enum CallbackError: Error, LocalizedError {
@@ -83,6 +86,12 @@ final class LoopbackCallbackServer: @unchecked Sendable {
         defer { listener.cancel() }
         return try await withCheckedThrowingContinuation { cont in
             lock.lock()
+            if let buffered = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                Self.resume(cont, with: buffered)
+                return
+            }
             if finished {
                 lock.unlock()
                 cont.resume(throwing: CallbackError.timedOut)
@@ -127,18 +136,28 @@ final class LoopbackCallbackServer: @unchecked Sendable {
         }
     }
 
-    /// Deliver the result exactly once.
+    /// Deliver the result exactly once. With no waiter installed yet, buffer it
+    /// instead of dropping it.
     private func complete(_ result: Result<[String: String], Error>) {
         lock.lock()
         guard !finished else { lock.unlock(); return }
         finished = true
         let cont = continuation
         continuation = nil
+        if cont == nil { pendingResult = result }
         lock.unlock()
 
+        guard let cont else { return }
+        Self.resume(cont, with: result)
+    }
+
+    private static func resume(
+        _ cont: CheckedContinuation<[String: String], Error>,
+        with result: Result<[String: String], Error>
+    ) {
         switch result {
-        case let .success(value): cont?.resume(returning: value)
-        case let .failure(error): cont?.resume(throwing: error)
+        case let .success(value): cont.resume(returning: value)
+        case let .failure(error): cont.resume(throwing: error)
         }
     }
 

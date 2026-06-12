@@ -36,6 +36,11 @@ final class MCPOAuthService: ObservableObject {
     /// absent, state is derived from Keychain presence.
     @Published private(set) var states: [String: MCPAuthState] = [:]
 
+    /// In-flight refresh per server. Parallel tool calls hitting an expired token
+    /// must share one refresh — racing a rotating refresh token invalidates it and
+    /// would flag `.needsReauth` spuriously.
+    private var refreshTasks: [String: Task<OAuthTokenSet?, Never>] = [:]
+
     private static let clientName = "Local Model Wrangler"
 
     enum OAuthError: Error, LocalizedError {
@@ -98,7 +103,7 @@ final class MCPOAuthService: ObservableObject {
     func validAccessToken(serverID: String) async -> String? {
         guard var tokens = loadTokens(serverID) else { return nil }
         if let expiry = tokens.expiresAt, expiry.timeIntervalSinceNow < 60 {
-            guard let refreshed = await refresh(tokens, serverID: serverID) else {
+            guard let refreshed = await coalescedRefresh(tokens, serverID: serverID) else {
                 states[serverID] = .needsReauth
                 return nil
             }
@@ -110,12 +115,25 @@ final class MCPOAuthService: ObservableObject {
     /// Force a refresh (after a hard 401). nil marks the server as needing reauth.
     func forceRefreshToken(serverID: String) async -> String? {
         guard let tokens = loadTokens(serverID),
-              let refreshed = await refresh(tokens, serverID: serverID)
+              let refreshed = await coalescedRefresh(tokens, serverID: serverID)
         else {
             states[serverID] = .needsReauth
             return nil
         }
         return refreshed.accessToken
+    }
+
+    /// Share one in-flight refresh per server; late callers await the same task
+    /// instead of issuing a competing request with the same refresh token.
+    private func coalescedRefresh(_ tokens: OAuthTokenSet, serverID: String) async -> OAuthTokenSet? {
+        if let inflight = refreshTasks[serverID] {
+            return await inflight.value
+        }
+        let task = Task { await self.refresh(tokens, serverID: serverID) }
+        refreshTasks[serverID] = task
+        let result = await task.value
+        refreshTasks[serverID] = nil
+        return result
     }
 
     // MARK: - Authorize
