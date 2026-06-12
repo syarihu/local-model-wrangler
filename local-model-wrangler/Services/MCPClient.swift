@@ -154,10 +154,20 @@ final class HTTPMCPTransport: MCPTransport {
     private var sessionID: String?
     private var requestID: Int = 0
 
+    /// Transport-owned session (not `.shared`) so `shutdown()` can cancel
+    /// in-flight requests — after a delete/disable, a result from an already
+    /// started call must not flow into the current turn.
+    private let urlSession = URLSession(configuration: .default)
+
     /// Wall-clock cap on waiting for the matching SSE response event. URLSession's
     /// own timeout only covers idle gaps — a server streaming unrelated
     /// notifications forever would never trip it.
     private static let responseTimeout: TimeInterval = 60
+
+    /// Cap on a finite (non-SSE) response body. JSON-RPC envelopes are small;
+    /// anything near this is a misbehaving server, and unbounded reads would
+    /// both hang the turn and balloon memory.
+    private static let maxBodyBytes = 4 * 1024 * 1024
 
     init(endpoint: URL, extraHeaders: [String: String] = [:], authProvider: MCPAuthProvider? = nil) {
         self.endpoint = endpoint
@@ -210,6 +220,9 @@ final class HTTPMCPTransport: MCPTransport {
 
     func shutdown() {
         sessionID = nil
+        // Terminal: the registry always builds a fresh transport to reconnect,
+        // so killing the session (and its in-flight requests) is safe.
+        urlSession.invalidateAndCancel()
     }
 
     func terminateSync(timeout _: TimeInterval) {
@@ -268,16 +281,24 @@ final class HTTPMCPTransport: MCPTransport {
         }
         request.httpBody = payload
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await urlSession.bytes(for: request)
         let http = response as? HTTPURLResponse
         let isEventStream = (http?.value(forHTTPHeaderField: "Content-Type") ?? "")
             .contains("text/event-stream")
         let isSuccess = (200 ... 299).contains(http?.statusCode ?? 0)
 
         guard isEventStream, isSuccess else {
+            // Finite bodies get the same wall-clock guard as SSE — a dripping
+            // JSON or error body resets URLSession's idle timeout forever — plus
+            // a size cap so a misbehaving server can't balloon memory.
+            let deadline = Date().addingTimeInterval(Self.responseTimeout)
             var data = Data()
             for try await byte in bytes {
                 data.append(byte)
+                if data.count > Self.maxBodyBytes {
+                    throw MCPError.rpcError(code: -1, message: "MCP応答が大きすぎます (4MB 超)")
+                }
+                if Date() >= deadline { throw MCPError.noResponse }
             }
             return (data, response)
         }
