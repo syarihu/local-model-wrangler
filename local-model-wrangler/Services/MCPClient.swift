@@ -54,6 +54,34 @@ protocol MCPTransport: AnyObject {
     func terminateSync(timeout: TimeInterval)
 }
 
+/// Transport whose every operation fails with a fixed message. Used when a
+/// server's config is invalid (e.g. malformed URL) so the connection surfaces a
+/// clear error instead of silently dialing a wrong endpoint.
+@MainActor
+final class FailingMCPTransport: MCPTransport {
+    private let message: String
+
+    init(message: String) {
+        self.message = message
+    }
+
+    func initializeSession() async throws {
+        throw MCPError.rpcError(code: -1, message: message)
+    }
+
+    func listTools() async throws -> [MCPTool] {
+        throw MCPError.rpcError(code: -1, message: message)
+    }
+
+    func callTool(name _: String, arguments _: [String: Any]) async throws -> String {
+        throw MCPError.rpcError(code: -1, message: message)
+    }
+
+    func shutdown() {}
+
+    func terminateSync(timeout _: TimeInterval) {}
+}
+
 /// Shared JSON-RPC envelope parsing reused by every transport.
 enum MCPRPC {
     /// Extract the `result` object from a decoded JSON-RPC payload, throwing on an
@@ -185,11 +213,12 @@ final class HTTPMCPTransport: MCPTransport {
 
     // MARK: - HTTP / RPC plumbing
 
-    private func post(_ body: [String: Any], expectsResponse _: Bool) async throws -> (Data, URLResponse) {
+    private func post(_ body: [String: Any], expectsResponse: Bool) async throws -> (Data, URLResponse) {
         let payload = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        let requestID = expectsResponse ? (body["id"] as? Int) : nil
 
         var authHeader = await authProvider?.authorizationHeader()
-        var (data, response) = try await send(payload, authHeader: authHeader)
+        var (data, response) = try await send(payload, authHeader: authHeader, requestID: requestID)
 
         // On a server-side 401, force a token refresh and retry once before
         // surfacing `authRequired` (which marks the connection "needs auth").
@@ -199,7 +228,7 @@ final class HTTPMCPTransport: MCPTransport {
                 provider.onUnauthorized()
                 throw MCPError.authRequired
             }
-            (data, response) = try await send(payload, authHeader: authHeader)
+            (data, response) = try await send(payload, authHeader: authHeader, requestID: requestID)
             if let retry = response as? HTTPURLResponse, retry.statusCode == 401 {
                 provider.onUnauthorized()
                 throw MCPError.authRequired
@@ -213,7 +242,12 @@ final class HTTPMCPTransport: MCPTransport {
         return (data, response)
     }
 
-    private func send(_ payload: Data, authHeader: String?) async throws -> (Data, URLResponse) {
+    /// POST the payload and collect the response body. Finite bodies (plain JSON,
+    /// error pages) are read to EOF; a successful `text/event-stream` is read
+    /// incrementally and returns as soon as the event carrying `requestID`'s
+    /// response arrives, because a streamable-HTTP server may keep the stream open
+    /// indefinitely (reading it to EOF would hang).
+    private func send(_ payload: Data, authHeader: String?, requestID: Int?) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -228,7 +262,69 @@ final class HTTPMCPTransport: MCPTransport {
             request.setValue(authHeader, forHTTPHeaderField: "Authorization")
         }
         request.httpBody = payload
-        return try await URLSession.shared.data(for: request)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let http = response as? HTTPURLResponse
+        let isEventStream = (http?.value(forHTTPHeaderField: "Content-Type") ?? "")
+            .contains("text/event-stream")
+        let isSuccess = (200 ... 299).contains(http?.statusCode ?? 0)
+
+        guard isEventStream, isSuccess else {
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+            }
+            return (data, response)
+        }
+
+        // Notifications get no response; don't wait on a stream the server may
+        // hold open.
+        guard let requestID else { return (Data(), response) }
+
+        guard let json = try await firstResponse(withID: requestID, in: bytes) else {
+            throw MCPError.noResponse
+        }
+        return (json, response)
+    }
+
+    /// Scan SSE events off the byte stream and return the raw JSON of the first
+    /// event whose JSON-RPC `id` matches, skipping interleaved notifications /
+    /// progress events. nil if the stream ends without it.
+    private func firstResponse(withID id: Int, in bytes: URLSession.AsyncBytes) async throws -> Data? {
+        var lineBuffer = Data()
+        var dataLines: [String] = []
+
+        func completedEvent() -> Data? {
+            defer { dataLines.removeAll() }
+            guard !dataLines.isEmpty else { return nil }
+            let combined = dataLines.joined(separator: "\n")
+            guard let data = combined.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  obj["id"] as? Int == id
+            else {
+                return nil
+            }
+            return data
+        }
+
+        for try await byte in bytes {
+            guard byte == 0x0A else {
+                lineBuffer.append(byte)
+                continue
+            }
+            var line = String(decoding: lineBuffer, as: UTF8.self)
+            lineBuffer.removeAll(keepingCapacity: true)
+            if line.hasSuffix("\r") { line.removeLast() }
+            if line.isEmpty {
+                if let match = completedEvent() { return match }
+            } else if line.hasPrefix("data:") {
+                var payload = String(line.dropFirst(5))
+                if payload.hasPrefix(" ") { payload.removeFirst() }
+                dataLines.append(payload)
+            }
+        }
+        // Stream closed without a trailing blank line; check the final event.
+        return completedEvent()
     }
 
     private func contentType(of response: URLResponse) -> String {

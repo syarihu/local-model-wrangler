@@ -28,6 +28,9 @@ final class MCPConnection {
             isConnected = false
             tools = []
             lastError = error.localizedDescription
+            // A partially-started transport (e.g. a stdio child whose tools/list
+            // failed) would otherwise leak its process.
+            transport.shutdown()
         }
     }
 
@@ -60,6 +63,9 @@ final class MCPRegistry: ObservableObject {
     @Published var lastError: String?
 
     private var connections: [String: MCPConnection] = [:]
+    /// Serialized config each connection was built from, so `setup()` can detect
+    /// edits to an existing server id and rebuild its transport.
+    private var fingerprints: [String: String] = [:]
     /// advertised tool name -> owning connection + the server's original tool name.
     private var routes: [String: (connectionID: String, originalName: String)] = [:]
 
@@ -85,14 +91,23 @@ final class MCPRegistry: ObservableObject {
         for (id, conn) in connections where !desiredIDs.contains(id) {
             conn.disconnect()
             connections.removeValue(forKey: id)
+            fingerprints.removeValue(forKey: id)
         }
 
-        // Connect any missing.
+        // Connect any missing, and rebuild any whose config changed since it was
+        // built — `isConnected` alone would keep serving the stale transport after
+        // the user edits URL / headers / command for the same id.
         for spec in specs {
-            if connections[spec.id]?.isConnected == true { continue }
+            let fingerprint = Self.fingerprint(of: spec.kind)
+            if let existing = connections[spec.id], existing.isConnected,
+               fingerprints[spec.id] == fingerprint {
+                continue
+            }
+            connections[spec.id]?.disconnect()
             let conn = MCPConnection(id: spec.id, name: spec.name, transport: makeTransport(spec.kind))
             await conn.connect()
             connections[spec.id] = conn
+            fingerprints[spec.id] = fingerprint
         }
 
         rebuildAggregate()
@@ -109,6 +124,18 @@ final class MCPRegistry: ObservableObject {
     private enum ConnectionKind {
         case localHTTP
         case external(ExternalMCPServer)
+    }
+
+    private static func fingerprint(of kind: ConnectionKind) -> String {
+        switch kind {
+        case .localHTTP:
+            return "localHTTP"
+        case let .external(server):
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard let data = try? encoder.encode(server) else { return server.id }
+            return String(decoding: data, as: UTF8.self)
+        }
     }
 
     private func desiredConnections() -> [(id: String, name: String, kind: ConnectionKind)] {
@@ -128,7 +155,13 @@ final class MCPRegistry: ObservableObject {
         case let .external(server):
             switch server.transportKind {
             case .http:
-                let url = URL(string: server.url) ?? URL(string: "http://127.0.0.1")!
+                // A malformed URL must surface as a connection error — falling back
+                // to a default endpoint would silently dial some other local service.
+                guard let url = URL(string: server.url),
+                      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+                else {
+                    return FailingMCPTransport(message: "URL が不正です: \(server.url)")
+                }
                 switch server.authMode {
                 case .oauth:
                     return HTTPMCPTransport(
@@ -205,8 +238,14 @@ final class MCPRegistry: ObservableObject {
         guard let route = routes[name], let conn = connections[route.connectionID] else {
             throw MCPError.rpcError(code: -1, message: "ツール '\(name)' を提供する MCP 接続が見つかりません")
         }
-        let result = try await conn.callTool(name: route.originalName, arguments: arguments)
-        return Self.truncateResult(result)
+        do {
+            let result = try await conn.callTool(name: route.originalName, arguments: arguments)
+            return Self.truncateResult(result)
+        } catch let MCPError.rpcError(code, message) {
+            // `isError` tool results arrive as rpcError and flow into the
+            // conversation just like success output, so cap them the same way.
+            throw MCPError.rpcError(code: code, message: Self.truncateResult(message))
+        }
     }
 
     /// Cap MCP tool output the same way builtin tools do (16KB), so a chatty
