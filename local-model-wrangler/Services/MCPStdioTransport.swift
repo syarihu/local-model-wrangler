@@ -18,7 +18,11 @@ final class StdioMCPTransport: MCPTransport {
     /// whoever calls `removeValue` first owns resuming that continuation.
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
 
-    private let ioQueue = DispatchQueue(label: "mcp-stdio-io")
+    /// Reads block on `availableData`, so stdout / stderr / stdin each need their
+    /// own serial queue — sharing one would let a blocked read starve writes.
+    private let writeQueue = DispatchQueue(label: "mcp-stdio-write")
+    private let readQueue = DispatchQueue(label: "mcp-stdio-read")
+    private let stderrQueue = DispatchQueue(label: "mcp-stdio-stderr")
     private static let requestTimeout: TimeInterval = 30
 
     init(command: String, args: [String], env: [String: String], cwd: String?) {
@@ -166,9 +170,8 @@ final class StdioMCPTransport: MCPTransport {
 
     private func write(_ data: Data) {
         guard let handle = stdinHandle else { return }
-        var payload = data
-        payload.append(0x0A) // newline framing
-        ioQueue.async {
+        let payload = data + Data([0x0A]) // newline framing
+        writeQueue.async {
             try? handle.write(contentsOf: payload)
         }
     }
@@ -193,7 +196,7 @@ final class StdioMCPTransport: MCPTransport {
     /// Background loop that accumulates stdout bytes and dispatches each complete
     /// newline-delimited JSON message back to the main actor.
     private nonisolated func startReader(_ handle: FileHandle) {
-        ioQueue.async { [weak self] in
+        readQueue.async { [weak self] in
             var buffer = Data()
             while true {
                 let chunk = handle.availableData
@@ -213,7 +216,7 @@ final class StdioMCPTransport: MCPTransport {
 
     /// Continuously drain stderr so a chatty server can't block on a full pipe.
     private nonisolated func drain(_ handle: FileHandle) {
-        ioQueue.async {
+        stderrQueue.async {
             while true {
                 let chunk = handle.availableData
                 if chunk.isEmpty { break }
