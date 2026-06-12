@@ -1174,45 +1174,48 @@ class ChatService: ObservableObject {
             definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
                 includingSemanticSearch: semanticEnabled
             ))
+        }
 
-            // Optionally fold in any registered MCP servers. We don't fail the
-            // conversation when MCP is unavailable — the builtin tools alone
-            // are enough for code exploration.
+        // Optionally fold in any registered MCP servers — independent of the
+        // exploration-target gate above, because external MCPs (task trackers,
+        // docs, analytics) are useful in chats with no repo selected. We don't
+        // fail the conversation when MCP is unavailable.
+        //
+        // MCP tools are of unknown origin (can't guarantee read-only vs
+        // write-only), so don't advertise them outside `.command` mode.
+        // Advertising them in `.explore` / `.edit` would let the boundary
+        // the mode promised be crossed via MCP. The mode gate also means we
+        // don't spawn stdio servers for sessions that can't use them.
+        if sessionMode == .command {
             let client = MCPRegistry.shared
             if !client.isInitialized {
                 _ = await client.setup()
             }
             if client.isInitialized, !client.tools.isEmpty {
                 let builtinNames = Set(BuiltinToolProvider.tools.map(\.name))
-                // MCP tools are of unknown origin (can't guarantee read-only vs
-                // write-only), so don't advertise them outside `.command` mode.
-                // Advertising them in `.explore` / `.edit` would let the boundary
-                // the mode promised be crossed via MCP.
-                if sessionMode == .command {
-                    // Stable-sort by function name before appending. The MCP
-                    // server's `tools/list` return order isn't fixed by spec, and
-                    // if it varies on each connection the `tools[]` array bytes
-                    // change and break llama.cpp's prompt cache prefix.
-                    let mcpDefs = client.openAIToolDefinitions()
-                        .filter { def in
-                            guard let function = def["function"] as? [String: Any],
-                                  let name = function["name"] as? String
-                            else { return true }
-                            return !builtinNames.contains(name)
-                        }
-                        .sorted { lhs, rhs in
-                            let lname = (lhs["function"] as? [String: Any])?["name"] as? String ?? ""
-                            let rname = (rhs["function"] as? [String: Any])?["name"] as? String ?? ""
-                            return lname < rname
-                        }
-                    for def in mcpDefs {
-                        if let function = def["function"] as? [String: Any],
-                           let name = function["name"] as? String {
-                            advertisedMCPNames.insert(name)
-                        }
+                // Stable-sort by function name before appending. The MCP
+                // server's `tools/list` return order isn't fixed by spec, and
+                // if it varies on each connection the `tools[]` array bytes
+                // change and break llama.cpp's prompt cache prefix.
+                let mcpDefs = client.openAIToolDefinitions()
+                    .filter { def in
+                        guard let function = def["function"] as? [String: Any],
+                              let name = function["name"] as? String
+                        else { return true }
+                        return !builtinNames.contains(name)
                     }
-                    definitions.append(contentsOf: mcpDefs)
+                    .sorted { lhs, rhs in
+                        let lname = (lhs["function"] as? [String: Any])?["name"] as? String ?? ""
+                        let rname = (rhs["function"] as? [String: Any])?["name"] as? String ?? ""
+                        return lname < rname
+                    }
+                for def in mcpDefs {
+                    if let function = def["function"] as? [String: Any],
+                       let name = function["name"] as? String {
+                        advertisedMCPNames.insert(name)
+                    }
                 }
+                definitions.append(contentsOf: mcpDefs)
             }
         }
 
