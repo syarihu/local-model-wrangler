@@ -154,6 +154,11 @@ final class HTTPMCPTransport: MCPTransport {
     private var sessionID: String?
     private var requestID: Int = 0
 
+    /// Wall-clock cap on waiting for the matching SSE response event. URLSession's
+    /// own timeout only covers idle gaps — a server streaming unrelated
+    /// notifications forever would never trip it.
+    private static let responseTimeout: TimeInterval = 60
+
     init(endpoint: URL, extraHeaders: [String: String] = [:], authProvider: MCPAuthProvider? = nil) {
         self.endpoint = endpoint
         self.extraHeaders = extraHeaders
@@ -289,8 +294,11 @@ final class HTTPMCPTransport: MCPTransport {
 
     /// Scan SSE events off the byte stream and return the raw JSON of the first
     /// event whose JSON-RPC `id` matches, skipping interleaved notifications /
-    /// progress events. nil if the stream ends without it.
+    /// progress events. nil if the stream ends without it. Throws `noResponse`
+    /// when the deadline passes while unrelated events keep the stream busy
+    /// (which defeats URLSession's idle timeout).
     private func firstResponse(withID id: Int, in bytes: URLSession.AsyncBytes) async throws -> Data? {
+        let deadline = Date().addingTimeInterval(Self.responseTimeout)
         var lineBuffer = Data()
         var dataLines: [String] = []
 
@@ -322,6 +330,7 @@ final class HTTPMCPTransport: MCPTransport {
                 if payload.hasPrefix(" ") { payload.removeFirst() }
                 dataLines.append(payload)
             }
+            if Date() >= deadline { throw MCPError.noResponse }
         }
         // Stream closed without a trailing blank line; check the final event.
         return completedEvent()
