@@ -359,20 +359,37 @@ final class TerminalUI: @unchecked Sendable {
         return ("\u{1B}[2m\(truncated)\u{1B}[0m", width)
     }
 
-    /// Wrap prompt+buffer into rows of `contentWidth` display cells and locate
-    /// the cursor cell.
+    /// Lay the prompt+buffer out into rows of `contentWidth` display cells and
+    /// locate the cursor cell. Explicit newlines in the buffer break rows;
+    /// every row after the first starts with a prompt-width indent so the text
+    /// column stays aligned under the first line.
     private func layoutContentLocked(contentWidth: Int) -> (rows: [String], cursorRow: Int, cursorCol: Int) {
+        let indent = String(repeating: " ", count: Self.promptWidth)
         var rows: [String] = []
         var current = Self.prompt
         var currentW = Self.promptWidth
         var cursorRow = 0
         var cursorCol = Self.promptWidth
+
+        func newRow() {
+            rows.append(current)
+            current = indent
+            currentW = Self.promptWidth
+        }
+
         for (i, ch) in buffer.enumerated() {
+            if ch == "\n" {
+                // Cursor before the newline sits at the end of the current row.
+                if i == cursor {
+                    cursorRow = rows.count
+                    cursorCol = currentW
+                }
+                newRow()
+                continue
+            }
             let w = Self.charWidth(ch)
             if w > 0, currentW + w > contentWidth {
-                rows.append(current)
-                current = ""
-                currentW = 0
+                newRow()
             }
             if i == cursor {
                 cursorRow = rows.count
@@ -383,9 +400,7 @@ final class TerminalUI: @unchecked Sendable {
         }
         if cursor == buffer.count {
             if currentW >= contentWidth {
-                rows.append(current)
-                current = ""
-                currentW = 0
+                newRow()
             }
             cursorRow = rows.count
             cursorCol = currentW
@@ -583,8 +598,24 @@ final class TerminalUI: @unchecked Sendable {
                 return
             }
             switch byte {
-            case 0x0D, 0x0A:
-                submit()
+            case 0x0D: // CR — Return key in raw mode (ICRNL off) submits.
+                // Backslash-continuation: a trailing `\` turns Enter into a
+                // newline (works on every terminal). Otherwise Enter submits.
+                if endsWithPendingBackslash() {
+                    replaceTrailingBackslashWithNewline()
+                } else {
+                    submit()
+                }
+            case 0x0A:
+                // LF — never produced by the Return key in raw mode, so it's a
+                // dedicated newline: Ctrl+J, or Shift+Enter once mapped to send
+                // LF (the claude-code `/terminal-setup` trick).
+                // Backslash-continuation still applies.
+                if endsWithPendingBackslash() {
+                    replaceTrailingBackslashWithNewline()
+                } else {
+                    insertNewline()
+                }
             case 0x09: // Tab — complete the highlighted suggestion
                 completeSuggestion()
             case 0x7F, 0x08:
@@ -725,6 +756,30 @@ final class TerminalUI: @unchecked Sendable {
                 buf.remove(at: cur - 1)
                 cur -= 1
             }
+        }
+    }
+
+    private func insertNewline() {
+        editBuffer { buf, cur in
+            buf.insert("\n", at: cur)
+            cur += 1
+        }
+    }
+
+    /// True when the character right before the cursor is a literal backslash
+    /// (the backslash-continuation trigger for Enter).
+    private func endsWithPendingBackslash() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cursor > 0 && buffer[cursor - 1] == "\\"
+    }
+
+    /// Turn a trailing `\` + Enter into a newline: drop the backslash and
+    /// insert a newline in its place.
+    private func replaceTrailingBackslashWithNewline() {
+        editBuffer { buf, cur in
+            guard cur > 0, buf[cur - 1] == "\\" else { return }
+            buf[cur - 1] = "\n"
         }
     }
 

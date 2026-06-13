@@ -544,6 +544,8 @@ actor Repl {
         /continue          ツールラウンド上限で止まったターンの続行
         Ctrl+C             ターン中: キャンセル / 待機中: 2回で終了
         Esc                入力欄をクリア
+        改行               Shift+Enter（要キーマッピング設定）/ Ctrl+J / 行末 \\+Enter
+        送信               Enter
 
         """)
     }
