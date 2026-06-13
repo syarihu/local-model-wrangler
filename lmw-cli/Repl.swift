@@ -75,6 +75,14 @@ actor Repl {
     /// True once a turn has finished, so the blank line before a user echo is
     /// only inserted between turns — not right after the startup banner.
     private var hasPriorTurn = false
+    /// Monotonic start of the current turn (systemUptime, unaffected by
+    /// wall-clock changes), for the count-up activity timer.
+    private var turnStartUptime: TimeInterval?
+    /// Repeating task that animates the streaming spinner + elapsed timer
+    /// above the input box. Cancelled when the turn leaves the streaming state.
+    private var activityTask: Task<Void, Never>?
+
+    private static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
     private static let builtinSuggestions: [TerminalUI.Suggestion] = [
         .init(name: "help", argumentHint: "", description: "ヘルプを表示"),
@@ -122,6 +130,7 @@ actor Repl {
 
     /// Restore the terminal before the process exits.
     func shutdownUI() {
+        stopActivityIndicator()
         ui.shutdown()
     }
 
@@ -169,7 +178,9 @@ actor Repl {
             parts.append("Ctrl+C ×2 で終了")
             ui.setStatus(parts.joined(separator: " · "))
         case .streaming:
-            ui.setStatus("応答を生成中… · Ctrl+C で中断 · 入力は次のメッセージとして保持されます")
+            // The "generating…" indicator now lives above the input box; the
+            // status line just carries the hints.
+            ui.setStatus("Ctrl+C で中断 · 入力は次のメッセージとして保持されます")
         case .awaitingApproval:
             ui.setStatus("[y] 承認 · [n] 拒否 · [m] 理由を付けて拒否")
         case .awaitingDenyMessage:
@@ -178,8 +189,54 @@ actor Repl {
     }
 
     private func transition(to newState: State) {
+        let wasStreaming = isStreaming(state)
         state = newState
+        let nowStreaming = isStreaming(newState)
+        if nowStreaming, !wasStreaming {
+            startActivityIndicator()
+        } else if !nowStreaming, wasStreaming {
+            stopActivityIndicator()
+        }
         refreshStatus()
+    }
+
+    private func isStreaming(_ s: State) -> Bool {
+        if case .streaming = s { return true }
+        return false
+    }
+
+    // MARK: - Activity indicator (streaming spinner + elapsed timer)
+
+    /// Animate a spinner + count-up timer above the input box until the turn
+    /// leaves the streaming state, so it's clear the agent is working.
+    private func startActivityIndicator() {
+        activityTask?.cancel()
+        activityTask = Task { [weak self] in
+            var frame = 0
+            while !Task.isCancelled {
+                await self?.tickActivity(frame: frame)
+                frame += 1
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+        }
+    }
+
+    private func stopActivityIndicator() {
+        activityTask?.cancel()
+        activityTask = nil
+        ui.setActivity("")
+    }
+
+    private func tickActivity(frame: Int) {
+        guard isStreaming(state), let start = turnStartUptime else { return }
+        let spinner = Self.spinnerFrames[frame % Self.spinnerFrames.count]
+        let elapsed = Self.formatElapsed(ProcessInfo.processInfo.systemUptime - start)
+        ui.setActivity(ANSI.cyan(spinner) + " " + ANSI.yellow("応答を生成中…") + ANSI.dim(" (\(elapsed))"))
+    }
+
+    private static func formatElapsed(_ interval: TimeInterval) -> String {
+        let total = max(0, Int(interval))
+        return total < 60 ? "\(total)s" : "\(total / 60)m\(total % 60)s"
     }
 
     // MARK: - Reply rendering
@@ -229,6 +286,7 @@ actor Repl {
             // Renderer owns the reply indent + word wrap, so its sink emits
             // lines verbatim (don't double-indent via emitReplyLine).
             markdown.reset(width: ui.outputColumns(), baseIndent: Self.replyIndent)
+            turnStartUptime = ProcessInfo.processInfo.systemUptime
             transition(to: .streaming)
 
         case let .textDelta(p):
@@ -285,6 +343,7 @@ actor Repl {
                 ui.emit(ANSI.yellow("ツールラウンド上限に達しました。/continue で続行できます") + "\n")
             }
             hasPriorTurn = true
+            turnStartUptime = nil
             transition(to: .idle)
 
         case let .modeChanged(p):
@@ -297,11 +356,17 @@ actor Repl {
             transition(to: .idle)
 
         case .sessionClosed:
+            // The connection may drop mid-stream; stop the spinner explicitly
+            // since no turn_done / transition will arrive.
+            stopActivityIndicator()
+            turnStartUptime = nil
             ui.emit(ANSI.dim("サーバー側からセッションが閉じられました") + "\n")
 
         case let .error(p):
             ui.emit(ANSI.red("error[\(p.code)]: \(p.message)") + "\n")
             if p.fatal {
+                stopActivityIndicator()
+                turnStartUptime = nil
                 quitting = true
             } else {
                 // .error frames are bridge-side request rejections (a turn

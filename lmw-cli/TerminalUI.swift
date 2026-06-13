@@ -31,6 +31,9 @@ final class TerminalUI: @unchecked Sendable {
     private var buffer: [Character] = []
     private var cursor = 0
     private var status = ""
+    /// A live one-line activity indicator drawn just above the input box (e.g.
+    /// the streaming spinner + elapsed timer). Empty = no line drawn.
+    private var activity = ""
     private var boxDrawn = false
     /// Absolute display width of the current partial output line (everything
     /// since the last newline) — NOT a column. The column is derived modulo
@@ -156,6 +159,16 @@ final class TerminalUI: @unchecked Sendable {
         redrawLocked()
     }
 
+    /// Set the activity line drawn just above the input box (streaming spinner
+    /// + elapsed timer). Pass "" to clear it.
+    func setActivity(_ newActivity: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activity != newActivity else { return }
+        activity = newActivity
+        redrawLocked()
+    }
+
     /// Replace the input buffer (used to hand back a line typed while a turn
     /// was still streaming).
     func setBuffer(_ text: String) {
@@ -263,8 +276,19 @@ final class TerminalUI: @unchecked Sendable {
         let (rows, cursorRow, cursorCol) = layoutContentLocked(contentWidth: contentWidth)
 
         var rowWidths: [Int] = []
+        var out = ""
+        // Activity line (streaming spinner/timer) sits just above the box.
+        // Truncate to drawWidth (ANSI-aware, via the wrapper) so it can't wrap
+        // and throw off the erase geometry on a narrow terminal.
+        var topOffset = 0
+        if !activity.isEmpty {
+            let line = MarkdownRenderer.wrap(activity, avail: drawWidth).first ?? activity
+            out += line + "\r\n"
+            rowWidths.append(Self.displayWidth(line[...]))
+            topOffset = 1
+        }
         let horizontal = String(repeating: "─", count: drawWidth - 2)
-        var out = "╭\(horizontal)╮\r\n"
+        out += "╭\(horizontal)╮\r\n"
         rowWidths.append(drawWidth)
         for row in rows {
             let pad = max(0, contentWidth - Self.displayWidth(row[...]))
@@ -294,7 +318,8 @@ final class TerminalUI: @unchecked Sendable {
         rowWidths.append(Self.displayWidth(statusText[...]))
 
         drawnRowWidths = rowWidths
-        parkedLogicalRow = 1 + cursorRow
+        // Activity row (if any) + top border precede the content rows.
+        parkedLogicalRow = topOffset + 1 + cursorRow
         parkedColumn = 2 + cursorCol
         let up = (rowWidths.count - 1) - parkedLogicalRow
         if up > 0 {
