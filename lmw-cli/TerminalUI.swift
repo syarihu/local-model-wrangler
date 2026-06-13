@@ -32,12 +32,25 @@ final class TerminalUI: @unchecked Sendable {
     private var cursor = 0
     private var status = ""
     private var boxDrawn = false
-    private var outputColumn = 0
+    /// Absolute display width of the current partial output line (everything
+    /// since the last newline) — NOT a column. The column is derived modulo
+    /// the *current* terminal width at use time, so a resize that rewraps the
+    /// partial line doesn't break the continuation anchor.
+    private var outputLineWidth = 0
     private var termWidth = 80
-    private var totalRows = 0
-    private var parkedRowsFromTop = 0
+    /// Display width of every row drawn in the last box repaint, in order.
+    /// Erasing recomputes each row's physical row count against the current
+    /// terminal width, so the box is removed cleanly even after the terminal
+    /// rewrapped it during a resize.
+    private var drawnRowWidths: [Int] = []
+    /// Index into `drawnRowWidths` of the row holding the parked cursor.
+    private var parkedLogicalRow = 0
+    /// 0-based display column of the parked cursor within that row.
+    private var parkedColumn = 0
     private var savedTermios: termios?
     private var winchSource: DispatchSourceSignal?
+    private let winchQueue = DispatchQueue(label: "lmw-winch")
+    private var pendingResizeRepaint: DispatchWorkItem?
     /// All registered slash commands; the visible subset is derived from the
     /// current buffer on every redraw.
     private var suggestionSource: [Suggestion] = []
@@ -46,6 +59,9 @@ final class TerminalUI: @unchecked Sendable {
     private static let prompt = "❯ "
     private static let promptWidth = 2
     private static let maxVisibleSuggestions = 8
+    /// LMW_UI_DEBUG=1 appends clear-geometry traces to /tmp/lmw-ui.log —
+    /// the tool that pinned down the iTerm2 reflow/scrollback interaction.
+    private static let uiDebug = ProcessInfo.processInfo.environment["LMW_UI_DEBUG"] != nil
 
     init() {
         interactive = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
@@ -59,7 +75,16 @@ final class TerminalUI: @unchecked Sendable {
             enableRawMode()
             watchResize()
             lock.lock()
-            writeRaw("\u{1B}[?25l" + boxSequenceLocked() + "\u{1B}[?25h")
+            // Anchor the box at the BOTTOM of the viewport from the start
+            // (output then stacks above it, claude-code style). This is also
+            // load-bearing for resize correctness: narrowing wraps rows and
+            // the terminal pushes the overflow out of the grid TOP into
+            // scrollback, beyond the reach of any escape sequence. With the
+            // box at the bottom there is always a screenful of absorbing rows
+            // above it, so a push can never swallow the box's own top rows.
+            let box = boxSequenceLocked()
+            let startRow = max(1, queryTerminalRows() - drawnRowWidths.count + 1)
+            writeRaw("\u{1B}[?25l\u{1B}[\(startRow);1H\u{1B}[0J" + box + "\u{1B}[?25h")
             boxDrawn = true
             lock.unlock()
             Thread { [weak self] in
@@ -104,13 +129,17 @@ final class TerminalUI: @unchecked Sendable {
             return
         }
         var seq = "\u{1B}[?25l" + clearBoxSequenceLocked()
-        if outputColumn > 0 {
-            // The partial line sits one row above where the box top was.
-            seq += "\u{1B}[1A\u{1B}[\(outputColumn + 1)G"
+        let currentWidth = max(20, queryTerminalWidth())
+        if outputLineWidth > 0, outputLineWidth % currentWidth != 0 {
+            // Continue the partial line: its last physical row sits one row
+            // above the (just cleared) box top. When the width is an exact
+            // multiple, the next cell belongs on a fresh row — which is the
+            // box-top position we are already at.
+            seq += "\u{1B}[1A\u{1B}[\(outputLineWidth % currentWidth + 1)G"
         }
         seq += text
-        advanceOutputColumnLocked(for: text)
-        if outputColumn > 0 {
+        advanceOutputLineWidthLocked(for: text)
+        if outputLineWidth > 0 {
             seq += "\r\n"
         }
         seq += boxSequenceLocked()
@@ -183,60 +212,102 @@ final class TerminalUI: @unchecked Sendable {
 
     /// Cursor is parked inside the box at the editing position; move from
     /// there to the box's top-left and wipe everything below.
+    ///
+    /// The move distance is recomputed against the *current* terminal width:
+    /// after a resize the terminal rewraps each drawn row to
+    /// ceil(rowWidth / newWidth) physical rows and the cursor tracks its cell,
+    /// so counting logical rows (the pre-resize geometry) would land short and
+    /// leave stripes of stale border lines behind.
     private func clearBoxSequenceLocked() -> String {
         guard boxDrawn else { return "" }
+        let currentWidth = max(20, queryTerminalWidth())
+        var up = 0
+        for width in drawnRowWidths.prefix(parkedLogicalRow) {
+            up += max(1, (width + currentWidth - 1) / currentWidth)
+        }
+        up += parkedColumn / currentWidth
+        if Self.uiDebug {
+            let line = "clear w=\(currentWidth) drawn=\(drawnRowWidths) parkedRow=\(parkedLogicalRow) parkedCol=\(parkedColumn) up=\(up)\n"
+            if let data = line.data(using: .utf8), let fh = FileHandle(forWritingAtPath: "/tmp/lmw-ui.log") {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                try? fh.close()
+            }
+        }
         var seq = ""
-        if parkedRowsFromTop > 0 {
-            seq += "\u{1B}[\(parkedRowsFromTop)A"
+        if up > 0 {
+            seq += "\u{1B}[\(up)A"
         }
         seq += "\r\u{1B}[0J"
         return seq
     }
 
+    /// Margin between the terminal width and every drawn row. Load-bearing:
+    /// a row that exactly fills the terminal wraps on a one-column narrow,
+    /// and measured against real iTerm2, redrawing while rows wrap during a
+    /// continuous drag races the reflow and strands one stale box copy per
+    /// step. Mouse drags deliver SIGWINCH every column or two, so 4 columns
+    /// of slack keeps every smooth-drag step wrap-free; only multi-column
+    /// jumps (window snap, coalesced flicks) cross it, and those settle
+    /// through the wrap-aware erase.
+    private static let drawSlack = 4
+
     /// Draw border + content + border + status, then park the cursor at the
     /// editing position. Assumes the cursor starts at column 0 of a fresh row.
+    /// Records each row's display width so a later erase can recompute the
+    /// physical geometry under whatever terminal width is current then.
     private func boxSequenceLocked() -> String {
         termWidth = max(20, queryTerminalWidth())
-        let contentWidth = termWidth - 4
+        let drawWidth = max(20, termWidth - Self.drawSlack)
+        let contentWidth = drawWidth - 4
         let (rows, cursorRow, cursorCol) = layoutContentLocked(contentWidth: contentWidth)
 
-        let horizontal = String(repeating: "─", count: termWidth - 2)
+        var rowWidths: [Int] = []
+        let horizontal = String(repeating: "─", count: drawWidth - 2)
         var out = "╭\(horizontal)╮\r\n"
+        rowWidths.append(drawWidth)
         for row in rows {
             let pad = max(0, contentWidth - Self.displayWidth(row[...]))
             out += "│ \(row)\(String(repeating: " ", count: pad)) │\r\n"
+            rowWidths.append(drawWidth)
         }
         out += "╰\(horizontal)╯\r\n"
+        rowWidths.append(drawWidth)
 
         let suggestions = visibleSuggestionsLocked()
         if !suggestions.isEmpty {
             suggestionHighlight = min(max(0, suggestionHighlight), suggestions.count - 1)
             let nameColumn = suggestions.map { Self.displayWidth($0.name[...]) }.max() ?? 0
             for (index, suggestion) in suggestions.enumerated() {
-                out += suggestionRowLocked(
+                let (text, width) = suggestionRowLocked(
                     suggestion,
                     nameColumn: nameColumn,
                     highlighted: index == suggestionHighlight
                 )
-                out += "\r\n"
+                out += text + "\r\n"
+                rowWidths.append(width)
             }
         }
 
-        out += "\u{1B}[2m\(truncatedStatusLocked())\u{1B}[0m"
+        let statusText = truncatedStatusLocked()
+        out += "\u{1B}[2m\(statusText)\u{1B}[0m"
+        rowWidths.append(Self.displayWidth(statusText[...]))
 
-        totalRows = rows.count + 3 + suggestions.count
-        parkedRowsFromTop = 1 + cursorRow
-        let up = (totalRows - 1) - parkedRowsFromTop
+        drawnRowWidths = rowWidths
+        parkedLogicalRow = 1 + cursorRow
+        parkedColumn = 2 + cursorCol
+        let up = (rowWidths.count - 1) - parkedLogicalRow
         if up > 0 {
             out += "\u{1B}[\(up)A"
         }
-        out += "\u{1B}[\(2 + cursorCol + 1)G"
+        out += "\u{1B}[\(parkedColumn + 1)G"
         return out
     }
 
     /// One suggestion panel row: ` /name <hint>  description`, truncated to
     /// the terminal width; the highlighted row is drawn in inverse video.
-    private func suggestionRowLocked(_ suggestion: Suggestion, nameColumn: Int, highlighted: Bool) -> String {
+    /// Returns the rendered text and its display width.
+    private func suggestionRowLocked(_ suggestion: Suggestion, nameColumn: Int, highlighted: Bool) -> (String, Int) {
         let namePad = String(repeating: " ", count: max(0, nameColumn - Self.displayWidth(suggestion.name[...])))
         var plain = "  /\(suggestion.name)\(namePad)"
         if !suggestion.argumentHint.isEmpty {
@@ -245,21 +316,22 @@ final class TerminalUI: @unchecked Sendable {
         if !suggestion.description.isEmpty {
             plain += "  \(suggestion.description)"
         }
+        let drawWidth = max(20, termWidth - Self.drawSlack)
         var truncated = ""
         var width = 0
         for ch in plain {
             let cw = Self.charWidth(ch)
-            if width + cw > termWidth {
+            if width + cw > drawWidth {
                 break
             }
             truncated.append(ch)
             width += cw
         }
         if highlighted {
-            let pad = String(repeating: " ", count: max(0, termWidth - width))
-            return "\u{1B}[7m\(truncated)\(pad)\u{1B}[0m"
+            let pad = String(repeating: " ", count: max(0, drawWidth - width))
+            return ("\u{1B}[7m\(truncated)\(pad)\u{1B}[0m", drawWidth)
         }
-        return "\u{1B}[2m\(truncated)\u{1B}[0m"
+        return ("\u{1B}[2m\(truncated)\u{1B}[0m", width)
     }
 
     /// Wrap prompt+buffer into rows of `contentWidth` display cells and locate
@@ -300,9 +372,10 @@ final class TerminalUI: @unchecked Sendable {
     private func truncatedStatusLocked() -> String {
         var out = ""
         var w = 0
+        let drawWidth = max(20, termWidth - Self.drawSlack)
         for ch in status {
             let cw = Self.charWidth(ch)
-            if w + cw > termWidth - 1 {
+            if w + cw > drawWidth - 1 {
                 break
             }
             out.append(ch)
@@ -311,13 +384,12 @@ final class TerminalUI: @unchecked Sendable {
         return out
     }
 
-    private func advanceOutputColumnLocked(for text: String) {
-        let width = max(1, termWidth)
+    private func advanceOutputLineWidthLocked(for text: String) {
         if let lastNewline = text.lastIndex(of: "\n") {
             let tail = text[text.index(after: lastNewline)...]
-            outputColumn = tail.isEmpty ? 0 : Self.displayWidth(tail) % width
+            outputLineWidth = tail.isEmpty ? 0 : Self.displayWidth(tail)
         } else {
-            outputColumn = (outputColumn + Self.displayWidth(text[...])) % width
+            outputLineWidth += Self.displayWidth(text[...])
         }
     }
 
@@ -429,18 +501,46 @@ final class TerminalUI: @unchecked Sendable {
 
     private func watchResize() {
         signal(SIGWINCH, SIG_IGN)
-        let source = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: DispatchQueue(label: "lmw-winch"))
+        let source = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: winchQueue)
         source.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            // A resize reflows old rows unpredictably; just redraw the box at
-            // the new width and accept scrollback artifacts (same trade-off
-            // claude code makes).
-            self.redrawLocked()
-            self.lock.unlock()
+            self?.scheduleResizeRepaint()
         }
         source.resume()
         winchSource = source
+    }
+
+    /// Redraw immediately on every SIGWINCH — the rewrap-aware relative erase
+    /// (clearBoxSequenceLocked counts each drawn row's physical rows at the
+    /// CURRENT width) lands exactly on the box top at any narrowing speed,
+    /// because the bottom-anchored box always has a screenful of rows above
+    /// it to absorb the terminal's scrollback push. A trailing pass catches
+    /// the final geometry after a coalesced burst.
+    private func scheduleResizeRepaint() {
+        lock.lock()
+        if boxDrawn {
+            redrawLocked()
+        }
+        lock.unlock()
+
+        pendingResizeRepaint?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            if self.boxDrawn {
+                self.redrawLocked()
+            }
+            self.lock.unlock()
+        }
+        pendingResizeRepaint = work
+        winchQueue.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func queryTerminalRows() -> Int {
+        var ws = winsize()
+        if ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0, ws.ws_row > 0 {
+            return Int(ws.ws_row)
+        }
+        return 24
     }
 
     // MARK: - Key handling (reader thread)
