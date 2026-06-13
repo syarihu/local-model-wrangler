@@ -28,6 +28,18 @@ enum ANSI {
     static func cyan(_ s: String) -> String {
         enabled ? "\u{1B}[36m\(s)\u{1B}[0m" : s
     }
+
+    /// Inline code span — a distinct 256-color (soft orange) so code reads
+    /// apart from prose without a heavy background.
+    static func code(_ s: String) -> String {
+        enabled ? "\u{1B}[38;5;215m\(s)\u{1B}[0m" : s
+    }
+
+    /// The `❯` prompt marker echoed before a user's submitted line — green so
+    /// the turn boundary stands out from agent text.
+    static func userEcho(_ s: String) -> String {
+        enabled ? "\u{1B}[32m\(s)\u{1B}[0m" : s
+    }
 }
 
 /// REPL state machine. All terminal output and all client sends are routed
@@ -51,6 +63,18 @@ actor Repl {
     /// as plain user_messages and expanded by the bridge.
     private var serverCommandNames: Set<String> = []
     private var lastSigint: Date?
+    /// Model name + server state from hello_ok, shown in the startup banner
+    /// once session_started fills in mode/targets.
+    private var modelName = ""
+    private var serverRunning = false
+    /// Renders streamed agent text from Markdown to ANSI, line by line.
+    private var markdown = MarkdownRenderer()
+    /// Most recent context-usage fragment from turn_done (e.g. `ctx 12%`),
+    /// shown on the idle status line and the turn footer.
+    private var statsLabel = ""
+    /// True once a turn has finished, so the blank line before a user echo is
+    /// only inserted between turns — not right after the startup banner.
+    private var hasPriorTurn = false
 
     private static let builtinSuggestions: [TerminalUI.Suggestion] = [
         .init(name: "help", argumentHint: "", description: "ヘルプを表示"),
@@ -101,7 +125,35 @@ actor Repl {
         ui.shutdown()
     }
 
-    // MARK: - Status line
+    // MARK: - Banner & status line
+
+    /// Startup banner: app name + model on one line, session context below.
+    /// Drawn once per session (also on /clear).
+    private func emitBanner(targets: [String]) {
+        let shortModel = (modelName as NSString).lastPathComponent
+        ui.emit(ANSI.bold(ANSI.cyan("◆ Local Model Wrangler")) + ANSI.dim("  \(shortModel)") + "\n")
+        if !serverRunning {
+            ui.emit(ANSI.yellow("  LLM サーバーは停止中です。アプリのメニューから起動してください") + "\n")
+        }
+        let targetText = targets.isEmpty
+            ? ANSI.yellow("なし（このディレクトリは探索対象に未登録）")
+            : targets.joined(separator: ", ")
+        ui.emit(ANSI.dim("  mode: \(currentMode) · target: \(targetText)") + "\n")
+        ui.emit("\n")
+    }
+
+    private func updateStatsLabel(_ p: CLIServerMessage.TurnDone) {
+        guard let used = p.contextUsed else {
+            statsLabel = ""
+            return
+        }
+        if let maxCtx = p.contextMax, maxCtx > 0 {
+            let pct = Int((Double(used) / Double(maxCtx) * 100).rounded())
+            statsLabel = "ctx \(pct)%"
+        } else {
+            statsLabel = "ctx \(used)"
+        }
+    }
 
     private func refreshStatus() {
         switch state {
@@ -109,6 +161,9 @@ actor Repl {
             var parts = ["mode: \(currentMode)"]
             if !targetsLabel.isEmpty {
                 parts.append("target: \(targetsLabel)")
+            }
+            if !statsLabel.isEmpty {
+                parts.append(statsLabel)
             }
             parts.append("/help")
             parts.append("Ctrl+C ×2 で終了")
@@ -127,21 +182,37 @@ actor Repl {
         refreshStatus()
     }
 
+    // MARK: - Reply rendering
+
+    /// Indent matching the `❯ ` echo prefix, so agent output and tool lines
+    /// start in the same column as the user's typed text.
+    private static let replyIndent = "  "
+
+    /// Emit one agent/tool line at the reply indent. Blank lines are emitted
+    /// bare (no trailing whitespace).
+    private func emitReplyLine(_ line: String) {
+        if line.isEmpty {
+            ui.emit("\n")
+        } else {
+            ui.emit(Self.replyIndent + line + "\n")
+        }
+    }
+
     // MARK: - Server events
 
     func handle(_ event: CLIServerMessage) async {
         switch event {
         case let .helloOK(p):
-            var line = "local-model-wrangler に接続しました (model: \(p.modelName))"
-            if !p.serverRunning {
-                line += ANSI.yellow(" — LLM サーバーは停止中です。アプリのメニューから起動してください")
-            }
-            ui.emit(ANSI.dim(line) + "\n")
+            modelName = p.modelName
+            serverRunning = p.serverRunning
 
         case let .sessionStarted(p):
             sessionID = p.sessionId
             currentMode = p.mode
             targetsLabel = p.targets.joined(separator: ", ")
+            // A fresh session (incl. /clear) starts with no turn history.
+            statsLabel = ""
+            hasPriorTurn = false
             let serverCommands = p.slashCommands ?? []
             serverCommandNames = Set(serverCommands.map(\.name))
             ui.setSuggestionSource(Self.builtinSuggestions + serverCommands.map {
@@ -151,33 +222,36 @@ actor Repl {
                     description: [$0.description, "(\($0.scope))"].compactMap { $0 }.joined(separator: " ")
                 )
             })
-            let targets = p.targets.isEmpty
-                ? ANSI.yellow("なし（このディレクトリは探索対象に未登録。リポジトリツールは無効）")
-                : p.targets.joined(separator: ", ")
-            ui.emit(ANSI.dim("session: \(p.sessionId.uuidString.lowercased().prefix(8)) / mode: \(p.mode) / target: \(targets)") + "\n")
+            emitBanner(targets: p.targets)
             transition(to: .idle)
 
         case .turnStarted:
+            // Renderer owns the reply indent + word wrap, so its sink emits
+            // lines verbatim (don't double-indent via emitReplyLine).
+            markdown.reset(width: ui.outputColumns(), baseIndent: Self.replyIndent)
             transition(to: .streaming)
 
         case let .textDelta(p):
-            ui.emit(p.text)
+            markdown.feed(p.text) { ui.emit($0 + "\n") }
 
         case .assistantDone:
-            ui.emit("\n")
+            markdown.endMessage { ui.emit($0 + "\n") }
 
         case let .toolCallStarted(p):
+            // Flush any buffered agent prose so the tool line lands in order.
+            markdown.flush { ui.emit($0 + "\n") }
             let args = p.arguments.replacingOccurrences(of: "\n", with: " ")
-            ui.emit(ANSI.dim("⚙ \(p.name)(\(String(args.prefix(120))))") + "\n")
+            emitReplyLine(ANSI.cyan("⚙ \(p.name)") + ANSI.dim("(\(String(args.prefix(120))))"))
 
         case let .toolCallFinished(p):
             if p.isError {
-                ui.emit(ANSI.red("  ↳ error") + ANSI.dim(" \(String(p.resultPreview.prefix(200)))") + "\n")
+                emitReplyLine("  " + ANSI.red("✗ error") + ANSI.dim(" \(String(p.resultPreview.prefix(200)))"))
             } else {
-                ui.emit(ANSI.dim("  ↳ ok (\(formatBytes(p.resultBytes)))") + "\n")
+                emitReplyLine("  " + ANSI.dim("✓ \(formatBytes(p.resultBytes))"))
             }
 
         case let .approvalRequest(p):
+            markdown.flush { ui.emit($0 + "\n") }
             transition(to: .awaitingApproval(id: p.approvalId))
             ui.emit(approvalBoxText(p))
 
@@ -192,14 +266,25 @@ actor Repl {
             }
 
         case let .turnDone(p):
+            markdown.endMessage { ui.emit($0 + "\n") }
+            updateStatsLabel(p)
             var line = "── \(p.reason)"
             if let ms = p.elapsedMs {
-                line += String(format: " (%.1fs)", Double(ms) / 1000)
+                line += String(format: " · %.1fs", Double(ms) / 1000)
             }
-            ui.emit(ANSI.dim(line) + "\n")
+            if let tps = p.tokensPerSecond {
+                line += String(format: " · %.0f t/s", tps)
+            }
+            if !statsLabel.isEmpty {
+                line += " · \(statsLabel)"
+            }
+            // Blank line before the footer so the reply doesn't butt up
+            // against it.
+            ui.emit("\n" + ANSI.dim(line) + "\n")
             if p.pendingContinuation {
                 ui.emit(ANSI.yellow("ツールラウンド上限に達しました。/continue で続行できます") + "\n")
             }
+            hasPriorTurn = true
             transition(to: .idle)
 
         case let .modeChanged(p):
@@ -237,7 +322,7 @@ actor Repl {
             return
         case let .awaitingDenyMessage(id):
             let message = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            ui.emit(ANSI.dim("❯ \(line)") + "\n")
+            ui.emit(ANSI.userEcho("❯ ") + line + "\n")
             transition(to: .streaming)
             await client.send(.approvalResponse(.init(
                 approvalId: id,
@@ -262,7 +347,11 @@ actor Repl {
             return
         }
 
-        ui.emit(ANSI.dim("❯ \(line)") + "\n")
+        // Blank line before the echo separates this turn from the previous
+        // one's footer — but not right after the startup banner / a fresh
+        // session, where there is no prior footer.
+        let leadingBlank = hasPriorTurn ? "\n" : ""
+        ui.emit(leadingBlank + ANSI.userEcho("❯ ") + line + "\n")
 
         if trimmed.hasPrefix("/") {
             await handleSlashCommand(trimmed)
@@ -273,6 +362,8 @@ actor Repl {
             ui.emit(ANSI.red("セッションが未開始です") + "\n")
             return
         }
+        // Blank line between the echoed prompt and the streamed reply.
+        ui.emit("\n")
         transition(to: .streaming)
         await client.send(.userMessage(.init(sessionId: sessionID, text: line)))
     }
@@ -280,11 +371,11 @@ actor Repl {
     private func handleApprovalInput(_ line: String, id: UUID) async {
         switch line.trimmingCharacters(in: .whitespaces).lowercased() {
         case "y", "yes":
-            ui.emit(ANSI.dim("❯ y") + "\n")
+            ui.emit(ANSI.userEcho("❯ ") + "y" + "\n")
             transition(to: .streaming)
             await client.send(.approvalResponse(.init(approvalId: id, approved: true, message: nil)))
         case "n", "no", "":
-            ui.emit(ANSI.dim("❯ n") + "\n")
+            ui.emit(ANSI.userEcho("❯ ") + "n" + "\n")
             transition(to: .streaming)
             await client.send(.approvalResponse(.init(approvalId: id, approved: false, message: nil)))
         case "m":

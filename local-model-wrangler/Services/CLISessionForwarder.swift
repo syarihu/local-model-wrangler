@@ -189,10 +189,14 @@ final class CLISessionForwarder {
             reason = "completed"
         }
         let elapsedMs = session.turnState.lastTurnElapsed.map { Int($0 * 1000) }
+        let stats = BackendStatsService.shared
         emit(.turnDone(.init(
             reason: reason,
             pendingContinuation: session.turnState.pendingContinuation,
-            elapsedMs: elapsedMs
+            elapsedMs: elapsedMs,
+            contextUsed: stats.displayedTotalContext > 0 ? stats.displayedTotalContext : nil,
+            contextMax: stats.maxContext,
+            tokensPerSecond: stats.tokensPerSecond
         )))
     }
 

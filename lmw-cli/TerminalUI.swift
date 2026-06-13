@@ -408,6 +408,12 @@ final class TerminalUI: @unchecked Sendable {
         return 80
     }
 
+    /// Current terminal width in columns, for wrapping scrollback output.
+    /// Thread-safe (a bare ioctl); callable off the render path.
+    func outputColumns() -> Int {
+        max(20, queryTerminalWidth())
+    }
+
     // MARK: - Display width
 
     /// Display width; CSI escape sequences count as zero.

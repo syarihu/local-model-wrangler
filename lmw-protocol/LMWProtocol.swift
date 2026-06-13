@@ -326,11 +326,28 @@ public enum CLIServerMessage: Codable, Sendable {
         /// `continue_turn`.
         public var pendingContinuation: Bool
         public var elapsedMs: Int?
+        /// Best-effort estimate of tokens currently in context. Optional for
+        /// wire compatibility / when the backend hasn't reported usage.
+        public var contextUsed: Int?
+        /// Model context window (n_ctx). nil if unknown.
+        public var contextMax: Int?
+        /// Output throughput for this turn (tokens/sec). nil if too short.
+        public var tokensPerSecond: Double?
 
-        public init(reason: String, pendingContinuation: Bool, elapsedMs: Int?) {
+        public init(
+            reason: String,
+            pendingContinuation: Bool,
+            elapsedMs: Int?,
+            contextUsed: Int? = nil,
+            contextMax: Int? = nil,
+            tokensPerSecond: Double? = nil
+        ) {
             self.reason = reason
             self.pendingContinuation = pendingContinuation
             self.elapsedMs = elapsedMs
+            self.contextUsed = contextUsed
+            self.contextMax = contextMax
+            self.tokensPerSecond = tokensPerSecond
         }
     }
 
