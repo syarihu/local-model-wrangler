@@ -108,6 +108,47 @@ actor Repl {
         quitting = true
     }
 
+    /// Outcome of a one-shot (`lmw -p`) turn, mapped to the process exit code.
+    /// `pending` until a terminal event arrives; a still-pending outcome at EOF
+    /// (lost connection) is treated as a failure by the driver.
+    enum OneShotOutcome {
+        case pending
+        case succeeded
+        case failed
+    }
+
+    private(set) var oneShotOutcome: OneShotOutcome = .pending
+    var oneShotSucceeded: Bool {
+        if case .succeeded = oneShotOutcome { return true }
+        return false
+    }
+
+    /// One-shot terminal condition: a terminal event arrived (turn_done / busy /
+    /// non-fatal error / session closed set `oneShotOutcome`) or we're quitting.
+    /// The non-interactive driver loops on this to exit after a single turn.
+    var settled: Bool {
+        if quitting { return true }
+        if case .pending = oneShotOutcome { return false }
+        return true
+    }
+
+    /// Whether the last `handleInput` actually started a turn (transitioned to
+    /// `.streaming`). False for an empty prompt or a local-only slash command,
+    /// which emit no server events — one-shot mode uses this to avoid hanging
+    /// forever waiting for events that will never come.
+    var didStartTurn: Bool {
+        if case .streaming = state { return true }
+        return false
+    }
+
+    /// In one-shot mode there is no human to answer approval prompts, so
+    /// auto-deny them rather than hang forever. Read-only bench prompts never
+    /// trigger an approval, so this is just a safety net.
+    private var autoDenyApprovals = false
+    func setAutoDenyApprovals(_ enabled: Bool) {
+        autoDenyApprovals = enabled
+    }
+
     init(client: LMWClient, ui: TerminalUI, initialMode: String?) {
         self.client = client
         self.ui = ui
@@ -310,8 +351,17 @@ actor Repl {
 
         case let .approvalRequest(p):
             markdown.flush { ui.emit($0 + "\n") }
-            transition(to: .awaitingApproval(id: p.approvalId))
-            ui.emit(approvalBoxText(p))
+            if autoDenyApprovals {
+                ui.emit(ANSI.yellow("(非対話モード: 承認要求を自動で拒否しました)") + "\n")
+                await client.send(.approvalResponse(.init(
+                    approvalId: p.approvalId,
+                    approved: false,
+                    message: "non-interactive mode"
+                )))
+            } else {
+                transition(to: .awaitingApproval(id: p.approvalId))
+                ui.emit(approvalBoxText(p))
+            }
 
         case let .approvalResolved(p):
             switch state {
@@ -324,6 +374,12 @@ actor Repl {
             }
 
         case let .turnDone(p):
+            // One-shot: error/cancelled is a failure, and a turn that stopped at
+            // the tool-round limit (pendingContinuation, needs /continue) is NOT
+            // a clean run either — counting it would fold a truncated sample
+            // into a bench aggregate. Only a fully-completed turn is success.
+            oneShotOutcome = (p.reason == "error" || p.reason == "cancelled" || p.pendingContinuation)
+                ? .failed : .succeeded
             markdown.endMessage { ui.emit($0 + "\n") }
             updateStatsLabel(p)
             var line = "── \(p.reason)"
@@ -352,6 +408,9 @@ actor Repl {
             refreshStatus()
 
         case .busy:
+            // The turn never ran (another is in flight), so one-shot mode must
+            // treat this as a failure rather than a clean completion.
+            oneShotOutcome = .failed
             ui.emit(ANSI.yellow("アプリ側で別のターンが実行中です。完了を待ってから送信してください") + "\n")
             transition(to: .idle)
 
@@ -360,6 +419,7 @@ actor Repl {
             // since no turn_done / transition will arrive.
             stopActivityIndicator()
             turnStartUptime = nil
+            oneShotOutcome = .failed
             ui.emit(ANSI.dim("サーバー側からセッションが閉じられました") + "\n")
 
         case let .error(p):
@@ -372,7 +432,9 @@ actor Repl {
                 // .error frames are bridge-side request rejections (a turn
                 // that never started); in-turn failures arrive as
                 // turn_done(reason: error). Roll back the optimistic
-                // streaming state so input works again.
+                // streaming state so input works again. For one-shot this is a
+                // failed run (the prompt produced no completed turn).
+                oneShotOutcome = .failed
                 transition(to: .idle)
             }
         }

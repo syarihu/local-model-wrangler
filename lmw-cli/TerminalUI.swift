@@ -66,8 +66,11 @@ final class TerminalUI: @unchecked Sendable {
     /// the tool that pinned down the iTerm2 reflow/scrollback interaction.
     private static let uiDebug = ProcessInfo.processInfo.environment["LMW_UI_DEBUG"] != nil
 
-    init() {
-        interactive = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
+    /// `forcePlain` pins the UI to the non-interactive output path (plain
+    /// `fputs`, no raw mode, no input box) even when attached to a TTY — used
+    /// by `lmw -p` one-shot mode so its output isn't wrapped in the input box.
+    init(forcePlain: Bool = false) {
+        interactive = !forcePlain && isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
         var continuation: AsyncStream<String>.Continuation!
         lines = AsyncStream { continuation = $0 }
         lineContinuation = continuation

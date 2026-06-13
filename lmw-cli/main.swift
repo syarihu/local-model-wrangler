@@ -9,6 +9,7 @@ import LMWProtocol
 
 let arguments = CommandLine.arguments.dropFirst()
 var requestedMode: String?
+var oneShotPrompt: String?
 
 var iterator = arguments.makeIterator()
 while let arg = iterator.next() {
@@ -19,16 +20,26 @@ while let arg = iterator.next() {
             exit(2)
         }
         requestedMode = value
+    case "--prompt", "-p":
+        guard let value = iterator.next() else {
+            fputs("--prompt には値が必要です\n", stderr)
+            exit(2)
+        }
+        oneShotPrompt = value
     case "--version":
         print("lmw protocol v\(LMWProtocol.version)")
         exit(0)
     case "--help", "-h":
         print("""
-        usage: lmw [--mode explore|edit|command|auto_command]
+        usage: lmw [--mode explore|edit|command|auto_command] [--prompt "..."]
 
         local-model-wrangler の Mac アプリに接続して、ターミナルからチャットします。
         アプリが起動している必要があります。カレントディレクトリが探索対象に
         登録されていれば、そのリポジトリがセッションのターゲットになります。
+
+        --prompt/-p "..." を渡すと非対話のワンショット実行になります: プロンプトを
+        1 回送り、ターン完了まで待って結果を出力し、終了します（ベンチ / スクリプト用）。
+        承認要求は自動で拒否されます。
 
         セッション内コマンドは /help を参照してください。
         """)
@@ -52,8 +63,11 @@ do {
 
 /// Claude-code-style UI: input box pinned at the bottom, output stacks above.
 /// Falls back to plain line I/O when stdin/stdout is not a TTY (pipes, tests).
-let ui = TerminalUI()
-ui.start()
+/// One-shot mode forces the plain path (no input box) and never reads stdin.
+let ui = TerminalUI(forcePlain: oneShotPrompt != nil)
+if oneShotPrompt == nil {
+    ui.start()
+}
 
 let repl = Repl(client: client, ui: ui, initialMode: requestedMode)
 
@@ -88,6 +102,45 @@ func runREPL() async -> Int32 {
             ui.shutdown()
             return 1
         }
+        // A pre-session non-fatal error (e.g. a rejected `--mode`) sets the
+        // one-shot outcome to failed without ever starting a session. Bail here
+        // instead of looping forever waiting for a session_started that the
+        // server is never going to send.
+        if oneShotPrompt != nil, await repl.settled {
+            await client.send(.bye)
+            client.close()
+            ui.shutdown()
+            return 1
+        }
+    }
+
+    // One-shot mode: send the prompt, pump events until the turn settles
+    // (a terminal event sets oneShotOutcome), then leave cleanly. No stdin.
+    if let prompt = oneShotPrompt {
+        await repl.setAutoDenyApprovals(true)
+        await repl.handleInput(prompt)
+        guard await repl.didStartTurn else {
+            // Empty prompt or a local-only slash command: no turn was started,
+            // so no server events will arrive. Leave instead of hanging.
+            fputs("ワンショットモードにはターンを開始するプロンプトが必要です\n", stderr)
+            await client.send(.bye)
+            client.close()
+            ui.shutdown()
+            return 2
+        }
+        while let event = await eventIterator.next() {
+            await repl.handle(event)
+            if await repl.settled {
+                break
+            }
+        }
+        // The loop also exits when the event stream ends (lost connection /
+        // app quit). In that case oneShotOutcome is still .pending, so
+        // oneShotSucceeded is false and we report failure (exit 1).
+        await client.send(.bye)
+        client.close()
+        ui.shutdown()
+        return await repl.oneShotSucceeded ? 0 : 1
     }
 
     let inputTask = Task {

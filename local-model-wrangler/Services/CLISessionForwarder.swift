@@ -180,6 +180,16 @@ final class CLISessionForwarder {
     // MARK: - Turn end
 
     private func emitTurnDone() {
+        // Make this turn's metrics durable before telling the client the turn is
+        // done: a `lmw -p` reader exits on turn_done and immediately tails
+        // agent.jsonl, which would otherwise race the async log writes. Ordering
+        // that makes this safe: isStreaming flips false early in runConversation's
+        // defer, but the sink above hops us through DispatchQueue.main.async, so
+        // the rest of that defer — including logTurnSummary, which runs later and
+        // enqueues this turn's summary line — completes before we get here. The
+        // queue barrier then drains all of this turn's stream_round / turn_summary
+        // writes to disk. (Don't drop that main-queue hop: it's load-bearing.)
+        AgentMetricsLogger.shared.flushPendingWrites()
         let reason: String
         if cancelRequested {
             reason = "cancelled"

@@ -504,6 +504,17 @@ final class AgentMetricsLogger: ObservableObject {
 
     // MARK: - File writing (off MainActor)
 
+    /// Block until every write enqueued so far has hit the file. Writes are
+    /// dispatched async on a serial queue, so a separate process (e.g. a
+    /// `lmw -p` reader that exits the moment it sees turn_done) could otherwise
+    /// race ahead of this turn's stream_round / turn_summary lines landing on
+    /// disk. The CLI bridge calls this right before announcing turn_done. A sync
+    /// barrier on the serial queue drains all prior async writes; the bytes are
+    /// then in the page cache and visible to other processes' reads.
+    func flushPendingWrites() {
+        fileWriteQueue.sync {}
+    }
+
     private func appendJSONL(payload: [String: Any]) {
         // Serialize on MainActor so the payload dict (non-Sendable [String: Any])
         // never crosses actor boundaries. Only Sendable values (Data + URL) get
