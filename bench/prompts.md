@@ -95,9 +95,9 @@ local-model-wrangler で preassembly テキストが「組み立てられて」�
 狙い: **`roundReadResultBudget` (ラウンド単位 read_file バジェット) の検証用**。大きめファイルを複数、パス明示で「まとめて読んで」と指示し、**1 ラウンドに `read_file` が複数並ぶ**状況を作る。指定 4 ファイルは個別 16KB cap でも合計が 24KB を大きく超えるので、バジェットが発火して 1 ラウンドの read 合計が抑えられるはず。
 
 検証の見方 (`agent.jsonl` / `./bench/analyze.sh bench-parallel-read`):
-- まず「1 ラウンドに `read_file` が 2 本以上」起きているか (起きなければバジェットは発火しようがない＝この合成プロンプトの前提が崩れている)
-- 発火後: そのラウンドの `read_file` 合計バイト ≤ ~24KB、`max TTFT` / `spike>30s` が Before(バジェット無し) より低いか
-- `final_prompt` / `final_tool` が膨らみすぎていないか
+- まず「1 ラウンドに `read_file` が 2 本以上」起きているか。`tool_call` イベントを turn/round で数える (起きなければバジェットは発火しようがない＝この合成プロンプトの前提が崩れている)
+- **発火確認は `stream_round` の `payload_messages[]` の tool メッセージ byte と `tool_result_bytes_total` で見る** (= トリム後の実値)。`tool_call.output_bytes` はバジェット適用**前**のフルサイズが記録されるので cap 確認には使わない
+- 発火後: `max TTFT` / `spike>30s` が Before(バジェット無し) より低いか、`final_prompt` / `final_tool`(=`tool_result_bytes_total`) が膨らみすぎていないか
 
 ```
 次の 4 ファイルをまとめて読んで、それぞれが何を担当しているかを 1 ファイル 1 行で要約して。探索や grep は不要、指定の 4 ファイルだけを読めばよい。

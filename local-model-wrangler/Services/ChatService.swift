@@ -2445,26 +2445,33 @@ class ChatService: ObservableObject {
         // body is non-isolated); MCP calls await URLSession, releasing the
         // MainActor for parallel HTTP roundtrips.
         if !parallelCalls.isEmpty {
-            var parallelOutcomes: [ToolOutcome] = []
+            // Buffer only successful read_file outcomes (so a multi-read burst can
+            // be budgeted before it hits one prefill); everything else applies as
+            // it completes, preserving incremental streaming for grep /
+            // semantic_search / MCP results.
+            var readBuffer: [ToolOutcome] = []
             await withTaskGroup(of: ToolOutcome.self) { group in
                 for call in parallelCalls {
                     group.addTask { await runOne(call) }
                 }
                 for await outcome in group {
-                    parallelOutcomes.append(outcome)
+                    if nameByCallID[outcome.callID] == "read_file", !outcome.isError {
+                        readBuffer.append(outcome)
+                    } else {
+                        applyOutcome(outcome)
+                    }
                 }
             }
-            // Flatten a multi-read burst's combined bytes before they hit one
-            // prefill (cache-safe: these results are new this round). A single
-            // read_file is left at its full 16KB; only ≥2 reads over budget trim.
-            parallelOutcomes = Self.applyRoundReadBudget(parallelOutcomes, nameByCallID: nameByCallID)
-            // Apply in original call order so history/logging stay deterministic
-            // (task-group completion order is not). The parallel lane has no
-            // mutating tools, so apply order has no correctness effect.
+            // Flatten the read burst (cache-safe: these results are new this
+            // round; a lone read keeps its full 16KB — only ≥2 over budget trim),
+            // then apply in original call order so history/logging stay
+            // deterministic. The parallel lane has no mutating tools, so apply
+            // order has no correctness effect.
+            let budgeted = Self.applyRoundReadBudget(readBuffer)
             let callOrder = Dictionary(
                 uniqueKeysWithValues: parallelCalls.enumerated().map { ($1.id, $0) }
             )
-            for outcome in parallelOutcomes.sorted(by: {
+            for outcome in budgeted.sorted(by: {
                 (callOrder[$0.callID] ?? 0) < (callOrder[$1.callID] ?? 0)
             }) {
                 applyOutcome(outcome)
@@ -2712,36 +2719,37 @@ class ChatService: ObservableObject {
     /// weak local model); this only flattens the concentration of a read burst.
     private static let roundReadResultBudget = 24 * 1024
 
-    /// Max-min fair trim of a round's `read_file` outcomes to
-    /// `roundReadResultBudget`: smallest results are kept whole and the largest
-    /// are head-truncated. No-op unless ≥2 read_file results combine past the
-    /// budget, so the model's read decisions and single reads are untouched —
-    /// only a multi-read burst's prefill spike is flattened. The trimmed text is
-    /// brand-new this round, so this never rewrites an existing message (the KV
-    /// cache prefix stays intact).
-    private static func applyRoundReadBudget(
-        _ outcomes: [ToolOutcome],
-        nameByCallID: [String: String]
-    ) -> [ToolOutcome] {
-        let readIdx = outcomes.indices.filter {
-            nameByCallID[outcomes[$0].callID] == "read_file" && !outcomes[$0].isError
-        }
-        let total = readIdx.reduce(0) { $0 + outcomes[$1].text.utf8.count }
-        guard readIdx.count >= 2, total > roundReadResultBudget else { return outcomes }
+    /// Smallest body a trimmed read is allowed to keep. Guarantees `trimReadResult`
+    /// always has room for its header + footer (so the result stays ≤ its
+    /// allocation) and that a trimmed read still carries useful content even in a
+    /// dense burst — at the cost of slightly overshooting the budget when many
+    /// large reads land at once (an acceptable trade vs. emitting useless stubs).
+    private static let minTrimmedReadBytes = 4 * 1024
 
-        var result = outcomes
+    /// Max-min fair trim of a round's successful `read_file` outcomes to
+    /// `roundReadResultBudget`: smallest results are kept whole and the largest
+    /// are head-truncated. Caller passes ONLY successful read_file outcomes.
+    /// No-op unless ≥2 of them combine past the budget, so the model's read
+    /// decisions and single reads are untouched — only a multi-read burst's
+    /// prefill spike is flattened. The trimmed text is brand-new this round, so
+    /// this never rewrites an existing message (the KV cache prefix stays intact).
+    private static func applyRoundReadBudget(_ reads: [ToolOutcome]) -> [ToolOutcome] {
+        let total = reads.reduce(0) { $0 + $1.text.utf8.count }
+        guard reads.count >= 2, total > roundReadResultBudget else { return reads }
+
+        var result = reads
         var remaining = roundReadResultBudget
-        var left = readIdx.count
+        var left = reads.count
         // Allocate to the smallest results first so they stay whole and the
         // budget concentrates on trimming the large ones.
-        for idx in readIdx.sorted(by: { outcomes[$0].text.utf8.count < outcomes[$1].text.utf8.count }) {
-            let size = outcomes[idx].text.utf8.count
-            let alloc = min(size, remaining / left)
+        for idx in reads.indices.sorted(by: { reads[$0].text.utf8.count < reads[$1].text.utf8.count }) {
+            let size = reads[idx].text.utf8.count
+            let alloc = min(size, max(remaining / left, minTrimmedReadBytes))
             if size > alloc {
                 result[idx] = ToolOutcome(
-                    callID: outcomes[idx].callID,
-                    text: trimToolResult(outcomes[idx].text, toBytes: alloc),
-                    isError: outcomes[idx].isError
+                    callID: reads[idx].callID,
+                    text: trimReadResult(reads[idx].text, toBytes: alloc),
+                    isError: false
                 )
             }
             remaining -= alloc
@@ -2750,18 +2758,54 @@ class ChatService: ObservableObject {
         return result
     }
 
-    /// Head-truncate `text` to roughly `maxBytes`, snapping back to the last line
-    /// boundary and appending a re-read hint.
-    private static func trimToolResult(_ text: String, toBytes maxBytes: Int) -> String {
-        if text.utf8.count <= maxBytes { return text }
-        let note = "\n\n... (trimmed to fit this round's combined read_file budget; "
-            + "read the rest with offset/limit)"
-        let budget = max(0, maxBytes - note.utf8.count)
-        var prefix = String(decoding: Array(text.utf8.prefix(budget)), as: UTF8.self)
-        if let lastNL = prefix.lastIndex(of: "\n") {
-            prefix = String(prefix[..<lastNL])
+    /// Parse a `read_file` slice header line like
+    /// `[read_file slice: lines 12–45 of 800 ...]` into (startLine, totalLines?).
+    private static func parseSliceHeader(_ line: String) -> (start: Int, total: Int?)? {
+        guard let lr = line.range(of: "lines ") else { return nil }
+        guard let start = Int(line[lr.upperBound...].prefix(while: \.isNumber)) else { return nil }
+        let total = line.range(of: " of ").flatMap {
+            Int(line[$0.upperBound...].prefix(while: \.isNumber))
         }
-        return prefix + note
+        return (start, total)
+    }
+
+    /// Head-truncate a `read_file` result to ~`maxBytes`, keeping whole lines and
+    /// re-emitting an ACCURATE slice header + a concrete next-offset hint. The
+    /// original chunk's "lines 1–X" header / trailing hint are dropped and
+    /// regenerated against the lines actually kept, so a follow-up offset/limit
+    /// read continues from the right line (not the pre-trim X). `maxBytes` is
+    /// guaranteed ≥ `minTrimmedReadBytes` by the caller, leaving room for the
+    /// header + footer.
+    private static func trimReadResult(_ text: String, toBytes maxBytes: Int) -> String {
+        if text.utf8.count <= maxBytes { return text }
+        var lines = text.components(separatedBy: "\n")
+        var start = 1
+        var total: Int?
+        if let first = lines.first, first.hasPrefix("[read_file slice:"),
+           let parsed = parseSliceHeader(first) {
+            start = parsed.start
+            total = parsed.total
+            lines.removeFirst()
+        }
+        let reserve = 220 // room for the regenerated header + footer
+        let bodyBudget = max(0, maxBytes - reserve)
+        var used = 0
+        var kept = 0
+        for line in lines {
+            let len = line.utf8.count + 1 // +1 for the newline
+            if kept > 0, used + len > bodyBudget { break }
+            used += len
+            kept += 1
+        }
+        let body = lines[0 ..< kept].joined(separator: "\n")
+        let endLine = start + kept - 1
+        let nextOffset = endLine + 1
+        let totalDesc = total.map(String.init) ?? "?"
+        let header = "[read_file slice: lines \(start)–\(endLine) of \(totalDesc) "
+            + "(trimmed to fit this round's combined read_file budget)]\n"
+        let footer = "\n\n... (truncated for the round read budget. Continue with read_file "
+            + "offset/limit, e.g. {\"offset\":\(nextOffset),\"limit\":200}.)"
+        return header + body + footer
     }
 
     // MARK: - Payload conversion
