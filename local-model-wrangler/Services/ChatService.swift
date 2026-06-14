@@ -1823,6 +1823,17 @@ class ChatService: ObservableObject {
         if let tools = toolDefinitions, !tools.isEmpty {
             body["tools"] = tools
         }
+        // Per-request generation cap. The model config's `max_tokens` only fed
+        // the server launch arg (`--max-tokens`), which does NOT bound a single
+        // completion — a runaway/looping generation could otherwise emit tens of
+        // thousands of tokens (observed: one round decoded ~30k tokens over 45
+        // minutes before the user cancelled). Sending it in the request body
+        // caps each round's generation. It's a sampling param, not prompt
+        // content, so it doesn't affect the KV-cache prefix; it's static per
+        // model and `.sortedKeys` keeps the bytes stable.
+        if let maxTokens = ConfigService.shared.selectedModel()?.maxTokens {
+            body["max_tokens"] = maxTokens
+        }
 
         // Make sure maxContext is known before the first response arrives so
         // the stats bar has a denominator to render.
