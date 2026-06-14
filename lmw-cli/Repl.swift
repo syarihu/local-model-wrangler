@@ -149,6 +149,12 @@ actor Repl {
         autoDenyApprovals = enabled
     }
 
+    /// Send a turn-cancel to the app (same message as `/cancel` and Ctrl+C).
+    /// Used by the one-shot wall-clock timeout to stop a runaway / stuck turn.
+    func requestCancel() async {
+        await client.send(.cancelTurn)
+    }
+
     init(client: LMWClient, ui: TerminalUI, initialMode: String?) {
         self.client = client
         self.ui = ui

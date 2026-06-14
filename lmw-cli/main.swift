@@ -10,6 +10,7 @@ import LMWProtocol
 let arguments = CommandLine.arguments.dropFirst()
 var requestedMode: String?
 var oneShotPrompt: String?
+var oneShotTimeoutSeconds: Int?
 
 var iterator = arguments.makeIterator()
 while let arg = iterator.next() {
@@ -26,12 +27,18 @@ while let arg = iterator.next() {
             exit(2)
         }
         oneShotPrompt = value
+    case "--timeout":
+        guard let value = iterator.next(), let secs = Int(value), secs > 0 else {
+            fputs("--timeout には正の秒数が必要です\n", stderr)
+            exit(2)
+        }
+        oneShotTimeoutSeconds = secs
     case "--version":
         print("lmw protocol v\(LMWProtocol.version)")
         exit(0)
     case "--help", "-h":
         print("""
-        usage: lmw [--mode explore|edit|command|auto_command] [--prompt "..."]
+        usage: lmw [--mode explore|edit|command|auto_command] [--prompt "..."] [--timeout SECS]
 
         local-model-wrangler の Mac アプリに接続して、ターミナルからチャットします。
         アプリが起動している必要があります。カレントディレクトリが探索対象に
@@ -40,6 +47,9 @@ while let arg = iterator.next() {
         --prompt/-p "..." を渡すと非対話のワンショット実行になります: プロンプトを
         1 回送り、ターン完了まで待って結果を出力し、終了します（ベンチ / スクリプト用）。
         承認要求は自動で拒否されます。
+
+        --timeout SECS  ワンショット時のみ有効。ターンが SECS 秒を超えたらキャンセルを
+        送って失敗終了します（暴走 / ハング対策）。
 
         セッション内コマンドは /help を参照してください。
         """)
@@ -128,15 +138,32 @@ func runREPL() async -> Int32 {
             ui.shutdown()
             return 2
         }
+        // Optional wall-clock guard: a runaway/stuck turn would otherwise hang
+        // the one-shot (and pile a huge response onto the app). On timeout we
+        // cancel the turn; if the app doesn't surface turn_done(cancelled) in a
+        // short grace window, force the connection closed so we still exit.
+        let timeoutTask: Task<Void, Never>? = oneShotTimeoutSeconds.map { secs in
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(secs) * 1_000_000_000)
+                if Task.isCancelled { return }
+                fputs("ワンショットがタイムアウト（\(secs)秒）— ターンをキャンセルします\n", stderr)
+                await repl.requestCancel()
+                try? await Task.sleep(nanoseconds: 15 * 1_000_000_000)
+                if Task.isCancelled { return }
+                fputs("キャンセルが時間内に反映されません — 切断します\n", stderr)
+                client.close()
+            }
+        }
         while let event = await eventIterator.next() {
             await repl.handle(event)
             if await repl.settled {
                 break
             }
         }
+        timeoutTask?.cancel()
         // The loop also exits when the event stream ends (lost connection /
-        // app quit). In that case oneShotOutcome is still .pending, so
-        // oneShotSucceeded is false and we report failure (exit 1).
+        // app quit / forced close on timeout). In those cases oneShotOutcome is
+        // still .pending, so oneShotSucceeded is false and we report failure.
         await client.send(.bye)
         client.close()
         ui.shutdown()

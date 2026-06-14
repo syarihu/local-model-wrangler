@@ -19,8 +19,11 @@
 #   --no-warmup    skip the (untagged) warmup run
 #
 # Env overrides:
-#   LMW       lmw binary to use (default: lmw). e.g. LMW=.build/release/lmw
-#   LMW_MODE  session mode for the one-shot runs (default: explore)
+#   LMW          lmw binary to use (default: lmw). e.g. LMW=.build/release/lmw
+#   LMW_MODE     session mode for the one-shot runs (default: explore)
+#   LMW_TIMEOUT  per-run wall-clock cap in seconds (default: 300). A runaway /
+#                stuck turn is cancelled past this and counted as a failed run,
+#                so one bad run can't hang the whole bench.
 #
 # Example:
 #   ./bench/run-cli.sh bench-medium 5
@@ -43,6 +46,7 @@ socket="$HOME/.local-model-wrangler/cli.sock"
 log="$HOME/.local-model-wrangler/logs/agent.jsonl"
 LMW="${LMW:-lmw}"
 LMW_MODE="${LMW_MODE:-explore}"
+LMW_TIMEOUT="${LMW_TIMEOUT:-300}"
 
 # --- args ---------------------------------------------------------------
 slug="${1:-}"
@@ -112,7 +116,7 @@ echo "🫛 prompt (first line): $(printf '%s' "$prompt" | head -1)"
 set_slug ""
 if [[ "$do_warmup" -eq 1 ]]; then
   echo "🫛 warmup run (not logged)…"
-  if ! "$LMW" -p "$prompt" --mode "$LMW_MODE" >/dev/null 2>&1; then
+  if ! "$LMW" -p "$prompt" --mode "$LMW_MODE" --timeout "$LMW_TIMEOUT" >/dev/null 2>&1; then
     echo "⚠ warmup run failed (continuing; warmup is not measured)" >&2
   fi
 fi
@@ -132,7 +136,7 @@ ok=0
 failed=0
 for i in $(seq 1 "$n"); do
   echo "🫛 run $i/${n}…"
-  if "$LMW" -p "$prompt" --mode "$LMW_MODE" >/dev/null 2>&1; then
+  if "$LMW" -p "$prompt" --mode "$LMW_MODE" --timeout "$LMW_TIMEOUT" >/dev/null 2>&1; then
     ok=$((ok + 1))
   else
     failed=$((failed + 1))
