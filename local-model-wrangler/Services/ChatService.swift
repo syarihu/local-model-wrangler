@@ -2787,7 +2787,14 @@ class ChatService: ObservableObject {
             total = parsed.total
             lines.removeFirst()
         }
-        let reserve = 220 // room for the regenerated header + footer
+        // Drop the original chunk's trailing hint + blank lines so they aren't
+        // counted as body — otherwise endLine/nextOffset would run past the real
+        // last line and reintroduce the offset-skip the header fix prevents.
+        while let last = lines.last, last.isEmpty || last.hasPrefix("... (truncated") {
+            lines.removeLast()
+        }
+
+        let reserve = 280 // room for the regenerated header + footer
         let bodyBudget = max(0, maxBytes - reserve)
         var used = 0
         var kept = 0
@@ -2797,12 +2804,24 @@ class ChatService: ObservableObject {
             used += len
             kept += 1
         }
-        let body = lines[0 ..< kept].joined(separator: "\n")
+        var body = lines[0 ..< kept].joined(separator: "\n")
+        // A single pathological long line is kept (kept >= 1) even if it alone
+        // exceeds the budget; hard-cap it at a UTF-8 boundary so the result still
+        // honors maxBytes. offset/limit can't sub-line, so the model re-reads the
+        // same line next time (with a full 16KB budget it usually then fits).
+        var lineTruncated = false
+        if body.utf8.count > bodyBudget {
+            body = String(decoding: Array(body.utf8.prefix(bodyBudget)), as: UTF8.self)
+            lineTruncated = true
+        }
         let endLine = start + kept - 1
-        let nextOffset = endLine + 1
+        // If the last kept line was cut mid-line, point back at it rather than the
+        // next line so its tail isn't skipped.
+        let nextOffset = lineTruncated ? endLine : endLine + 1
         let totalDesc = total.map(String.init) ?? "?"
+        let truncNote = lineTruncated ? "; last line truncated" : ""
         let header = "[read_file slice: lines \(start)–\(endLine) of \(totalDesc) "
-            + "(trimmed to fit this round's combined read_file budget)]\n"
+            + "(trimmed to fit this round's combined read_file budget\(truncNote))]\n"
         let footer = "\n\n... (truncated for the round read budget. Continue with read_file "
             + "offset/limit, e.g. {\"offset\":\(nextOffset),\"limit\":200}.)"
         return header + body + footer
