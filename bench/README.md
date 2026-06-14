@@ -116,6 +116,7 @@ Before/After の採用基準は **core metrics と pathology metrics を分け�
 | 1b: Shallow-explore | `bench-shallow-explore` | **探索行動の pathology 検知** (暴走発生率) | 2-6 (バラつく前提) | ❌ pathology |
 | 2: Medium | `bench-medium` | 機能横断調査・累積中規模 | 8-12 | **✅ 主 KPI** |
 | 3: Path-trace | `bench-path-trace` | 特定経路追跡・累積大規模 | 10-15 | **✅ 主 KPI** |
+| 4: Parallel-read | `bench-parallel-read` | `roundReadResultBudget` 検証 (1 ラウンド並列 read のスパイク) | 1-2 | ❌ targeted |
 
 ### Shallow を 2 種類に分けた理由
 

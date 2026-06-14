@@ -10,6 +10,7 @@
 | `bench-shallow-explore` | 探索行動 bench (LLM の暴走しやすさを観測)。path 不明示の曖昧型 |
 | `bench-medium` | 主 KPI 用、機能横断調査 |
 | `bench-path-trace` | 主 KPI 用、特定経路追跡 |
+| `bench-parallel-read` | `roundReadResultBudget` 検証用。大ファイル複数を 1 ラウンドで並列 read させ、ラウンド合計 read バジェットの発火を観測 |
 
 ```bash
 yq -i '.bench_slug = "bench-medium"' ~/.local-model-wrangler/config/settings.yaml
@@ -84,6 +85,29 @@ local-model-wrangler で preassembly テキストが「組み立てられて」�
 - ターンを跨いで残る部分・破棄される部分の境界
 
 を簡潔に列挙する。最後に「なぜ payloadContentOverride という形式に落ち着いたか」(KV cache prefix 保護) を 2-3 行で総括。回答全体で 1500 文字以内。コード変更は不要。
+```
+
+---
+
+## Bench 4: Parallel-read (`bench_slug: bench-parallel-read`)
+
+期待 rounds: 1-2
+狙い: **`roundReadResultBudget` (ラウンド単位 read_file バジェット) の検証用**。大きめファイルを複数、パス明示で「まとめて読んで」と指示し、**1 ラウンドに `read_file` が複数並ぶ**状況を作る。指定 4 ファイルは個別 16KB cap でも合計が 24KB を大きく超えるので、バジェットが発火して 1 ラウンドの read 合計が抑えられるはず。
+
+検証の見方 (`agent.jsonl` / `./bench/analyze.sh bench-parallel-read`):
+- まず「1 ラウンドに `read_file` が 2 本以上」起きているか (起きなければバジェットは発火しようがない＝この合成プロンプトの前提が崩れている)
+- 発火後: そのラウンドの `read_file` 合計バイト ≤ ~24KB、`max TTFT` / `spike>30s` が Before(バジェット無し) より低いか
+- `final_prompt` / `final_tool` が膨らみすぎていないか
+
+```
+次の 4 ファイルをまとめて読んで、それぞれが何を担当しているかを 1 ファイル 1 行で要約して。探索や grep は不要、指定の 4 ファイルだけを読めばよい。
+
+- local-model-wrangler/Services/AgentMetricsLogger.swift
+- local-model-wrangler/Services/BuiltinToolProvider.swift
+- local-model-wrangler/Services/BuiltinWebFetchTool.swift
+- local-model-wrangler/Services/CLISessionForwarder.swift
+
+回答は 4 行の箇条書きだけ。コード変更は不要。
 ```
 
 ---
