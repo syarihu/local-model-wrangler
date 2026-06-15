@@ -4,6 +4,11 @@ import Foundation
 
 struct ModelsConfig: Codable {
     var models: [String: ModelConfig]
+    /// Model IDs in the order they appear in `models.yaml`. `models` is an unordered
+    /// dictionary, so this array is the source of truth for "config file order".
+    /// Not part of `CodingKeys` (managed by `ConfigService` during YAML load/save),
+    /// so it carries a default to keep the synthesized `Codable` happy.
+    var order: [String] = []
 
     enum CodingKeys: String, CodingKey {
         case models

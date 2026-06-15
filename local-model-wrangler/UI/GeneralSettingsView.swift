@@ -7,6 +7,7 @@ struct GeneralSettingsView: View {
     @State private var editUvPath: String = ""
     @State private var editMlxVenvPath: String = ""
     @State private var editStatusBarDisplayMode: StatusBarDisplayMode = .iconOnly
+    @State private var editModelListSortOrder: ModelListSortOrder = AppSettings.defaultModelListSortOrder
     @State private var editMaxToolRounds: Int = AppSettings.defaultMaxToolRounds
     @State private var editEnableCodeAutoRAG: Bool = AppSettings.defaultEnableCodeAutoRAG
     @State private var editDefaultSessionMode: SessionMode = AppSettings.defaultDefaultSessionMode
@@ -56,6 +57,18 @@ struct GeneralSettingsView: View {
                 }
                 .pickerStyle(.menu)
                 Text("画面が狭くてアイコンが隠れる場合は「アイコンのみ」を推奨")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("モデル一覧") {
+                Picker("並び順", selection: $editModelListSortOrder) {
+                    ForEach(ModelListSortOrder.allCases, id: \.self) { order in
+                        Text(order.label).tag(order)
+                    }
+                }
+                .pickerStyle(.menu)
+                Text("モデル設定・サーバー管理・メニューバーのモデル一覧の並び順。「設定ファイル順」は models.yaml に書かれた順番をそのまま表示する (アプリ側で並べ替え保存しても順序は保たれる)。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -185,6 +198,7 @@ struct GeneralSettingsView: View {
         editUvPath = appSettingsService.settings.uvPath
         editMlxVenvPath = appSettingsService.settings.mlxVenvPath
         editStatusBarDisplayMode = appSettingsService.settings.statusBarDisplayMode
+        editModelListSortOrder = appSettingsService.settings.modelListSortOrder
         editMaxToolRounds = appSettingsService.settings.maxToolRounds
         editEnableCodeAutoRAG = appSettingsService.settings.enableCodeAutoRAG
         editDefaultSessionMode = appSettingsService.settings.defaultSessionMode
@@ -215,6 +229,7 @@ struct GeneralSettingsView: View {
         appSettingsService.settings.uvPath = editUvPath
         appSettingsService.settings.mlxVenvPath = editMlxVenvPath
         appSettingsService.settings.statusBarDisplayMode = editStatusBarDisplayMode
+        appSettingsService.settings.modelListSortOrder = editModelListSortOrder
         // Clamp to at least 1 to avoid getting stuck on a bad value. The upper bound is 200 on the UI Stepper.
         let clampedMaxToolRounds = max(1, editMaxToolRounds)
         appSettingsService.settings.maxToolRounds = clampedMaxToolRounds

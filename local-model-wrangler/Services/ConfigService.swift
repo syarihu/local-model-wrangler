@@ -34,13 +34,14 @@ class ConfigService: ObservableObject {
                         models[key] = model
                     }
                 }
-                config = ModelsConfig(models: models)
+                let order = Self.parseModelOrder(yaml: content, knownKeys: Set(models.keys))
+                config = ModelsConfig(models: models, order: order)
 
                 if let savedID = UserDefaults.standard.string(forKey: "selectedModelID"),
                    models.keys.contains(savedID) {
                     selectedModelID = savedID
                 } else if !models.isEmpty {
-                    selectedModelID = models.keys.sorted().first
+                    selectedModelID = displayOrderedModelIDs().first
                 }
             }
 
@@ -57,10 +58,15 @@ class ConfigService: ObservableObject {
     @discardableResult
     func save() -> Bool {
         do {
-            var root: [String: Any] = [:]
-            var modelsDict: [String: [String: Any]] = [:]
+            // Preserve the on-disk model order: write in `config.order`, with any
+            // keys not yet tracked appended (sorted, for determinism). Building a
+            // Yams `Node` mapping and serializing with `sortKeys: false` keeps that
+            // top-level order; per-model fields are inserted alphabetically to match
+            // the previous (Yams default-sorted) output and minimize file churn.
+            var modelPairs: [(Node, Node)] = []
 
-            for (key, model) in config.models.sorted(by: { $0.key < $1.key }) {
+            for key in orderedKeysForSave() {
+                guard let model = config.models[key] else { continue }
                 var m: [String: Any] = [:]
                 m["name"] = model.name
                 if let v = model.backend { m["backend"] = v }
@@ -98,12 +104,14 @@ class ConfigService: ObservableObject {
                 if let v = model.specNgramModNMatch { m["spec_ngram_mod_n_match"] = v }
                 if let v = model.specNgramModNMin { m["spec_ngram_mod_n_min"] = v }
                 if let v = model.specNgramModNMax { m["spec_ngram_mod_n_max"] = v }
-                modelsDict[key] = m
+
+                let fieldPairs: [(Node, Node)] = m.sorted { $0.key < $1.key }
+                    .map { (Node($0.key, Tag(.str)), Self.yamlNode(from: $0.value)) }
+                modelPairs.append((Node(key, Tag(.str)), Node.mapping(Node.Mapping(fieldPairs))))
             }
 
-            root["models"] = modelsDict
-
-            let yamlString = try Yams.dump(object: root)
+            let root = Node.mapping(Node.Mapping([(Node("models", Tag(.str)), Node.mapping(Node.Mapping(modelPairs)))]))
+            let yamlString = try Yams.serialize(node: root, sortKeys: false)
             try yamlString.write(to: configPath, atomically: true, encoding: .utf8)
 
             lastError = nil
@@ -114,6 +122,80 @@ class ConfigService: ObservableObject {
         }
     }
 
+    // MARK: - Ordering
+
+    /// Keys in the order they should be written to disk: the tracked `config.order`
+    /// first (skipping any deleted models), then any models not yet present in the
+    /// order array, appended in sorted order for determinism.
+    private func orderedKeysForSave() -> [String] {
+        var result = config.order.filter { config.models[$0] != nil }
+        let seen = Set(result)
+        for key in config.models.keys.sorted() where !seen.contains(key) {
+            result.append(key)
+        }
+        return result
+    }
+
+    /// Model IDs in the order they should be displayed in the UI, honoring the
+    /// user's `modelListSortOrder` preference. `.configOrder` mirrors the on-disk
+    /// order; `.alphabetical` sorts by display name (case-insensitive).
+    func displayOrderedModelIDs() -> [String] {
+        switch AppSettingsService.shared.settings.modelListSortOrder {
+        case .configOrder:
+            return orderedKeysForSave()
+        case .alphabetical:
+            return config.models.keys.sorted { lhs, rhs in
+                let lhsName = config.models[lhs]?.name ?? lhs
+                let rhsName = config.models[rhs]?.name ?? rhs
+                return lhsName.localizedCaseInsensitiveCompare(rhsName) == .orderedAscending
+            }
+        }
+    }
+
+    /// Parse the top-level `models:` mapping in document order. Yams' `load` returns
+    /// an unordered dictionary, so a second `compose` pass is used purely to recover
+    /// the key order. Keys not present in `knownKeys` (failed to parse) are skipped;
+    /// any known key missing from the document is appended (sorted) defensively.
+    private static func parseModelOrder(yaml: String, knownKeys: Set<String>) -> [String] {
+        var order: [String] = []
+        if let root = try? Yams.compose(yaml: yaml),
+           let modelsMapping = root["models"]?.mapping {
+            for (keyNode, _) in modelsMapping {
+                if let key = keyNode.string, knownKeys.contains(key), !order.contains(key) {
+                    order.append(key)
+                }
+            }
+        }
+        for key in knownKeys.sorted() where !order.contains(key) {
+            order.append(key)
+        }
+        return order
+    }
+
+    /// Convert a model field value into a Yams `Node` via the library's representer.
+    /// `.represented()` applies *conditional* quoting (e.g. a string `"123"` / `"true"`
+    /// / `""` is emitted single-quoted so it reloads as a `String`, while plain
+    /// strings like `q8_0` stay unquoted) — the same behavior the old
+    /// `Yams.dump(object:)` path had. A hand-rolled `Node(value, Tag(.str))` does NOT
+    /// quote ambiguous strings in Yams 6.2.1, so it would silently re-type
+    /// number/bool-looking `name`/`alias` values on the next load (verified).
+    private static func yamlNode(from value: Any) -> Node {
+        switch value {
+        case let v as Bool:
+            return Node.scalar(v.represented())
+        case let v as Int:
+            return Node.scalar(v.represented())
+        case let v as Double:
+            return Node.scalar(v.represented())
+        case let v as String:
+            return Node.scalar(v.represented())
+        case let v as [String]:
+            return Node(v.map { Node.scalar($0.represented()) })
+        default:
+            return Node(String(describing: value), Tag(.str))
+        }
+    }
+
     // MARK: - CRUD
 
     @discardableResult
@@ -121,10 +203,14 @@ class ConfigService: ObservableObject {
         // Invariant: the dict key and ModelConfig.id must always match.
         var m = model
         m.id = id
-        let snapshot = config.models
+        let snapshot = config
         config.models[id] = m
+        // New models go to the end of the config-file order.
+        if !config.order.contains(id) {
+            config.order.append(id)
+        }
         if !save() {
-            config.models = snapshot
+            config = snapshot
             return false
         }
         return true
@@ -132,16 +218,17 @@ class ConfigService: ObservableObject {
 
     @discardableResult
     func deleteModel(id: String) -> Bool {
-        let snapshot = config.models
+        let snapshot = config
         let snapshotSelectedID = selectedModelID
         config.models.removeValue(forKey: id)
+        config.order.removeAll { $0 == id }
         if selectedModelID == id {
             // Go through selectModel to rewrite UserDefaults consistently.
             // (Passing nil also removes the key.)
-            selectModel(config.models.keys.sorted().first)
+            selectModel(displayOrderedModelIDs().first)
         }
         if !save() {
-            config.models = snapshot
+            config = snapshot
             if selectedModelID != snapshotSelectedID {
                 selectModel(snapshotSelectedID)
             }
@@ -158,13 +245,57 @@ class ConfigService: ObservableObject {
         let newID = "\(id)_copy_\(Int(Date().timeIntervalSince1970))"
         // Invariant: the dict key and ModelConfig.id must always match.
         newModel.id = newID
-        let snapshot = config.models
+        let snapshot = config
         config.models[newID] = newModel
+        // Place the copy right after the original in the config-file order.
+        if let idx = config.order.firstIndex(of: id) {
+            config.order.insert(newID, at: idx + 1)
+        } else {
+            config.order.append(newID)
+        }
         if !save() {
-            config.models = snapshot
+            config = snapshot
             return nil
         }
         return newID
+    }
+
+    /// Apply an edited model, optionally changing its ID. On a pure field edit
+    /// (`newID == oldID`) the entry is replaced in place. On an ID rename the old
+    /// key is removed, the new one inserted **at the same position in `config.order`**
+    /// (so the model keeps its config-file slot instead of jumping to the end), and
+    /// the current selection follows the rename. Saves with full rollback on
+    /// failure. The caller is responsible for validating that `newID` is non-empty
+    /// and not already taken.
+    @discardableResult
+    func updateModel(oldID: String, newID: String, model: ModelConfig) -> Bool {
+        let snapshot = config
+        let snapshotSelectedID = selectedModelID
+        // Invariant: the dict key and ModelConfig.id must always match.
+        var updated = model
+        updated.id = newID
+        if newID == oldID {
+            config.models[oldID] = updated
+        } else {
+            config.models.removeValue(forKey: oldID)
+            config.models[newID] = updated
+            if let idx = config.order.firstIndex(of: oldID) {
+                config.order[idx] = newID
+            } else if !config.order.contains(newID) {
+                config.order.append(newID)
+            }
+            if selectedModelID == oldID {
+                selectModel(newID)
+            }
+        }
+        if !save() {
+            config = snapshot
+            if selectedModelID != snapshotSelectedID {
+                selectModel(snapshotSelectedID)
+            }
+            return false
+        }
+        return true
     }
 
     // MARK: - Selection

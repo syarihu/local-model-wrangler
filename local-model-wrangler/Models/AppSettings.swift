@@ -20,6 +20,25 @@ enum SemanticSearchState: String, Codable {
     case declined // user chose "don't use"
 }
 
+/// How the model list is ordered in the UI (model settings list, server-management
+/// picker, status-bar submenu). This is a *display-only* preference; the on-disk
+/// order in `models.yaml` is always preserved as-is (load reads the file order,
+/// save writes it back unchanged, new models append to the end), so switching this
+/// never rewrites the file.
+enum ModelListSortOrder: String, Codable, CaseIterable {
+    /// Show models in the exact order they appear in `models.yaml`.
+    case configOrder = "config_order"
+    /// Sort by display name (ascending, case-insensitive).
+    case alphabetical
+
+    var label: String {
+        switch self {
+        case .configOrder: "設定ファイル順"
+        case .alphabetical: "アルファベット順"
+        }
+    }
+}
+
 /// Tool definition filter for PoC #1. As a check before introducing the dynamic
 /// tool-loading design, this switch compares TTFT (first byte) for the same
 /// prompt while varying the size of `tools[]`.
@@ -223,6 +242,10 @@ struct AppSettings: Codable {
     /// Threshold for best-effort cleanup of old logs on each call.
     var runCommandLogRetentionDays: Int
 
+    /// Display ordering for the model list across the UI. Does not affect the
+    /// on-disk `models.yaml` order. Default is `.configOrder`.
+    var modelListSortOrder: ModelListSortOrder
+
     static let defaultBaseDirectory = "~/.local-model-wrangler"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
@@ -256,6 +279,7 @@ struct AppSettings: Codable {
     static let defaultRunCommandTailLines = 20
     static let defaultRunCommandErrorLineCap = 8
     static let defaultRunCommandLogRetentionDays = 7
+    static let defaultModelListSortOrder: ModelListSortOrder = .configOrder
 
     static var `default`: AppSettings {
         AppSettings(
@@ -279,7 +303,8 @@ struct AppSettings: Codable {
             auxiliaryStartBackoffUntil: nil,
             runCommandTailLines: defaultRunCommandTailLines,
             runCommandErrorLineCap: defaultRunCommandErrorLineCap,
-            runCommandLogRetentionDays: defaultRunCommandLogRetentionDays
+            runCommandLogRetentionDays: defaultRunCommandLogRetentionDays,
+            modelListSortOrder: defaultModelListSortOrder
         )
     }
 
@@ -304,7 +329,8 @@ struct AppSettings: Codable {
         auxiliaryStartBackoffUntil: Date?,
         runCommandTailLines: Int,
         runCommandErrorLineCap: Int,
-        runCommandLogRetentionDays: Int
+        runCommandLogRetentionDays: Int,
+        modelListSortOrder: ModelListSortOrder
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -327,6 +353,7 @@ struct AppSettings: Codable {
         self.runCommandTailLines = runCommandTailLines
         self.runCommandErrorLineCap = runCommandErrorLineCap
         self.runCommandLogRetentionDays = runCommandLogRetentionDays
+        self.modelListSortOrder = modelListSortOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -399,6 +426,8 @@ struct AppSettings: Codable {
         let rawRetentionDays = (try? c.decodeIfPresent(Int.self, forKey: .runCommandLogRetentionDays))
             .flatMap { $0 } ?? Self.defaultRunCommandLogRetentionDays
         runCommandLogRetentionDays = min(max(rawRetentionDays, 0), 365)
+        modelListSortOrder = (try? c.decodeIfPresent(ModelListSortOrder.self, forKey: .modelListSortOrder))
+            .flatMap { $0 } ?? Self.defaultModelListSortOrder
     }
 
     enum CodingKeys: String, CodingKey {
@@ -423,5 +452,6 @@ struct AppSettings: Codable {
         case runCommandTailLines = "run_command_tail_lines"
         case runCommandErrorLineCap = "run_command_error_line_cap"
         case runCommandLogRetentionDays = "run_command_log_retention_days"
+        case modelListSortOrder = "model_list_sort_order"
     }
 }

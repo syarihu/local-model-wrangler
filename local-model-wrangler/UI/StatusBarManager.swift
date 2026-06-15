@@ -52,6 +52,10 @@ class StatusBarManager: NSObject, ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateIcon()
+                // Rebuild the menu so the model submenu reflects a changed
+                // `modelListSortOrder` (the submenu is built from
+                // `displayOrderedModelIDs()` in populateMenu).
+                self?.updateMenu()
             }
             .store(in: &cancellables)
     }
@@ -119,7 +123,8 @@ class StatusBarManager: NSObject, ObservableObject {
 
         // Model selector submenu
         let modelMenu = NSMenu(title: "モデル選択")
-        for (id, model) in configService.config.models.sorted(by: { $0.value.name < $1.value.name }) {
+        for id in configService.displayOrderedModelIDs() {
+            guard let model = configService.config.models[id] else { continue }
             let item = NSMenuItem(
                 title: model.name,
                 action: #selector(modelSelected(_:)),

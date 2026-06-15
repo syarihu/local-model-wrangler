@@ -11,6 +11,8 @@ struct ServerManagementView: View {
     @ObservedObject var semanticIndex: SemanticIndexService = .shared
     @ObservedObject var externalMCPService: ExternalMCPService = .shared
     @ObservedObject var mcpRegistry: MCPRegistry = .shared
+    /// Observe app settings so the model picker re-sorts when `modelListSortOrder` changes.
+    @ObservedObject var appSettingsService: AppSettingsService = .shared
 
     @State private var editTarget: ServerEditTarget?
     @State private var externalEditTarget: ExternalMCPServer?
@@ -409,7 +411,10 @@ struct ServerManagementView: View {
 
     @ViewBuilder
     private var modelPicker: some View {
-        let modelEntries = configService.config.models.sorted { $0.value.name < $1.value.name }
+        let modelEntries: [(key: String, value: ModelConfig)] = configService.displayOrderedModelIDs()
+            .compactMap { id in
+                configService.config.models[id].map { (key: id, value: $0) }
+            }
         Menu {
             ForEach(modelEntries, id: \.key) { id, model in
                 Button {

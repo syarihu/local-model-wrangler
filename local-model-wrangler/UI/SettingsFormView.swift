@@ -4,6 +4,9 @@ struct SettingsFormView: View {
     @ObservedObject var configService: ConfigService
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var windowState: SettingsWindowState = .shared
+    /// Observe app settings so the model list re-sorts immediately when the user
+    /// changes `modelListSortOrder`.
+    @ObservedObject var appSettingsService: AppSettingsService = .shared
 
     @State private var selectedModelID: String?
     @State private var showAddModelSheet: Bool = false
@@ -57,7 +60,7 @@ struct SettingsFormView: View {
     private var modelSettingsContent: some View {
         HSplitView {
             VStack(spacing: 0) {
-                List(configService.config.models.keys.sorted(), id: \.self, selection: $selectedModelID) { key in
+                List(configService.displayOrderedModelIDs(), id: \.self, selection: $selectedModelID) { key in
                     let model = configService.config.models[key]!
                     let isSelected = key == configService.selectedModelID
                     HStack {
@@ -143,7 +146,7 @@ struct SettingsFormView: View {
                 Button("削除", role: .destructive) {
                     if let id = selectedModelID {
                         if configService.deleteModel(id: id) {
-                            selectedModelID = configService.config.models.keys.sorted().first
+                            selectedModelID = configService.displayOrderedModelIDs().first
                         } else {
                             crudErrorMessage = configService.lastError ?? "モデルの削除に失敗しました。"
                         }
@@ -613,27 +616,10 @@ private struct ModelEditForm: View {
 
         applyEdit(&updated)
 
-        // Snapshot used to roll back all state if writing to YAML fails.
-        let snapshotModels = configService.config.models
-        let snapshotSelectedID = configService.selectedModelID
-
-        if trimmedNewID == modelID {
-            configService.config.models[modelID] = updated
-        } else {
-            updated.id = trimmedNewID
-            configService.config.models.removeValue(forKey: modelID)
-            configService.config.models[trimmedNewID] = updated
-            if configService.selectedModelID == modelID {
-                configService.selectModel(trimmedNewID)
-            }
-        }
-
-        if !configService.save() {
-            // Rollback: restore memory / UserDefaults to their pre-save state.
-            configService.config.models = snapshotModels
-            if configService.selectedModelID != snapshotSelectedID {
-                configService.selectModel(snapshotSelectedID)
-            }
+        // Delegate to ConfigService so `config.order` (config-file ordering),
+        // selection, save, and rollback are maintained atomically — a rename keeps
+        // the model's position in the order instead of dropping it to the end.
+        if !configService.updateModel(oldID: modelID, newID: trimmedNewID, model: updated) {
             saveErrorMessage = configService.lastError ?? "保存に失敗しました。"
             return
         }
