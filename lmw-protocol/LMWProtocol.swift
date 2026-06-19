@@ -51,6 +51,10 @@ public enum CLIClientMessage: Codable, Sendable {
     case setMode(SetMode)
     case cancelTurn
     case continueTurn
+    /// Ask the app to bring up the Anthropic-compatible proxy against the
+    /// running backend (for `lmw run claude`) without a model reload. The app
+    /// replies with a fresh `hello_ok` carrying the now-live `anthropicBaseURL`.
+    case ensureProxy
     case bye
 
     public struct Hello: Codable, Sendable {
@@ -119,6 +123,7 @@ public enum CLIClientMessage: Codable, Sendable {
         case setMode = "set_mode"
         case cancelTurn = "cancel_turn"
         case continueTurn = "continue_turn"
+        case ensureProxy = "ensure_proxy"
         case bye
     }
 
@@ -132,6 +137,7 @@ public enum CLIClientMessage: Codable, Sendable {
         case .setMode: self = try .setMode(c.decode(SetMode.self, forKey: .payload))
         case .cancelTurn: self = .cancelTurn
         case .continueTurn: self = .continueTurn
+        case .ensureProxy: self = .ensureProxy
         case .bye: self = .bye
         }
     }
@@ -159,6 +165,8 @@ public enum CLIClientMessage: Codable, Sendable {
             try c.encode(Kind.cancelTurn, forKey: .type)
         case .continueTurn:
             try c.encode(Kind.continueTurn, forKey: .type)
+        case .ensureProxy:
+            try c.encode(Kind.ensureProxy, forKey: .type)
         case .bye:
             try c.encode(Kind.bye, forKey: .type)
         }
@@ -188,11 +196,33 @@ public enum CLIServerMessage: Codable, Sendable {
         /// Whether the chat LLM server (llama-server etc.) is currently running.
         public var serverRunning: Bool
         public var modelName: String
+        /// OpenAI-compatible base URL (`.../v1`) when the chat server is up,
+        /// for agents that speak OpenAI (Codex etc.). nil when not running.
+        /// Optional on the wire so older clients/servers stay compatible.
+        ///
+        /// Spelled `Url`, not `URL`, on purpose: with `.convertToSnakeCase` /
+        /// `.convertFromSnakeCase`, a `URL` acronym does not round-trip
+        /// (`openaiBaseURL` → `openai_base_url` → `openaiBaseUrl`), so the
+        /// decoded value silently goes nil. `Url` is symmetric.
+        public var openaiBaseUrl: String?
+        /// Anthropic-compatible base URL when the Anthropic proxy is up, for
+        /// agents that speak Anthropic (Claude Code). nil when the proxy is
+        /// not running. Optional on the wire for compatibility. See the note on
+        /// `openaiBaseUrl` for why this is `Url`, not `URL`.
+        public var anthropicBaseUrl: String?
 
-        public init(protocolVersion: Int, serverRunning: Bool, modelName: String) {
+        public init(
+            protocolVersion: Int,
+            serverRunning: Bool,
+            modelName: String,
+            openaiBaseUrl: String? = nil,
+            anthropicBaseUrl: String? = nil
+        ) {
             self.protocolVersion = protocolVersion
             self.serverRunning = serverRunning
             self.modelName = modelName
+            self.openaiBaseUrl = openaiBaseUrl
+            self.anthropicBaseUrl = anthropicBaseUrl
         }
     }
 

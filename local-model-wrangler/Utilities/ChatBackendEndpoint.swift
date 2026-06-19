@@ -20,6 +20,21 @@ enum ChatBackendEndpoint {
         return URL(string: "http://\(serverEndpoint)/v1/chat/completions")
     }
 
+    /// OpenAI-compatible base URL (`.../v1`) for external agents (Codex etc.),
+    /// or nil while the chat server is not running. The agent appends paths
+    /// like `/chat/completions` itself, so this stops at `/v1`.
+    static func openAIBaseURL() -> String? {
+        guard ProcessManager.shared.status == .running else { return nil }
+        return "http://\(serverEndpoint)/v1"
+    }
+
+    /// Anthropic-compatible base URL for Claude Code, served by the proxy, or
+    /// nil while the proxy is not running.
+    static func anthropicBaseURL() -> String? {
+        guard ProcessManager.shared.anthropicProxyRunning else { return nil }
+        return "http://127.0.0.1:\(CommandLineBuilder.mlxProxyPort)"
+    }
+
     /// mlx_lm.server requires an identifier matching the --model argument given
     /// at startup, so prefer hfRepo or modelPath.
     static func modelIdentifier() -> String {

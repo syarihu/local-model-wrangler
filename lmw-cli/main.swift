@@ -8,6 +8,14 @@ import LMWProtocol
 // client over the app's Unix domain socket.
 
 let arguments = CommandLine.arguments.dropFirst()
+
+// `lmw run <agent>` launches an external agent (Claude Code / Codex) against the
+// app-managed server instead of starting the built-in chat. It never returns
+// (execs into the agent or exits), so dispatch before the chat-arg parsing.
+if arguments.first == "run" {
+    await RunAgent.run(arguments: arguments.dropFirst())
+}
+
 var requestedMode: String?
 var oneShotPrompt: String?
 var oneShotTimeoutSeconds: Int?
@@ -39,10 +47,16 @@ while let arg = iterator.next() {
     case "--help", "-h":
         print("""
         usage: lmw [--mode explore|edit|command|auto_command] [--prompt "..."] [--timeout SECS]
+               lmw run <claude|codex> [-- agent-args...]
 
         local-model-wrangler の Mac アプリに接続して、ターミナルからチャットします。
         アプリが起動している必要があります。カレントディレクトリが探索対象に
         登録されていれば、そのリポジトリがセッションのターゲットになります。
+
+        run サブコマンド: Claude Code / Codex の接続先をアプリ管理のローカルサーバーに
+        向けて起動します（ollama run 風）。サーバーが起動していれば、Claude Code 用の
+        Anthropic プロキシは必要に応じて自動起動します（モデルの再ロードは不要）。
+        `--` 以降の引数はそのままエージェントへ渡します。
 
         --prompt/-p "..." を渡すと非対話のワンショット実行になります: プロンプトを
         1 回送り、ターン完了まで待って結果を出力し、終了します（ベンチ / スクリプト用）。

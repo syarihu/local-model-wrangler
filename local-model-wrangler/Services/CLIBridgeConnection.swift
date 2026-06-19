@@ -97,6 +97,9 @@ final class CLIBridgeConnection {
         case .continueTurn:
             guard requireHandshake() else { return }
             handleContinueTurn()
+        case .ensureProxy:
+            guard requireHandshake() else { return }
+            handleEnsureProxy()
         case .bye:
             close(notifyClient: false)
         }
@@ -119,11 +122,27 @@ final class CLIBridgeConnection {
             return
         }
         handshakeDone = true
+        sendHelloOK()
+    }
+
+    private func sendHelloOK() {
         send(.helloOK(.init(
             protocolVersion: LMWProtocol.version,
             serverRunning: ProcessManager.shared.status == .running,
-            modelName: ChatBackendEndpoint.modelIdentifier()
+            modelName: ChatBackendEndpoint.modelIdentifier(),
+            openaiBaseUrl: ChatBackendEndpoint.openAIBaseURL(),
+            anthropicBaseUrl: ChatBackendEndpoint.anthropicBaseURL()
         )))
+    }
+
+    /// `lmw run claude` needs an Anthropic endpoint. Start the proxy against the
+    /// running backend (no model reload), then report the refreshed base URLs.
+    private func handleEnsureProxy() {
+        Task { @MainActor in
+            _ = await ProcessManager.shared.ensureAnthropicProxy()
+            guard !closed else { return }
+            sendHelloOK()
+        }
     }
 
     private func handleStartSession(_ p: CLIClientMessage.StartSession) {
