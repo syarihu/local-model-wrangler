@@ -1,0 +1,6 @@
+/* Localizable.strings (English / base)
+   Semantic-key catalog for the macOS app UI. Keys are dot-namespaced
+   (e.g. "settings.tab.server"); values are the displayed text.
+   Keep keys in sync with ja.lproj/Localizable.strings. */
+
+"app.name" = "Local Model Wrangler";

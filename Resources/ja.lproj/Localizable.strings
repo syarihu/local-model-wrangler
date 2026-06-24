@@ -1,0 +1,5 @@
+/* Localizable.strings (Japanese)
+   Semantic-key catalog for the macOS app UI. Keys must match
+   en.lproj/Localizable.strings; values are the Japanese text. */
+
+"app.name" = "Local Model Wrangler";

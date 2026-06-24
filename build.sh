@@ -46,6 +46,17 @@ cp "${SCRIPT_DIR}/Info.plist" "${APP_BUNDLE}/Contents/"
 cp "${SCRIPT_DIR}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/"
 cp "${SCRIPT_DIR}/Resources/"*.png "${APP_BUNDLE}/Contents/Resources/"
 
+# Copy localized resources (.lproj) into the bundle. Use find (not a glob) so the
+# build doesn't break when a directory is absent or named unexpectedly, and so a
+# malformed .strings is caught here rather than silently falling back at runtime.
+while IFS= read -r lproj; do
+    cp -R "$lproj" "${APP_BUNDLE}/Contents/Resources/"
+done < <(find "${SCRIPT_DIR}/Resources" -name '*.lproj' -type d)
+
+while IFS= read -r plist; do
+    plutil -lint "$plist" >/dev/null || { echo "Invalid localization file: $plist"; exit 1; }
+done < <(find "${APP_BUNDLE}/Contents/Resources" \( -name '*.strings' -o -name '*.stringsdict' \) -type f)
+
 echo "App bundle: ${APP_BUNDLE}"
 
 # Install to ~/Applications (app) and a PATH dir (lmw CLI)
