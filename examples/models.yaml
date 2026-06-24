@@ -1,0 +1,76 @@
+# Sample model definitions for Local Model Wrangler.
+#
+# Copy the entries you need into ~/.local-model-wrangler/config/models.yaml,
+# then replace the model_path placeholders with the actual paths on your machine.
+#
+# The first two entries are the same model (Qwen3.6-27B) on either backend:
+# llama.cpp (GGUF) and MLX. The last entry is an MoE model (Qwen3.6-35B-A3B,
+# 35B total / 3B active) that runs faster — about 60 token/s on a Mac Studio
+# M1 Ultra 128GB.
+models:
+  # llama.cpp backend (default). GGUF model with MTP speculative decoding.
+  qwen3_6_27b_mtp:
+    alias: Qwen3.6-27B
+    batch_size: 4096
+    cache_ram: 16384
+    cont_batching: false
+    ctk: f16
+    ctv: f16
+    ctx_checkpoints: 64
+    ctx_size: 131072
+    flash_attn: true
+    min_p: 0.0
+    model_path: ~/.local-model-wrangler/models/<your-qwen3.6-27b>.gguf
+    max_tokens: 65536
+    name: Qwen3.6-27B MTP Q8_K_XL (KV f16)
+    ngl: 99
+    no_mmproj: true
+    num_parallel: 1
+    presence_penalty: 0.0
+    repeat_penalty: 1.0
+    slots: false
+    spec_draft_n_max: 2
+    temp: 0.6
+    top_k: 20
+    top_p: 0.95
+    ubatch_size: 4096
+  # MLX backend. Same model served via mlx_lm.server.
+  qwen3_6_27b_mlx:
+    alias: Qwen3.6-27B
+    backend: mlx
+    chat_template_args: '{"enable_thinking": false}'
+    ctx_size: 2048
+    max_tokens: 65536
+    min_p: 0.0
+    model_path: ~/localmodels/<your-qwen3.6-27b-mlx>
+    name: Qwen3.6-27B MLX 8bit
+    ngl: 99
+    temp: 0.6
+    top_k: 20
+    top_p: 0.95
+  # llama.cpp backend. MoE model (35B total / 3B active) — faster than the dense
+  # 27B; ~60 token/s on a Mac Studio M1 Ultra 128GB.
+  qwen3_6_mtp:
+    alias: Qwen3.6-35B-A3B
+    batch_size: 4096
+    cache_ram: 16384
+    cont_batching: false
+    ctk: f16
+    ctv: f16
+    ctx_checkpoints: 64
+    ctx_size: 131072
+    flash_attn: true
+    min_p: 0.5
+    model_path: ~/.local-model-wrangler/models/<your-qwen3.6-35b-a3b>.gguf
+    max_tokens: 65536
+    name: Qwen3.6-35B-A3B MTP Q8_K_XL (KV f16)
+    ngl: 99
+    no_mmproj: true
+    num_parallel: 1
+    presence_penalty: 0.0
+    repeat_penalty: 1.1
+    slots: false
+    spec_draft_n_max: 2
+    temp: 0.6
+    top_k: 20
+    top_p: 0.95
