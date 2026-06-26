@@ -34,11 +34,46 @@ enum L10n {
     }
 
     // MARK: - Keys
+
     // Typed accessors are added per feature as strings are migrated.
     // Example shape:
     //   /// New (start a new chat session)
     //   static var chatNewSession: String { string("chat.new_session") }
 
     /// Application display name.
-    static var appName: String { string("app.name") }
+    static var appName: String {
+        string("app.name")
+    }
+
+    // MARK: Model settings (SettingsFormView)
+
+    /// Section header for the basic model settings.
+    static var modelSectionBasic: String {
+        string("model.section.basic")
+    }
+
+    /// Field label: the model's unique identifier.
+    static var modelFieldID: String {
+        string("model.field.id")
+    }
+
+    /// Field label: the model's display name.
+    static var modelFieldName: String {
+        string("model.field.name")
+    }
+
+    /// Field label: the model's alias.
+    static var modelFieldAlias: String {
+        string("model.field.alias")
+    }
+
+    /// Field label: the inference backend selector (llama.cpp / mlx).
+    static var modelFieldBackend: String {
+        string("model.field.backend")
+    }
+
+    /// Caption: switching backend hides the other backend's fields but keeps their YAML values.
+    static var modelBackendSwitchNote: String {
+        string("model.backend.switch_note")
+    }
 }

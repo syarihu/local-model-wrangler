@@ -3,3 +3,11 @@
    en.lproj/Localizable.strings; values are the Japanese text. */
 
 "app.name" = "Local Model Wrangler";
+
+/* MARK: Model settings — basic section (SettingsFormView) */
+"model.section.basic" = "基本設定";
+"model.field.id" = "ID (一意な識別子)";
+"model.field.name" = "表示名";
+"model.field.alias" = "エイリアス";
+"model.field.backend" = "バックエンド";
+"model.backend.switch_note" = "バックエンドを切り替えると、もう一方で使うフィールドは非表示になりますが値は YAML に保持されます。";

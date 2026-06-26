@@ -4,3 +4,11 @@
    Keep keys in sync with ja.lproj/Localizable.strings. */
 
 "app.name" = "Local Model Wrangler";
+
+/* MARK: Model settings — basic section (SettingsFormView) */
+"model.section.basic" = "Basic";
+"model.field.id" = "ID (unique identifier)";
+"model.field.name" = "Display Name";
+"model.field.alias" = "Alias";
+"model.field.backend" = "Backend";
+"model.backend.switch_note" = "Switching the backend hides the fields used by the other one, but their values are kept in the YAML.";

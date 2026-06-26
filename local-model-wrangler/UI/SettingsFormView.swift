@@ -347,19 +347,19 @@ private struct ModelEditForm: View {
                 }
             }
 
-            Section("基本設定") {
-                TextField("ID (一意な識別子)", text: $editID)
+            Section(L10n.modelSectionBasic) {
+                TextField(L10n.modelFieldID, text: $editID)
                     .font(.system(.body, design: .monospaced))
-                TextField("表示名", text: $editName)
-                TextField("エイリアス", text: optionalStringBinding($editAlias))
-                Picker("バックエンド", selection: Binding(
+                TextField(L10n.modelFieldName, text: $editName)
+                TextField(L10n.modelFieldAlias, text: optionalStringBinding($editAlias))
+                Picker(L10n.modelFieldBackend, selection: Binding(
                     get: { isMLX ? "mlx" : "llama" },
                     set: { editBackend = $0 == "mlx" ? "mlx" : nil }
                 )) {
-                    Text("llama.cpp").tag("llama")
-                    Text("mlx").tag("mlx")
+                    Text(verbatim: "llama.cpp").tag("llama")
+                    Text(verbatim: "mlx").tag("mlx")
                 }
-                Text("バックエンドを切り替えると、もう一方で使うフィールドは非表示になりますが値は YAML に保持されます。")
+                Text(L10n.modelBackendSwitchNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
                 if isMLX {
