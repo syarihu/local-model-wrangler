@@ -25,6 +25,8 @@
 "common.pull" = "Pull";
 "common.copy" = "Copy";
 "common.copied" = "Copied";
+"common.select_all" = "Select All";
+"common.deselect_all" = "Deselect All";
 "common.browse" = "Browse…";
 "common.path" = "Path";
 "common.placeholder.unset" = "Unset";
@@ -483,3 +485,36 @@
 "log.show_agent_jsonl_help" = "Reveal agent.jsonl in Finder";
 "log.line_count" = "%lld lines";
 "log.copy_all_help" = "Copy the full log";
+
+/* MARK: Benchmark dialog (BenchDialogView) */
+"bench.dialog.title" = "Start Benchmark";
+"bench.dialog.start" = "Start";
+"bench.preset" = "Preset";
+"bench.use_custom_slug" = "Use a custom slug";
+"bench.iterations" = "Iterations";
+"bench.iterations_count" = "%lld×";
+"bench.iterations_note" = "(README recommends: medium = 5, shallow-explore = 5-10)";
+"bench.targets" = "Targets (target)";
+"bench.targets_empty" = "No targets registered (add them from the Chat screen)";
+"bench.targets_warning" = "⚠ Select at least one (used as the scope for semantic_search / read_file)";
+"bench.prompt" = "Benchmark Prompt";
+"bench.reset_to_preset" = "Reset to preset";
+"bench.warmup" = "Warmup";
+"bench.warmup_note" = "Leave empty to skip warmup";
+"bench.notes_title" = "Behavior notes";
+"bench.notes_body" = "• A new session is created for each run (prevents history pollution)\n• The warmup's bench_slug is auto-cleared → excluded from aggregation\n• Chat input is locked while running and auto-unlocked when finished\n• Aggregated results are saved to ~/.local-model-wrangler/logs/";
+
+/* MARK: Tool benchmark mode labels (ToolBenchmarkMode.label) */
+"bench.tool_mode.full" = "All tools (normal)";
+"bench.tool_mode.core_only" = "Core + Write/Edit (excl. git/MCP)";
+"bench.tool_mode.minimal" = "Minimal (read_file only)";
+
+/* MARK: Embedding model variant labels (EmbeddingModelVariant.label) */
+"embedding.variant.q4_k_m" = "Q4_K_M (standard · 230MB)";
+"embedding.variant.q8" = "Q8_0 (high quality · 330MB)";
+"embedding.variant.q2_k" = "Q2_K (smallest · 212MB)";
+
+/* MARK: Auxiliary model variant labels (AuxiliaryModelVariant.label) */
+"aux.variant.ud_q4_k_xl" = "Gemma 3 4B UD-Q4_K_XL (standard · recommended · 2.54GB)";
+"aux.variant.q5_k_m" = "Gemma 3 4B Q5_K_M (high quality · 2.83GB)";
+"aux.variant.1b_q4_k_m_experimental" = "Gemma 3 1B Q4_K_M (experimental · English-centric · 720MB)";

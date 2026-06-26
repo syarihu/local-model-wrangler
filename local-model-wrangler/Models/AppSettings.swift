@@ -54,9 +54,9 @@ enum ToolBenchmarkMode: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .full: "全ツール（通常）"
-        case .coreOnly: "コア + Write/Edit（git・MCP除外）"
-        case .minimal: "最小（read_file のみ）"
+        case .full: L10n.benchToolModeFull
+        case .coreOnly: L10n.benchToolModeCoreOnly
+        case .minimal: L10n.benchToolModeMinimal
         }
     }
 }
@@ -68,9 +68,9 @@ enum EmbeddingModelVariant: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .q4kM: "Q4_K_M（標準・230MB）"
-        case .q8: "Q8_0（高品質・330MB）"
-        case .q2k: "Q2_K（最小・212MB）"
+        case .q4kM: L10n.embeddingVariantQ4KM
+        case .q8: L10n.embeddingVariantQ8
+        case .q2k: L10n.embeddingVariantQ2K
         }
     }
 
@@ -121,9 +121,9 @@ enum AuxiliaryModelVariant: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .udQ4KXL: "Gemma 3 4B UD-Q4_K_XL（標準・推奨・2.54GB）"
-        case .q5KM: "Gemma 3 4B Q5_K_M（高品質・2.83GB）"
-        case .q4kM1BExperimental: "Gemma 3 1B Q4_K_M（実験・英語中心・720MB）"
+        case .udQ4KXL: L10n.auxVariantUDQ4KXL
+        case .q5KM: L10n.auxVariantQ5KM
+        case .q4kM1BExperimental: L10n.auxVariant1BQ4KMExperimental
         }
     }
 

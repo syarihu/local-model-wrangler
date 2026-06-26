@@ -24,6 +24,8 @@
 "common.pull" = "プル";
 "common.copy" = "コピー";
 "common.copied" = "コピー済";
+"common.select_all" = "全選択";
+"common.deselect_all" = "全解除";
 "common.browse" = "参照…";
 "common.path" = "パス";
 "common.placeholder.unset" = "未設定";
@@ -482,3 +484,36 @@
 "log.show_agent_jsonl_help" = "agent.jsonl を Finder で表示";
 "log.line_count" = "%lld 行";
 "log.copy_all_help" = "ログを全文コピー";
+
+/* MARK: Benchmark dialog (BenchDialogView) */
+"bench.dialog.title" = "ベンチマーク開始";
+"bench.dialog.start" = "開始";
+"bench.preset" = "プリセット";
+"bench.use_custom_slug" = "カスタム slug を使う";
+"bench.iterations" = "反復回数";
+"bench.iterations_count" = "%lld 回";
+"bench.iterations_note" = "(README 推奨: medium = 5、shallow-explore = 5-10)";
+"bench.targets" = "対象 (target)";
+"bench.targets_empty" = "登録済みの target がありません (チャット画面から追加してください)";
+"bench.targets_warning" = "⚠ 少なくとも 1 件選択してください (semantic_search / read_file の scope に使われます)";
+"bench.prompt" = "ベンチプロンプト";
+"bench.reset_to_preset" = "プリセットに戻す";
+"bench.warmup" = "ウォームアップ";
+"bench.warmup_note" = "空にすると warmup スキップ";
+"bench.notes_title" = "挙動メモ";
+"bench.notes_body" = "• 各 run で新規セッションを作成 (履歴汚染防止)\n• warmup の bench_slug は自動で空に → 集計対象外\n• 実行中はチャット入力がロックされ、終了後に自動解除\n• 集計結果は ~/.local-model-wrangler/logs/ に保存";
+
+/* MARK: Tool benchmark mode labels (ToolBenchmarkMode.label) */
+"bench.tool_mode.full" = "全ツール（通常）";
+"bench.tool_mode.core_only" = "コア + Write/Edit（git・MCP除外）";
+"bench.tool_mode.minimal" = "最小（read_file のみ）";
+
+/* MARK: Embedding model variant labels (EmbeddingModelVariant.label) */
+"embedding.variant.q4_k_m" = "Q4_K_M（標準・230MB）";
+"embedding.variant.q8" = "Q8_0（高品質・330MB）";
+"embedding.variant.q2_k" = "Q2_K（最小・212MB）";
+
+/* MARK: Auxiliary model variant labels (AuxiliaryModelVariant.label) */
+"aux.variant.ud_q4_k_xl" = "Gemma 3 4B UD-Q4_K_XL（標準・推奨・2.54GB）";
+"aux.variant.q5_k_m" = "Gemma 3 4B Q5_K_M（高品質・2.83GB）";
+"aux.variant.1b_q4_k_m_experimental" = "Gemma 3 1B Q4_K_M（実験・英語中心・720MB）";

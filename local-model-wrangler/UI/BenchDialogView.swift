@@ -55,10 +55,10 @@ struct BenchDialogView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("ベンチマーク開始")
+                Text(L10n.benchDialogTitle)
                     .font(.title3.bold())
                 Spacer()
-                Button("キャンセル") { isPresented = false }
+                Button(L10n.commonCancel) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
@@ -82,7 +82,7 @@ struct BenchDialogView: View {
 
             HStack {
                 Spacer()
-                Button("開始") {
+                Button(L10n.benchDialogStart) {
                     // Intersect with live targets at start time too. Guards the
                     // race that `canStart` can't catch (= a target deleted while
                     // the dialog is shown) as a last resort.
@@ -126,7 +126,7 @@ struct BenchDialogView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("bench_slug")
                 .font(.headline)
-            Picker("プリセット", selection: $slug) {
+            Picker(L10n.benchPreset, selection: $slug) {
                 ForEach(BenchConfig.presetSlugs, id: \.self) { preset in
                     Text(preset).tag(preset)
                 }
@@ -139,7 +139,7 @@ struct BenchDialogView: View {
                 }
             }
 
-            Toggle("カスタム slug を使う", isOn: $useCustomSlug)
+            Toggle(L10n.benchUseCustomSlug, isOn: $useCustomSlug)
                 .toggleStyle(.checkbox)
             if useCustomSlug {
                 TextField("custom-slug", text: $customSlug)
@@ -151,15 +151,15 @@ struct BenchDialogView: View {
 
     private var iterationsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("反復回数")
+            Text(L10n.benchIterations)
                 .font(.headline)
             HStack {
                 Stepper(value: $iterations, in: 1 ... 30) {
-                    Text("\(iterations) 回")
+                    Text(L10n.benchIterationsCount(iterations))
                         .frame(minWidth: 60, alignment: .leading)
                 }
                 .fixedSize()
-                Text("(README 推奨: medium = 5、shallow-explore = 5-10)")
+                Text(L10n.benchIterationsNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -169,16 +169,16 @@ struct BenchDialogView: View {
     private var targetsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("対象 (target)")
+                Text(L10n.benchTargets)
                     .font(.headline)
                 Spacer()
-                Button("全選択") {
+                Button(L10n.commonSelectAll) {
                     selectedTargetIDs = Set(targetService.targets.map(\.id))
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
                 .disabled(targetService.targets.isEmpty)
-                Button("全解除") {
+                Button(L10n.commonDeselectAll) {
                     selectedTargetIDs = []
                 }
                 .buttonStyle(.borderless)
@@ -186,7 +186,7 @@ struct BenchDialogView: View {
                 .disabled(selectedTargetIDs.isEmpty)
             }
             if targetService.targets.isEmpty {
-                Text("登録済みの target がありません (チャット画面から追加してください)")
+                Text(L10n.benchTargetsEmpty)
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
@@ -194,7 +194,7 @@ struct BenchDialogView: View {
                     // Spell out the reason the start button is disabled within
                     // the target section. Just disabling the button without
                     // conveying why is poor UX.
-                    Text("⚠ 少なくとも 1 件選択してください (semantic_search / read_file の scope に使われます)")
+                    Text(L10n.benchTargetsWarning)
                         .font(.caption)
                         .foregroundColor(.orange)
                 }
@@ -235,10 +235,10 @@ struct BenchDialogView: View {
     private var promptSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("ベンチプロンプト")
+                Text(L10n.benchPrompt)
                     .font(.headline)
                 Spacer()
-                Button("プリセットに戻す") {
+                Button(L10n.benchResetToPreset) {
                     setPromptProgrammatically(BenchConfig.defaultPrompt(for: slug))
                     promptDirty = false
                 }
@@ -265,10 +265,10 @@ struct BenchDialogView: View {
     private var warmupSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("ウォームアップ")
+                Text(L10n.benchWarmup)
                     .font(.headline)
                 Spacer()
-                Text("空にすると warmup スキップ")
+                Text(L10n.benchWarmupNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -296,19 +296,12 @@ struct BenchDialogView: View {
 
     private var notesSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("挙動メモ")
+            Text(L10n.benchNotesTitle)
                 .font(.caption.bold())
                 .foregroundColor(.secondary)
-            Text(
-                """
-                • 各 run で新規セッションを作成 (履歴汚染防止)
-                • warmup の bench_slug は自動で空に → 集計対象外
-                • 実行中はチャット入力がロックされ、終了後に自動解除
-                • 集計結果は ~/.local-model-wrangler/logs/ に保存
-                """
-            )
-            .font(.caption)
-            .foregroundColor(.secondary)
+            Text(L10n.benchNotesBody)
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 }

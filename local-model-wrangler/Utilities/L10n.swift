@@ -2016,4 +2016,149 @@ enum L10n {
     static var logCopyAllHelp: String {
         string("log.copy_all_help")
     }
+
+    // MARK: Common (added with BenchDialogView)
+
+    /// Button: select all items.
+    static var commonSelectAll: String {
+        string("common.select_all")
+    }
+
+    /// Button: deselect all items.
+    static var commonDeselectAll: String {
+        string("common.deselect_all")
+    }
+
+    // MARK: Benchmark dialog (BenchDialogView)
+
+    /// Dialog title: start a benchmark.
+    static var benchDialogTitle: String {
+        string("bench.dialog.title")
+    }
+
+    /// Button: start the benchmark.
+    static var benchDialogStart: String {
+        string("bench.dialog.start")
+    }
+
+    /// Picker label: bench slug preset.
+    static var benchPreset: String {
+        string("bench.preset")
+    }
+
+    /// Toggle: use a custom slug.
+    static var benchUseCustomSlug: String {
+        string("bench.use_custom_slug")
+    }
+
+    /// Section header: iteration count.
+    static var benchIterations: String {
+        string("bench.iterations")
+    }
+
+    /// Stepper label: iteration count. `%lld` is the count.
+    static func benchIterationsCount(_ count: Int) -> String {
+        string("bench.iterations_count", Int64(count))
+    }
+
+    /// Caption: README iteration recommendations.
+    static var benchIterationsNote: String {
+        string("bench.iterations_note")
+    }
+
+    /// Section header: bench targets.
+    static var benchTargets: String {
+        string("bench.targets")
+    }
+
+    /// Caption: no targets registered.
+    static var benchTargetsEmpty: String {
+        string("bench.targets_empty")
+    }
+
+    /// Warning: at least one target must be selected.
+    static var benchTargetsWarning: String {
+        string("bench.targets_warning")
+    }
+
+    /// Section header: benchmark prompt.
+    static var benchPrompt: String {
+        string("bench.prompt")
+    }
+
+    /// Button: reset the prompt to the preset default.
+    static var benchResetToPreset: String {
+        string("bench.reset_to_preset")
+    }
+
+    /// Section header: warmup prompt.
+    static var benchWarmup: String {
+        string("bench.warmup")
+    }
+
+    /// Caption: empty warmup skips the warmup phase.
+    static var benchWarmupNote: String {
+        string("bench.warmup_note")
+    }
+
+    /// Caption header: behavior notes.
+    static var benchNotesTitle: String {
+        string("bench.notes_title")
+    }
+
+    /// Multi-line behavior notes for the benchmark.
+    static var benchNotesBody: String {
+        string("bench.notes_body")
+    }
+
+    // MARK: Tool benchmark mode labels (ToolBenchmarkMode.label)
+
+    /// Tool mode: all tools.
+    static var benchToolModeFull: String {
+        string("bench.tool_mode.full")
+    }
+
+    /// Tool mode: core + write/edit only.
+    static var benchToolModeCoreOnly: String {
+        string("bench.tool_mode.core_only")
+    }
+
+    /// Tool mode: minimal (read_file only).
+    static var benchToolModeMinimal: String {
+        string("bench.tool_mode.minimal")
+    }
+
+    // MARK: Embedding model variant labels (EmbeddingModelVariant.label)
+
+    /// Embedding variant: Q4_K_M.
+    static var embeddingVariantQ4KM: String {
+        string("embedding.variant.q4_k_m")
+    }
+
+    /// Embedding variant: Q8_0.
+    static var embeddingVariantQ8: String {
+        string("embedding.variant.q8")
+    }
+
+    /// Embedding variant: Q2_K.
+    static var embeddingVariantQ2K: String {
+        string("embedding.variant.q2_k")
+    }
+
+    // MARK: Auxiliary model variant labels (AuxiliaryModelVariant.label)
+
+    /// Auxiliary variant: Gemma 3 4B UD-Q4_K_XL.
+    static var auxVariantUDQ4KXL: String {
+        string("aux.variant.ud_q4_k_xl")
+    }
+
+    /// Auxiliary variant: Gemma 3 4B Q5_K_M.
+    static var auxVariantQ5KM: String {
+        string("aux.variant.q5_k_m")
+    }
+
+    /// Auxiliary variant: Gemma 3 1B Q4_K_M (experimental).
+    static var auxVariant1BQ4KMExperimental: String {
+        string("aux.variant.1b_q4_k_m_experimental")
+    }
 }
