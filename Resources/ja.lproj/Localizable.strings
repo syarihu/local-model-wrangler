@@ -120,6 +120,12 @@
 "settings.section.chat" = "チャット";
 "settings.section.web_search" = "Web 検索 (Gemini grounding)";
 "settings.base_dir.note" = "設定ファイル、リポジトリ、ログ等を格納するディレクトリ";
+"settings.section.language" = "言語";
+"settings.language" = "言語";
+"settings.language.system" = "システムに従う";
+"settings.language.english" = "English";
+"settings.language.japanese" = "日本語";
+"settings.language.restart_note" = "言語の変更はアプリの再起動後に反映されます。";
 "settings.menu_bar.display_mode" = "表示モード";
 "settings.menu_bar.note" = "画面が狭くてアイコンが隠れる場合は「アイコンのみ」を推奨";
 "settings.section.model_list" = "モデル一覧";

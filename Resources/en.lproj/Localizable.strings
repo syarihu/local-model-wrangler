@@ -121,6 +121,12 @@
 "settings.section.chat" = "Chat";
 "settings.section.web_search" = "Web Search (Gemini grounding)";
 "settings.base_dir.note" = "Directory that stores config files, repositories, logs, and so on.";
+"settings.section.language" = "Language";
+"settings.language" = "Language";
+"settings.language.system" = "Follow System";
+"settings.language.english" = "English";
+"settings.language.japanese" = "日本語";
+"settings.language.restart_note" = "Language changes take effect after restarting the app.";
 "settings.menu_bar.display_mode" = "Display Mode";
 "settings.menu_bar.note" = "If the menu bar is crowded and the icon gets hidden, “Icon only” is recommended.";
 "settings.section.model_list" = "Model List";

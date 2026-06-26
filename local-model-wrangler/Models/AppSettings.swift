@@ -14,6 +14,34 @@ enum StatusBarDisplayMode: String, Codable, CaseIterable {
     }
 }
 
+/// UI language preference. `.system` follows the OS default (no override);
+/// `.en` / `.ja` pin the app to that language. The selection is persisted in
+/// settings.yaml and mirrored into `UserDefaults` `AppleLanguages`, which macOS
+/// reads only at process launch — so a change takes effect after a restart.
+enum AppLanguage: String, Codable, CaseIterable {
+    case system
+    case en
+    case ja
+
+    var label: String {
+        switch self {
+        case .system: L10n.settingsLanguageSystem
+        case .en: L10n.settingsLanguageEnglish
+        case .ja: L10n.settingsLanguageJapanese
+        }
+    }
+
+    /// Value to write into `UserDefaults` `AppleLanguages`. `nil` means "remove the
+    /// override" so the app follows the system language list.
+    var appleLanguagesValue: [String]? {
+        switch self {
+        case .system: nil
+        case .en: ["en"]
+        case .ja: ["ja"]
+        }
+    }
+}
+
 enum SemanticSearchState: String, Codable {
     case undecided // not yet proposed (default)
     case enabled // model downloaded + enabled
@@ -246,6 +274,10 @@ struct AppSettings: Codable {
     /// on-disk `models.yaml` order. Default is `.configOrder`.
     var modelListSortOrder: ModelListSortOrder
 
+    /// UI language preference (system / en / ja). Mirrored into `UserDefaults`
+    /// `AppleLanguages`; takes effect on the next app restart. Default is `.system`.
+    var appLanguage: AppLanguage
+
     static let defaultBaseDirectory = "~/.local-model-wrangler"
     static let defaultUvPath = "~/.local/bin/uv"
     static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
@@ -280,6 +312,7 @@ struct AppSettings: Codable {
     static let defaultRunCommandErrorLineCap = 8
     static let defaultRunCommandLogRetentionDays = 7
     static let defaultModelListSortOrder: ModelListSortOrder = .configOrder
+    static let defaultAppLanguage: AppLanguage = .system
 
     static var `default`: AppSettings {
         AppSettings(
@@ -304,7 +337,8 @@ struct AppSettings: Codable {
             runCommandTailLines: defaultRunCommandTailLines,
             runCommandErrorLineCap: defaultRunCommandErrorLineCap,
             runCommandLogRetentionDays: defaultRunCommandLogRetentionDays,
-            modelListSortOrder: defaultModelListSortOrder
+            modelListSortOrder: defaultModelListSortOrder,
+            appLanguage: defaultAppLanguage
         )
     }
 
@@ -330,7 +364,8 @@ struct AppSettings: Codable {
         runCommandTailLines: Int,
         runCommandErrorLineCap: Int,
         runCommandLogRetentionDays: Int,
-        modelListSortOrder: ModelListSortOrder
+        modelListSortOrder: ModelListSortOrder,
+        appLanguage: AppLanguage
     ) {
         self.baseDirectory = baseDirectory
         self.uvPath = uvPath
@@ -354,6 +389,7 @@ struct AppSettings: Codable {
         self.runCommandErrorLineCap = runCommandErrorLineCap
         self.runCommandLogRetentionDays = runCommandLogRetentionDays
         self.modelListSortOrder = modelListSortOrder
+        self.appLanguage = appLanguage
     }
 
     init(from decoder: Decoder) throws {
@@ -428,6 +464,8 @@ struct AppSettings: Codable {
         runCommandLogRetentionDays = min(max(rawRetentionDays, 0), 365)
         modelListSortOrder = (try? c.decodeIfPresent(ModelListSortOrder.self, forKey: .modelListSortOrder))
             .flatMap { $0 } ?? Self.defaultModelListSortOrder
+        appLanguage = (try? c.decodeIfPresent(AppLanguage.self, forKey: .appLanguage))
+            .flatMap { $0 } ?? Self.defaultAppLanguage
     }
 
     enum CodingKeys: String, CodingKey {
@@ -453,5 +491,6 @@ struct AppSettings: Codable {
         case runCommandErrorLineCap = "run_command_error_line_cap"
         case runCommandLogRetentionDays = "run_command_log_retention_days"
         case modelListSortOrder = "model_list_sort_order"
+        case appLanguage = "app_language"
     }
 }

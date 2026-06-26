@@ -432,6 +432,36 @@ enum L10n {
         string("settings.section.base_dir")
     }
 
+    /// Section header: language.
+    static var settingsSectionLanguage: String {
+        string("settings.section.language")
+    }
+
+    /// Picker label: UI language.
+    static var settingsLanguage: String {
+        string("settings.language")
+    }
+
+    /// Language option: follow the system language.
+    static var settingsLanguageSystem: String {
+        string("settings.language.system")
+    }
+
+    /// Language option: English.
+    static var settingsLanguageEnglish: String {
+        string("settings.language.english")
+    }
+
+    /// Language option: Japanese.
+    static var settingsLanguageJapanese: String {
+        string("settings.language.japanese")
+    }
+
+    /// Caption: a language change takes effect after restarting the app.
+    static var settingsLanguageRestartNote: String {
+        string("settings.language.restart_note")
+    }
+
     /// Section header: tool paths.
     static var settingsSectionToolPaths: String {
         string("settings.section.tool_paths")

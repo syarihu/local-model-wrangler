@@ -7,6 +7,7 @@ struct GeneralSettingsView: View {
     @State private var editUvPath: String = ""
     @State private var editMlxVenvPath: String = ""
     @State private var editStatusBarDisplayMode: StatusBarDisplayMode = .iconOnly
+    @State private var editAppLanguage: AppLanguage = AppSettings.defaultAppLanguage
     @State private var editModelListSortOrder: ModelListSortOrder = AppSettings.defaultModelListSortOrder
     @State private var editMaxToolRounds: Int = AppSettings.defaultMaxToolRounds
     @State private var editEnableCodeAutoRAG: Bool = AppSettings.defaultEnableCodeAutoRAG
@@ -36,6 +37,20 @@ struct GeneralSettingsView: View {
                 Text(L10n.settingsBaseDirNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
+            }
+
+            Section(L10n.settingsSectionLanguage) {
+                Picker(L10n.settingsLanguage, selection: $editAppLanguage) {
+                    ForEach(AppLanguage.allCases, id: \.self) { lang in
+                        Text(lang.label).tag(lang)
+                    }
+                }
+                .pickerStyle(.menu)
+                if editAppLanguage != appSettingsService.launchAppLanguage {
+                    Text(L10n.settingsLanguageRestartNote)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
             }
 
             Section(L10n.settingsSectionToolPaths) {
@@ -179,6 +194,7 @@ struct GeneralSettingsView: View {
         editUvPath = appSettingsService.settings.uvPath
         editMlxVenvPath = appSettingsService.settings.mlxVenvPath
         editStatusBarDisplayMode = appSettingsService.settings.statusBarDisplayMode
+        editAppLanguage = appSettingsService.settings.appLanguage
         editModelListSortOrder = appSettingsService.settings.modelListSortOrder
         editMaxToolRounds = appSettingsService.settings.maxToolRounds
         editEnableCodeAutoRAG = appSettingsService.settings.enableCodeAutoRAG
@@ -209,6 +225,7 @@ struct GeneralSettingsView: View {
         appSettingsService.settings.uvPath = editUvPath
         appSettingsService.settings.mlxVenvPath = editMlxVenvPath
         appSettingsService.settings.statusBarDisplayMode = editStatusBarDisplayMode
+        appSettingsService.settings.appLanguage = editAppLanguage
         appSettingsService.settings.modelListSortOrder = editModelListSortOrder
         // Clamp to at least 1 to avoid getting stuck on a bad value. The upper bound is 200 on the UI Stepper.
         let clampedMaxToolRounds = max(1, editMaxToolRounds)
@@ -221,6 +238,10 @@ struct GeneralSettingsView: View {
         appSettingsService.settings.webSearchMaxCallsPerSession = clampedWebSearchMaxCalls
         appSettingsService.settings.webSearchModel = resolvedModel
         appSettingsService.save()
+        // Mirror the language choice into UserDefaults AppleLanguages. Takes effect
+        // on the next app restart (the restart note is shown in the Language section
+        // whenever the selection differs from the launch-time language).
+        appSettingsService.applyAppLanguageToUserDefaults()
         // Write the normalized / clamped values back to UI state. Prevents the
         // mismatch where, on entering a negative or empty value, "it was saved
         // but the TextField still shows the old input".

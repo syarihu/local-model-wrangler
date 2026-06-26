@@ -20,6 +20,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         let appSettings = AppSettingsService.shared
+        // Keep UserDefaults `AppleLanguages` in sync with the persisted language
+        // preference. macOS reads it at launch, so this run already resolved its
+        // bundle localization; this mainly ensures the value is applied from the
+        // next launch when settings.yaml was edited out-of-band.
+        appSettings.applyAppLanguageToUserDefaults()
         appSettings.ensureDirectoryStructure()
 
         // If repos.yaml is missing, the default repositories are auto-registered.

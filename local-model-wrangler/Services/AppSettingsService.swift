@@ -8,10 +8,31 @@ class AppSettingsService: ObservableObject {
     @Published var settings: AppSettings = .default
     @Published var lastError: String?
 
+    /// The `appLanguage` that was in effect when this process launched. The running
+    /// process's bundle localization is fixed at launch, so comparing the current
+    /// selection against this tells the UI whether a restart is needed to apply a
+    /// language change. Set once during init.
+    private(set) var launchAppLanguage: AppLanguage = .system
+
     private let fm = FileManager.default
 
     init() {
         loadOrCreate()
+        launchAppLanguage = settings.appLanguage
+    }
+
+    /// Mirror `settings.appLanguage` into `UserDefaults` `AppleLanguages`. macOS reads
+    /// `AppleLanguages` only at process launch to choose the bundle localization, so
+    /// this does not change the current session's language — it takes effect on the
+    /// next restart. Call at startup (to keep `UserDefaults` in sync with the persisted
+    /// setting, e.g. after an out-of-band `yq` edit) and right after saving a change.
+    func applyAppLanguageToUserDefaults() {
+        let defaults = UserDefaults.standard
+        if let value = settings.appLanguage.appleLanguagesValue {
+            defaults.set(value, forKey: "AppleLanguages")
+        } else {
+            defaults.removeObject(forKey: "AppleLanguages")
+        }
     }
 
     var baseDirectoryURL: URL {
