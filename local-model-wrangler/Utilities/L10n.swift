@@ -614,4 +614,403 @@ enum L10n {
     static func settingsErrorSaveFailed(_ detail: String) -> String {
         string("settings.error.save_failed", detail)
     }
+
+    // MARK: Common (added with ChatView)
+
+    /// Button: close a sheet / dialog.
+    static var commonClose: String {
+        string("common.close")
+    }
+
+    /// Button: open a chooser (file/folder picker).
+    static var commonChoose: String {
+        string("common.choose")
+    }
+
+    /// Generic field label: a name.
+    static var commonName: String {
+        string("common.name")
+    }
+
+    // MARK: Chat — session list & empty state (ChatView)
+
+    /// Button: start a new chat session.
+    static var chatSessionNew: String {
+        string("chat.session.new")
+    }
+
+    /// Context menu item: regenerate the session title.
+    static var chatSessionRegenerateTitle: String {
+        string("chat.session.regenerate_title")
+    }
+
+    /// Empty state title shown when no session is selected.
+    static var chatEmptyTitle: String {
+        string("chat.empty.title")
+    }
+
+    /// Empty state description: prompt to start a chat.
+    static var chatEmptyDescription: String {
+        string("chat.empty.description")
+    }
+
+    // MARK: Chat — server status bar (ChatView)
+
+    /// Status caption shown when the server is stopped.
+    static var chatServerStoppedHint: String {
+        string("chat.server.stopped_hint")
+    }
+
+    /// Tooltip for the font-scale indicator (zoom shortcuts).
+    static var chatFontScaleHelp: String {
+        string("chat.font_scale.help")
+    }
+
+    // MARK: Chat — mode bar (ChatView)
+
+    /// Accessibility label for the session mode picker.
+    static var chatModePicker: String {
+        string("chat.mode.picker")
+    }
+
+    /// Tooltip: mode is locked after the first message.
+    static var chatModeLockedHelp: String {
+        string("chat.mode.locked_help")
+    }
+
+    /// Tooltip: choose the LLM's allowed operation range.
+    static var chatModeHelp: String {
+        string("chat.mode.help")
+    }
+
+    /// Button: open a new session with the current mode.
+    static var chatModeNewWithMode: String {
+        string("chat.mode.new_with_mode")
+    }
+
+    /// Tooltip: blocked because a tool call is awaiting approval.
+    static var chatModeNewBlockedPendingHelp: String {
+        string("chat.mode.new_blocked_pending_help")
+    }
+
+    /// Tooltip: open and switch to a new session.
+    static var chatModeNewSessionHelp: String {
+        string("chat.mode.new_session_help")
+    }
+
+    /// Caption: mode/targets locked after the first message.
+    static var chatModeLockedNote: String {
+        string("chat.mode.locked_note")
+    }
+
+    // MARK: Chat — auto-command mode warning & confirmation (ChatView)
+
+    /// Persistent banner shown in auto-command mode.
+    static var chatAutoWarningBanner: String {
+        string("chat.auto.warning_banner")
+    }
+
+    /// Alert title: confirm switching to auto mode.
+    static var chatAutoConfirmTitle: String {
+        string("chat.auto.confirm_title")
+    }
+
+    /// Alert button: confirm the switch to auto mode.
+    static var chatAutoConfirmSwitch: String {
+        string("chat.auto.confirm_switch")
+    }
+
+    /// Alert message: explains auto mode's risks.
+    static var chatAutoConfirmMessage: String {
+        string("chat.auto.confirm_message")
+    }
+
+    // MARK: Chat — target bar (ChatView)
+
+    /// Tooltip: targets locked while a benchmark runs.
+    static var chatTargetLockedBench: String {
+        string("chat.target.locked_bench")
+    }
+
+    /// Tooltip: targets locked after the first message.
+    static var chatTargetLockedSession: String {
+        string("chat.target.locked_session")
+    }
+
+    /// Menu item: clear the target selection.
+    static var chatTargetClear: String {
+        string("chat.target.clear")
+    }
+
+    /// Menu placeholder: no targets registered.
+    static var chatTargetNoneRegistered: String {
+        string("chat.target.none_registered")
+    }
+
+    /// Menu item: open the target management sheet.
+    static var chatTargetManage: String {
+        string("chat.target.manage")
+    }
+
+    /// Tooltip: manage targets.
+    static var chatTargetManageHelp: String {
+        string("chat.target.manage_help")
+    }
+
+    /// Target label when nothing is selected.
+    static var chatTargetNone: String {
+        string("chat.target.none")
+    }
+
+    /// Target label with extras. `%1$@` is the first name, `%2$lld` the remaining count.
+    static func chatTargetMore(_ name: String, _ count: Int) -> String {
+        string("chat.target.more", name, count)
+    }
+
+    // MARK: Chat — scroll to latest (ChatView)
+
+    /// Button: jump to the latest message.
+    static var chatScrollLatest: String {
+        string("chat.scroll.latest")
+    }
+
+    // MARK: Chat — input area (ChatView)
+
+    /// Placeholder shown when input is disabled during a benchmark.
+    static var chatInputBenchDisabled: String {
+        string("chat.input.bench_disabled")
+    }
+
+    /// Placeholder for the message input field.
+    static var chatInputPlaceholder: String {
+        string("chat.input.placeholder")
+    }
+
+    // MARK: Chat — turn chrome (ChatView)
+
+    /// Banner: the tool-call limit was reached. `%lld` is the limit.
+    static func chatTurnToolLimitReached(_ limit: Int) -> String {
+        string("chat.turn.tool_limit_reached", limit)
+    }
+
+    /// Button: continue the conversation past the tool-call limit.
+    static var chatTurnContinue: String {
+        string("chat.turn.continue")
+    }
+
+    /// Live timer label. `%@` is the formatted elapsed time.
+    static func chatTurnRunning(_ elapsed: String) -> String {
+        string("chat.turn.running", elapsed)
+    }
+
+    /// Footer label for the finished turn. `%@` is the formatted total time.
+    static func chatTurnTotal(_ elapsed: String) -> String {
+        string("chat.turn.total", elapsed)
+    }
+
+    // MARK: Chat — exploration targets sheet (ChatView)
+
+    /// Sheet title: manage exploration targets.
+    static var chatTargetsManageTitle: String {
+        string("chat.targets.manage_title")
+    }
+
+    /// Section header: registered targets.
+    static var chatTargetsRegistered: String {
+        string("chat.targets.registered")
+    }
+
+    /// Empty state: no targets registered yet.
+    static var chatTargetsEmpty: String {
+        string("chat.targets.empty")
+    }
+
+    /// Section header: add a new target.
+    static var chatTargetsAddSection: String {
+        string("chat.targets.add_section")
+    }
+
+    // MARK: Chat — tool call display (ChatView)
+
+    /// Collapsed summary for multiple tool calls. `%1$@` is the names, `%2$lld` the count.
+    static func chatToolCallsCount(_ body: String, _ count: Int) -> String {
+        string("chat.tool.calls_count", body, count)
+    }
+
+    /// Label shown while a tool call is in progress.
+    static var chatToolRunning: String {
+        string("chat.tool.running")
+    }
+
+    /// Disclosure label: collapse the tool result.
+    static var chatToolCollapse: String {
+        string("chat.tool.collapse")
+    }
+
+    /// Disclosure label: the tool returned no result.
+    static var chatToolNoResult: String {
+        string("chat.tool.no_result")
+    }
+
+    /// Disclosure label: show the tool result. `%1$lld` lines, `%2$lld` chars.
+    static func chatToolShowResult(_ lines: Int, _ chars: Int) -> String {
+        string("chat.tool.show_result", lines, chars)
+    }
+
+    // MARK: Chat — thinking indicator (ChatView)
+
+    /// Indicator label: the model is thinking.
+    static var chatThinking: String {
+        string("chat.thinking")
+    }
+
+    /// Indicator label after the wait threshold. `%.1f` is the elapsed seconds.
+    static func chatThinkingPromptProcessing(_ seconds: Double) -> String {
+        string("chat.thinking.prompt_processing", seconds)
+    }
+
+    // MARK: Chat — auto-retry recovery chip (ChatView)
+
+    /// Chip label: the conversation auto-resumed.
+    static var chatRecoveryLabel: String {
+        string("chat.recovery.label")
+    }
+
+    /// Tooltip prefix: empty response detected. `%lld` is the round.
+    static func chatRecoveryPrefix(_ round: Int) -> String {
+        string("chat.recovery.prefix", round)
+    }
+
+    /// Recovery outcome: recovered to a final answer.
+    static var chatRecoveryOutcomeFinalAnswer: String {
+        string("chat.recovery.outcome.final_answer")
+    }
+
+    /// Recovery outcome: empty response again (recovery failed).
+    static var chatRecoveryOutcomeEmptyAgain: String {
+        string("chat.recovery.outcome.empty_again")
+    }
+
+    /// Recovery outcome: the turn was cancelled.
+    static var chatRecoveryOutcomeCancelled: String {
+        string("chat.recovery.outcome.cancelled")
+    }
+
+    /// Recovery outcome: ended with a communication error.
+    static var chatRecoveryOutcomeError: String {
+        string("chat.recovery.outcome.error")
+    }
+
+    /// Recovery outcome: reached the round limit.
+    static var chatRecoveryOutcomeMaxRounds: String {
+        string("chat.recovery.outcome.max_rounds")
+    }
+
+    /// Full tooltip with outcome. `%1$@` prefix, `%2$@` outcome, `%3$@` diagnostic id hint.
+    static func chatRecoveryOutcomeLine(_ prefix: String, _ outcome: String, _ idHint: String) -> String {
+        string("chat.recovery.outcome_line", prefix, outcome, idHint)
+    }
+
+    // MARK: Chat — title regeneration affordance (ChatView)
+
+    /// Tooltip: regenerate the session title.
+    static var chatTitleRegenerate: String {
+        string("chat.title.regenerate")
+    }
+
+    /// Tooltip: regenerate queued until the auxiliary LLM starts.
+    static var chatTitleRegenerateQueued: String {
+        string("chat.title.regenerate_queued")
+    }
+
+    /// Tooltip: title generation failed; click to retry.
+    static var chatTitleFailedHelp: String {
+        string("chat.title.failed_help")
+    }
+
+    // MARK: Chat — auxiliary LLM status help (ChatView)
+
+    /// Aux LLM status: waiting for a response.
+    static var chatAuxWaiting: String {
+        string("chat.aux.waiting")
+    }
+
+    /// Aux LLM status: starting.
+    static var chatAuxStarting: String {
+        string("chat.aux.starting")
+    }
+
+    /// Aux LLM status: downloading the model.
+    static var chatAuxDownloading: String {
+        string("chat.aux.downloading")
+    }
+
+    /// Aux LLM status: not enabled.
+    static var chatAuxDisabled: String {
+        string("chat.aux.disabled")
+    }
+
+    /// Aux LLM status: model not downloaded.
+    static var chatAuxModelMissing: String {
+        string("chat.aux.model_missing")
+    }
+
+    /// Aux LLM status: waiting to retry after repeated failures.
+    static var chatAuxBackoff: String {
+        string("chat.aux.backoff")
+    }
+
+    /// Aux LLM status: not running.
+    static var chatAuxStopped: String {
+        string("chat.aux.stopped")
+    }
+
+    // MARK: Chat — indexing banner (ChatView)
+
+    /// Indexing headline for a named target. `%@` is the target name.
+    static func chatIndexingNamed(_ name: String) -> String {
+        string("chat.indexing.named", name)
+    }
+
+    /// Indexing headline without a named target.
+    static var chatIndexingGeneric: String {
+        string("chat.indexing.generic")
+    }
+
+    /// Indexing progress detail. `%1$lld` done, `%2$lld` total, `%3$lld` chunks, `%4$lld` percent.
+    static func chatIndexingProgress(_ done: Int, _ total: Int, _ chunks: Int, _ percent: Int) -> String {
+        string("chat.indexing.progress", done, total, chunks, percent)
+    }
+
+    // MARK: Chat — inline approval panel (ChatView)
+
+    /// Button: deny the pending tool call.
+    static var chatApprovalDeny: String {
+        string("chat.approval.deny")
+    }
+
+    /// Button: deny with a reason.
+    static var chatApprovalDenyWithReason: String {
+        string("chat.approval.deny_with_reason")
+    }
+
+    /// Button: approve the pending tool call.
+    static var chatApprovalApprove: String {
+        string("chat.approval.approve")
+    }
+
+    /// Prompt above the denial-reason field.
+    static var chatApprovalReasonPrompt: String {
+        string("chat.approval.reason_prompt")
+    }
+
+    /// Placeholder for the denial-reason field.
+    static var chatApprovalReasonPlaceholder: String {
+        string("chat.approval.reason_placeholder")
+    }
+
+    /// Button: submit the denial with the entered reason.
+    static var chatApprovalDenySubmit: String {
+        string("chat.approval.deny_submit")
+    }
 }

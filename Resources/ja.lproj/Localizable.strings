@@ -12,6 +12,9 @@
 "common.reset" = "リセット";
 "common.add" = "追加";
 "common.error" = "エラー";
+"common.close" = "閉じる";
+"common.choose" = "選択…";
+"common.name" = "名前";
 "common.browse" = "参照…";
 "common.path" = "パス";
 "common.placeholder.unset" = "未設定";
@@ -138,3 +141,105 @@
 "settings.error.bench_slug_write_failed" = "settings.yaml への bench_slug 書き込み失敗: %@";
 "settings.error.load_failed" = "設定の読み込みに失敗: %@";
 "settings.error.save_failed" = "設定の保存に失敗: %@";
+
+/* MARK: Chat — session list & empty state (ChatView) */
+"chat.session.new" = "新規";
+"chat.session.regenerate_title" = "タイトルを再生成";
+"chat.empty.title" = "チャットを開始";
+"chat.empty.description" = "「+ 新規」でチャットを開始できます";
+
+/* MARK: Chat — server status bar (ChatView) */
+"chat.server.stopped_hint" = "サーバー停止中（サーバー管理タブから起動してください）";
+"chat.font_scale.help" = "Cmd+= 拡大 / Cmd+- 縮小 / Cmd+0 リセット";
+
+/* MARK: Chat — mode bar (ChatView) */
+"chat.mode.picker" = "モード";
+"chat.mode.locked_help" = "モードは最初の発言前にだけ変更できます。プロンプトキャッシュ保護のためロックされます。";
+"chat.mode.help" = "このセッションで LLM に許可する操作の範囲を選択";
+"chat.mode.new_with_mode" = "この mode で新規";
+"chat.mode.new_blocked_pending_help" = "承認待ちのツール呼び出しがあります。先に承認 / 却下してから新規セッションを開いてください。";
+"chat.mode.new_session_help" = "現在のモードで新しいセッションを開いて切り替えます";
+"chat.mode.locked_note" = "発言開始後はモード・対象を変更できません。新規セッションを開いて切り替えてください。";
+
+/* MARK: Chat — auto-command mode warning & confirmation (ChatView) */
+"chat.auto.warning_banner" = "自動実行モード: **LLM が安全と判断した** コマンドは確認なしで実行されます (LLM の判断は誤る可能性があります)。git_commit / git_create_branch / git_push / gh_pr_create と、コード側 deny-list (sudo / rm -rf 破壊的 / curl|sh / dd / mkfs / system path への chmod -R 等) は引き続き承認 UI を表示します。";
+"chat.auto.confirm_title" = "自動実行モードに切り替えますか?";
+"chat.auto.confirm_switch" = "切り替える";
+"chat.auto.confirm_message" = "自動実行モードでは、LLM が「安全」と判断したコマンドは確認ダイアログなしで実行されます。LLM の安全判定は誤る可能性があり、付随的な副作用 (環境改変・ネットワーク通信・パッケージインストール時の postinstall script 等) を見逃すリスクがあります。\n\n破壊的なパターン (sudo / rm -rf / curl|sh / dd / mkfs / system path への chmod -R 等) と remote 操作 (git_commit / git_create_branch / git_push / gh_pr_create) は引き続き承認 UI を表示します。\n\nこのモードは、信頼できる作業ディレクトリで自動化を加速したい場合のみ使ってください。";
+
+/* MARK: Chat — target bar (ChatView) */
+"chat.target.locked_bench" = "ベンチ実行中は変更できません";
+"chat.target.locked_session" = "対象は最初の発言前にだけ変更できます。新規セッションを作成してください。";
+"chat.target.clear" = "選択をクリア";
+"chat.target.none_registered" = "対象が登録されていません";
+"chat.target.manage" = "対象を管理…";
+"chat.target.manage_help" = "対象を管理";
+"chat.target.none" = "対象なし";
+"chat.target.more" = "%1$@ 他%2$lld件";
+
+/* MARK: Chat — scroll to latest (ChatView) */
+"chat.scroll.latest" = "最新へ";
+
+/* MARK: Chat — input area (ChatView) */
+"chat.input.bench_disabled" = "ベンチマーク実行中はメッセージを送信できません";
+"chat.input.placeholder" = "メッセージを入力（Enter で送信、Shift+Enter で改行）";
+
+/* MARK: Chat — turn chrome (ChatView) */
+"chat.turn.tool_limit_reached" = "ツール呼び出しが上限 (%lld 回) に達しました";
+"chat.turn.continue" = "続ける";
+"chat.turn.running" = "実行中… %@";
+"chat.turn.total" = "合計 %@";
+
+/* MARK: Chat — exploration targets sheet (ChatView) */
+"chat.targets.manage_title" = "探索対象の管理";
+"chat.targets.registered" = "登録済み";
+"chat.targets.empty" = "まだ対象がありません";
+"chat.targets.add_section" = "新規追加";
+
+/* MARK: Chat — tool call display (ChatView) */
+"chat.tool.calls_count" = "%1$@ (%2$lld件)";
+"chat.tool.running" = "実行中…";
+"chat.tool.collapse" = "折りたたむ";
+"chat.tool.no_result" = "結果なし";
+"chat.tool.show_result" = "結果を表示 (%1$lld 行 / %2$lld 文字)";
+
+/* MARK: Chat — thinking indicator (ChatView) */
+"chat.thinking" = "考え中…";
+"chat.thinking.prompt_processing" = "プロンプト処理中… %.1fs";
+
+/* MARK: Chat — auto-retry recovery chip (ChatView) */
+"chat.recovery.label" = "自動再開";
+"chat.recovery.prefix" = "空応答 (round %lld) を検出して自動的に会話を再開しました";
+"chat.recovery.outcome.final_answer" = "最終回答に復帰";
+"chat.recovery.outcome.empty_again" = "再度空応答 (復帰失敗)";
+"chat.recovery.outcome.cancelled" = "ターンがキャンセルされました";
+"chat.recovery.outcome.error" = "通信エラーで終了";
+"chat.recovery.outcome.max_rounds" = "ラウンド上限に到達";
+"chat.recovery.outcome_line" = "%1$@\n結末: %2$@%3$@";
+
+/* MARK: Chat — title regeneration affordance (ChatView) */
+"chat.title.regenerate" = "タイトルを再生成";
+"chat.title.regenerate_queued" = "タイトルを再生成 (補助 LLM 起動待ちで予約)";
+"chat.title.failed_help" = "タイトル生成に失敗。クリックで再試行";
+
+/* MARK: Chat — auxiliary LLM status help (ChatView) */
+"chat.aux.waiting" = "補助 LLM 応答待ち";
+"chat.aux.starting" = "補助 LLM 起動中";
+"chat.aux.downloading" = "補助 LLM モデルをダウンロード中";
+"chat.aux.disabled" = "補助 LLM が未有効化。サーバー管理から有効化してください";
+"chat.aux.model_missing" = "補助 LLM モデルが未取得。サーバー管理から取得してください";
+"chat.aux.backoff" = "補助 LLM が連続起動失敗で再試行待ち。サーバー管理から再試行できます";
+"chat.aux.stopped" = "補助 LLM が起動していません。サーバー管理から起動してください";
+
+/* MARK: Chat — indexing banner (ChatView) */
+"chat.indexing.named" = "「%@」をインデックス中。チャットは一時停止しています";
+"chat.indexing.generic" = "インデックス処理中。チャットは一時停止しています";
+"chat.indexing.progress" = "%1$lld/%2$lld ファイル · %3$lld チャンク (%4$lld%%)";
+
+/* MARK: Chat — inline approval panel (ChatView) */
+"chat.approval.deny" = "却下";
+"chat.approval.deny_with_reason" = "理由付きで却下";
+"chat.approval.approve" = "承認";
+"chat.approval.reason_prompt" = "拒否理由・次のアクションを LLM に伝える (任意)";
+"chat.approval.reason_placeholder" = "例: --amend を使ってください / このコミットは保留";
+"chat.approval.deny_submit" = "理由を添えて却下";

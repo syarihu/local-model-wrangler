@@ -13,6 +13,9 @@
 "common.reset" = "Reset";
 "common.add" = "Add";
 "common.error" = "Error";
+"common.close" = "Close";
+"common.choose" = "Choose…";
+"common.name" = "Name";
 "common.browse" = "Browse…";
 "common.path" = "Path";
 "common.placeholder.unset" = "Unset";
@@ -139,3 +142,105 @@
 "settings.error.bench_slug_write_failed" = "Failed to write bench_slug to settings.yaml: %@";
 "settings.error.load_failed" = "Failed to load settings: %@";
 "settings.error.save_failed" = "Failed to save settings: %@";
+
+/* MARK: Chat — session list & empty state (ChatView) */
+"chat.session.new" = "New";
+"chat.session.regenerate_title" = "Regenerate Title";
+"chat.empty.title" = "Start a chat";
+"chat.empty.description" = "Start a chat with “+ New”.";
+
+/* MARK: Chat — server status bar (ChatView) */
+"chat.server.stopped_hint" = "Server stopped (start it from the Servers tab).";
+"chat.font_scale.help" = "Cmd+= zoom in / Cmd+- zoom out / Cmd+0 reset";
+
+/* MARK: Chat — mode bar (ChatView) */
+"chat.mode.picker" = "Mode";
+"chat.mode.locked_help" = "The mode can only be changed before the first message. It is locked to protect the prompt cache.";
+"chat.mode.help" = "Choose the range of operations the LLM is allowed in this session.";
+"chat.mode.new_with_mode" = "New with this mode";
+"chat.mode.new_blocked_pending_help" = "There is a tool call awaiting approval. Approve / deny it before opening a new session.";
+"chat.mode.new_session_help" = "Open and switch to a new session with the current mode.";
+"chat.mode.locked_note" = "Mode and targets can't be changed after the first message. Open a new session to switch.";
+
+/* MARK: Chat — auto-command mode warning & confirmation (ChatView) */
+"chat.auto.warning_banner" = "Auto mode: commands **the LLM judges safe** run without confirmation (the LLM's judgment can be wrong). git_commit / git_create_branch / git_push / gh_pr_create and the code-side deny-list (sudo / destructive rm -rf / curl|sh / dd / mkfs / chmod -R on system paths, etc.) still show the approval UI.";
+"chat.auto.confirm_title" = "Switch to auto mode?";
+"chat.auto.confirm_switch" = "Switch";
+"chat.auto.confirm_message" = "In auto mode, commands the LLM judges “safe” run without a confirmation dialog. The LLM's safety judgment can be wrong, and it may miss incidental side effects (environment changes, network access, postinstall scripts during package installs, etc.).\n\nDestructive patterns (sudo / rm -rf / curl|sh / dd / mkfs / chmod -R on system paths, etc.) and remote operations (git_commit / git_create_branch / git_push / gh_pr_create) still show the approval UI.\n\nUse this mode only when you want to accelerate automation in a trusted working directory.";
+
+/* MARK: Chat — target bar (ChatView) */
+"chat.target.locked_bench" = "Can't change while a benchmark is running.";
+"chat.target.locked_session" = "Targets can only be changed before the first message. Create a new session.";
+"chat.target.clear" = "Clear selection";
+"chat.target.none_registered" = "No targets registered";
+"chat.target.manage" = "Manage targets…";
+"chat.target.manage_help" = "Manage targets";
+"chat.target.none" = "No target";
+"chat.target.more" = "%1$@ +%2$lld more";
+
+/* MARK: Chat — scroll to latest (ChatView) */
+"chat.scroll.latest" = "Latest";
+
+/* MARK: Chat — input area (ChatView) */
+"chat.input.bench_disabled" = "Can't send messages while a benchmark is running";
+"chat.input.placeholder" = "Type a message (Enter to send, Shift+Enter for newline)";
+
+/* MARK: Chat — turn chrome (ChatView) */
+"chat.turn.tool_limit_reached" = "Reached the tool-call limit (%lld).";
+"chat.turn.continue" = "Continue";
+"chat.turn.running" = "Running… %@";
+"chat.turn.total" = "Total %@";
+
+/* MARK: Chat — exploration targets sheet (ChatView) */
+"chat.targets.manage_title" = "Manage Exploration Targets";
+"chat.targets.registered" = "Registered";
+"chat.targets.empty" = "No targets yet";
+"chat.targets.add_section" = "Add New";
+
+/* MARK: Chat — tool call display (ChatView) */
+"chat.tool.calls_count" = "%1$@ (%2$lld)";
+"chat.tool.running" = "Running…";
+"chat.tool.collapse" = "Collapse";
+"chat.tool.no_result" = "No result";
+"chat.tool.show_result" = "Show result (%1$lld lines / %2$lld chars)";
+
+/* MARK: Chat — thinking indicator (ChatView) */
+"chat.thinking" = "Thinking…";
+"chat.thinking.prompt_processing" = "Processing prompt… %.1fs";
+
+/* MARK: Chat — auto-retry recovery chip (ChatView) */
+"chat.recovery.label" = "Auto-resumed";
+"chat.recovery.prefix" = "Detected an empty response (round %lld) and automatically resumed the conversation";
+"chat.recovery.outcome.final_answer" = "Recovered to a final answer";
+"chat.recovery.outcome.empty_again" = "Empty response again (recovery failed)";
+"chat.recovery.outcome.cancelled" = "The turn was cancelled";
+"chat.recovery.outcome.error" = "Ended with a communication error";
+"chat.recovery.outcome.max_rounds" = "Reached the round limit";
+"chat.recovery.outcome_line" = "%1$@\nOutcome: %2$@%3$@";
+
+/* MARK: Chat — title regeneration affordance (ChatView) */
+"chat.title.regenerate" = "Regenerate title";
+"chat.title.regenerate_queued" = "Regenerate title (queued until the auxiliary LLM starts)";
+"chat.title.failed_help" = "Title generation failed. Click to retry.";
+
+/* MARK: Chat — auxiliary LLM status help (ChatView) */
+"chat.aux.waiting" = "Waiting for the auxiliary LLM to respond";
+"chat.aux.starting" = "Starting the auxiliary LLM";
+"chat.aux.downloading" = "Downloading the auxiliary LLM model";
+"chat.aux.disabled" = "The auxiliary LLM is not enabled. Enable it from Server Management.";
+"chat.aux.model_missing" = "The auxiliary LLM model is not downloaded. Get it from Server Management.";
+"chat.aux.backoff" = "The auxiliary LLM is waiting to retry after repeated launch failures. You can retry it from Server Management.";
+"chat.aux.stopped" = "The auxiliary LLM is not running. Start it from Server Management.";
+
+/* MARK: Chat — indexing banner (ChatView) */
+"chat.indexing.named" = "Indexing “%@”. Chat is paused.";
+"chat.indexing.generic" = "Indexing. Chat is paused.";
+"chat.indexing.progress" = "%1$lld/%2$lld files · %3$lld chunks (%4$lld%%)";
+
+/* MARK: Chat — inline approval panel (ChatView) */
+"chat.approval.deny" = "Deny";
+"chat.approval.deny_with_reason" = "Deny with reason";
+"chat.approval.approve" = "Approve";
+"chat.approval.reason_prompt" = "Tell the LLM your denial reason / next action (optional)";
+"chat.approval.reason_placeholder" = "e.g. Use --amend / Hold off on this commit";
+"chat.approval.deny_submit" = "Deny with this reason";

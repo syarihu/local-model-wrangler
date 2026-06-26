@@ -107,7 +107,7 @@ struct ChatView: View {
                 Button {
                     _ = chatService.newSession()
                 } label: {
-                    Label("新規", systemImage: "plus")
+                    Label(L10n.chatSessionNew, systemImage: "plus")
                 }
                 Spacer()
             }
@@ -176,9 +176,9 @@ struct ChatView: View {
             }
         } else {
             ContentUnavailableView(
-                "チャットを開始",
+                L10n.chatEmptyTitle,
                 systemImage: "bubble.left.and.bubble.right",
-                description: Text("「+ 新規」でチャットを開始できます")
+                description: Text(L10n.chatEmptyDescription)
             )
         }
     }
@@ -196,7 +196,7 @@ struct ChatView: View {
                 Image(systemName: "circle")
                     .foregroundColor(.secondary)
                     .chatFont(.caption)
-                Text("サーバー停止中（サーバー管理タブから起動してください）")
+                Text(L10n.chatServerStoppedHint)
                     .chatFont(.caption)
                     .foregroundColor(.secondary)
             }
@@ -219,7 +219,7 @@ struct ChatView: View {
                         .chatFont(.caption2, monospacedDigit: true)
                 }
                 .foregroundColor(.secondary)
-                .help("Cmd+= 拡大 / Cmd+- 縮小 / Cmd+0 リセット")
+                .help(L10n.chatFontScaleHelp)
             }
         }
         .padding(.horizontal, 12)
@@ -261,7 +261,7 @@ struct ChatView: View {
                 Image(systemName: session.mode.iconSystemName)
                     .foregroundColor(.secondary)
                     .chatFont(.caption)
-                Picker("モード", selection: modeBinding) {
+                Picker(L10n.chatModePicker, selection: modeBinding) {
                     ForEach(SessionMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
@@ -270,8 +270,8 @@ struct ChatView: View {
                 .labelsHidden()
                 .disabled(locked)
                 .help(locked
-                    ? "モードは最初の発言前にだけ変更できます。プロンプトキャッシュ保護のためロックされます。"
-                    : "このセッションで LLM に許可する操作の範囲を選択")
+                    ? L10n.chatModeLockedHelp
+                    : L10n.chatModeHelp)
                 .fixedSize()
 
                 if locked {
@@ -285,20 +285,20 @@ struct ChatView: View {
                         let newID = chatService.newSession(mode: session.mode)
                         chatService.currentSessionID = newID
                     } label: {
-                        Label("この mode で新規", systemImage: "plus.bubble")
+                        Label(L10n.chatModeNewWithMode, systemImage: "plus.bubble")
                             .chatFont(.caption)
                     }
                     .buttonStyle(.borderless)
                     .disabled(hasPendingApprovalHere)
                     .help(hasPendingApprovalHere
-                        ? "承認待ちのツール呼び出しがあります。先に承認 / 却下してから新規セッションを開いてください。"
-                        : "現在のモードで新しいセッションを開いて切り替えます")
+                        ? L10n.chatModeNewBlockedPendingHelp
+                        : L10n.chatModeNewSessionHelp)
                 }
 
                 Spacer()
             }
             if locked {
-                Text("発言開始後はモード・対象を変更できません。新規セッションを開いて切り替えてください。")
+                Text(L10n.chatModeLockedNote)
                     .chatFont(.caption2)
                     .foregroundColor(.secondary)
                     .padding(.leading, 22) // Indent to align past the icon
@@ -311,7 +311,9 @@ struct ChatView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
                         .chatFont(.caption2)
-                    Text("自動実行モード: **LLM が安全と判断した** コマンドは確認なしで実行されます (LLM の判断は誤る可能性があります)。git_commit / git_create_branch / git_push / gh_pr_create と、コード側 deny-list (sudo / rm -rf 破壊的 / curl|sh / dd / mkfs / system path への chmod -R 等) は引き続き承認 UI を表示します。")
+                    // Wrap in LocalizedStringKey so the **bold** markdown still renders
+                    // (Text(String) uses the verbatim initializer and would not parse it).
+                    Text(LocalizedStringKey(L10n.chatAutoWarningBanner))
                         .chatFont(.caption2)
                         .foregroundColor(.primary)
                         .lineLimit(nil)
@@ -328,13 +330,13 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .alert("自動実行モードに切り替えますか?", isPresented: $pendingAutoCommandConfirmation) {
-            Button("切り替える", role: .destructive) {
+        .alert(L10n.chatAutoConfirmTitle, isPresented: $pendingAutoCommandConfirmation) {
+            Button(L10n.chatAutoConfirmSwitch, role: .destructive) {
                 session.mode = .autoCommand
             }
-            Button("キャンセル", role: .cancel) {}
+            Button(L10n.commonCancel, role: .cancel) {}
         } message: {
-            Text("自動実行モードでは、LLM が「安全」と判断したコマンドは確認ダイアログなしで実行されます。LLM の安全判定は誤る可能性があり、付随的な副作用 (環境改変・ネットワーク通信・パッケージインストール時の postinstall script 等) を見逃すリスクがあります。\n\n破壊的なパターン (sudo / rm -rf / curl|sh / dd / mkfs / system path への chmod -R 等) と remote 操作 (git_commit / git_create_branch / git_push / gh_pr_create) は引き続き承認 UI を表示します。\n\nこのモードは、信頼できる作業ディレクトリで自動化を加速したい場合のみ使ってください。")
+            Text(L10n.chatAutoConfirmMessage)
         }
     }
 
@@ -350,8 +352,8 @@ struct ChatView: View {
         let lockedBySession = session.isLockedForSettingsChange
         let locked = lockedByBench || lockedBySession
         let lockReason: String? = lockedByBench
-            ? "ベンチ実行中は変更できません"
-            : (lockedBySession ? "対象は最初の発言前にだけ変更できます。新規セッションを作成してください。" : nil)
+            ? L10n.chatTargetLockedBench
+            : (lockedBySession ? L10n.chatTargetLockedSession : nil)
         return HStack(spacing: 8) {
             Image(systemName: "folder")
                 .foregroundColor(.secondary)
@@ -362,13 +364,13 @@ struct ChatView: View {
                     Button {
                         chatService.clearTargets(sessionID: session.id)
                     } label: {
-                        Label("選択をクリア", systemImage: "xmark.circle")
+                        Label(L10n.chatTargetClear, systemImage: "xmark.circle")
                     }
                     Divider()
                 }
 
                 if targetService.targets.isEmpty {
-                    Text("対象が登録されていません")
+                    Text(L10n.chatTargetNoneRegistered)
                 } else {
                     // Build the top-level extraction and "parent → children array" grouping in one
                     // pass. The old code re-filtered all targets for each parent, making it O(M^2).
@@ -408,7 +410,7 @@ struct ChatView: View {
                 Button {
                     showManageTargets = true
                 } label: {
-                    Label("対象を管理…", systemImage: "gearshape")
+                    Label(L10n.chatTargetManage, systemImage: "gearshape")
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -436,7 +438,7 @@ struct ChatView: View {
                     .chatFont(.caption)
             }
             .buttonStyle(.borderless)
-            .help(lockReason ?? "対象を管理")
+            .help(lockReason ?? L10n.chatTargetManageHelp)
             .disabled(locked)
         }
         .padding(.horizontal, 12)
@@ -464,11 +466,11 @@ struct ChatView: View {
     private func targetLabel(session: ChatSession) -> String {
         let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
         if selected.isEmpty {
-            return "対象なし"
+            return L10n.chatTargetNone
         } else if selected.count == 1 {
             return targetDisplayName(for: selected[0])
         } else {
-            return "\(targetDisplayName(for: selected[0])) 他\(selected.count - 1)件"
+            return L10n.chatTargetMore(targetDisplayName(for: selected[0]), selected.count - 1)
         }
     }
 
@@ -680,7 +682,7 @@ struct ChatView: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down")
                     .chatFont(.caption, weight: .semibold)
-                Text("最新へ")
+                Text(L10n.chatScrollLatest)
                     .chatFont(.caption, weight: .medium)
             }
             .padding(.horizontal, 12)
@@ -709,13 +711,13 @@ struct ChatView: View {
         HStack(alignment: .bottom, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if benchRunner.isRunning {
-                    Text("ベンチマーク実行中はメッセージを送信できません")
+                    Text(L10n.chatInputBenchDisabled)
                         .foregroundColor(Color.secondary.opacity(0.6))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .allowsHitTesting(false)
                 } else if inputText.isEmpty {
-                    Text("メッセージを入力（Enter で送信、Shift+Enter で改行）")
+                    Text(L10n.chatInputPlaceholder)
                         .foregroundColor(Color.secondary.opacity(0.6))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
@@ -1057,14 +1059,14 @@ private struct TurnChromeView: View {
             Image(systemName: "exclamationmark.circle")
                 .foregroundColor(.orange)
                 .chatFont(.caption)
-            Text("ツール呼び出しが上限 (\(maxToolRounds) 回) に達しました")
+            Text(L10n.chatTurnToolLimitReached(maxToolRounds))
                 .chatFont(.caption)
                 .foregroundColor(.secondary)
             Spacer()
             Button {
                 onContinue()
             } label: {
-                Label("続ける", systemImage: "arrow.right.circle.fill")
+                Label(L10n.chatTurnContinue, systemImage: "arrow.right.circle.fill")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
@@ -1084,7 +1086,7 @@ private struct LiveTurnTimerView: View {
         TimelineView(.periodic(from: startedAt, by: 0.5)) { context in
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("実行中… \(formatTurnElapsed(context.date.timeIntervalSince(startedAt)))")
+                Text(L10n.chatTurnRunning(formatTurnElapsed(context.date.timeIntervalSince(startedAt))))
                     .chatFont(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
@@ -1109,7 +1111,7 @@ private struct FinalTurnFooterView: View {
                 Image(systemName: "checkmark.seal.fill")
                     .foregroundColor(.green)
                     .chatFont(.caption2)
-                Text("合計 \(formatTurnElapsed(elapsed))")
+                Text(L10n.chatTurnTotal(formatTurnElapsed(elapsed)))
                     .chatFont(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
@@ -1257,10 +1259,10 @@ private struct ExplorationTargetsManageSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("探索対象の管理")
+                Text(L10n.chatTargetsManageTitle)
                     .chatFont(.title3, weight: .bold)
                 Spacer()
-                Button("閉じる") { isPresented = false }
+                Button(L10n.commonClose) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
@@ -1269,9 +1271,9 @@ private struct ExplorationTargetsManageSheet: View {
             Divider()
 
             Form {
-                Section("登録済み") {
+                Section(L10n.chatTargetsRegistered) {
                     if service.targets.isEmpty {
-                        Text("まだ対象がありません")
+                        Text(L10n.chatTargetsEmpty)
                             .foregroundColor(.secondary)
                             .chatFont(.caption)
                     } else {
@@ -1295,32 +1297,32 @@ private struct ExplorationTargetsManageSheet: View {
                                         .foregroundColor(.red)
                                 }
                                 .buttonStyle(.borderless)
-                                .help("削除")
+                                .help(L10n.commonDelete)
                             }
                         }
                     }
                 }
 
-                Section("新規追加") {
-                    LabeledContent("パス") {
+                Section(L10n.chatTargetsAddSection) {
+                    LabeledContent(L10n.commonPath) {
                         HStack {
                             TextField("", text: $newPath)
                                 .textFieldStyle(.roundedBorder)
                                 .chatFont(.body, design: .monospaced)
-                            Button("選択…") {
+                            Button(L10n.commonChoose) {
                                 chooseFolder()
                             }
                         }
                     }
                     if !newPath.isEmpty {
-                        LabeledContent("名前") {
+                        LabeledContent(L10n.commonName) {
                             Text(derivedName(from: newPath))
                                 .foregroundColor(.secondary)
                         }
                     }
                     HStack {
                         Spacer()
-                        Button("追加") {
+                        Button(L10n.commonAdd) {
                             addTarget()
                         }
                         .keyboardShortcut(.defaultAction)
@@ -1449,7 +1451,7 @@ private struct ToolCallsBlockView: View {
             parts.append(count > 1 ? "\(name) ×\(count)" : name)
         }
         let body = parts.joined(separator: ", ")
-        return "\(body) (\(calls.count)件)"
+        return L10n.chatToolCallsCount(body, calls.count)
     }
 }
 
@@ -1502,7 +1504,7 @@ private struct ToolCallView: View {
             } else {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text("実行中…")
+                    Text(L10n.chatToolRunning)
                         .chatFont(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -1547,11 +1549,11 @@ private struct ToolCallView: View {
                     HStack(spacing: 4) {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         if expanded {
-                            Text("折りたたむ")
+                            Text(L10n.chatToolCollapse)
                         } else if result.isEmpty {
-                            Text("結果なし")
+                            Text(L10n.chatToolNoResult)
                         } else {
-                            Text("結果を表示 (\(lineCount(result)) 行 / \(result.count) 文字)")
+                            Text(L10n.chatToolShowResult(lineCount(result), result.count))
                         }
                     }
                     .chatFont(.caption2)
@@ -1830,7 +1832,7 @@ private struct ThinkingIndicator: View {
     fileprivate static var staticLabel: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text("考え中…")
+            Text(L10n.chatThinking)
                 .foregroundColor(.secondary)
         }
     }
@@ -1849,7 +1851,7 @@ private struct ThinkingIndicator: View {
                         let elapsed = context.date.timeIntervalSince(startedAt)
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(String(format: "プロンプト処理中… %.1fs", elapsed))
+                            Text(L10n.chatThinkingPromptProcessing(elapsed))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -1890,7 +1892,7 @@ private struct AutoRetryRecoveryChip: View {
         HStack(spacing: 4) {
             Image(systemName: "arrow.clockwise")
                 .chatFont(.caption2)
-            Text("自動再開")
+            Text(L10n.chatRecoveryLabel)
                 .chatFont(.caption2)
         }
         .foregroundColor(.secondary)
@@ -1902,19 +1904,19 @@ private struct AutoRetryRecoveryChip: View {
     }
 
     private var tooltipText: String {
-        let prefix = "空応答 (round \(metadata.triggerRound)) を検出して自動的に会話を再開しました"
+        let prefix = L10n.chatRecoveryPrefix(metadata.triggerRound)
         let outcomeLabel: String? = metadata.outcome.map { outcome in
             switch outcome {
-            case .finalAnswer: return "最終回答に復帰"
-            case .emptyAgain: return "再度空応答 (復帰失敗)"
-            case .cancelled: return "ターンがキャンセルされました"
-            case .error: return "通信エラーで終了"
-            case .maxRounds: return "ラウンド上限に到達"
+            case .finalAnswer: return L10n.chatRecoveryOutcomeFinalAnswer
+            case .emptyAgain: return L10n.chatRecoveryOutcomeEmptyAgain
+            case .cancelled: return L10n.chatRecoveryOutcomeCancelled
+            case .error: return L10n.chatRecoveryOutcomeError
+            case .maxRounds: return L10n.chatRecoveryOutcomeMaxRounds
             }
         }
         let idHint = " · event=\(metadata.eventID.uuidString.prefix(8))"
         if let outcomeLabel {
-            return "\(prefix)\n結末: \(outcomeLabel)\(idHint)"
+            return L10n.chatRecoveryOutcomeLine(prefix, outcomeLabel, idHint)
         }
         return prefix + idHint
     }
@@ -1998,12 +2000,12 @@ private struct SessionRow: View {
         }
         .tag(session.id as UUID?)
         .contextMenu {
-            Button("タイトルを再生成") {
+            Button(L10n.chatSessionRegenerateTitle) {
                 chatService.regenerateSessionTitle(sessionID: session.id)
             }
             .disabled(!canRegenerateTitle)
             Divider()
-            Button("削除", role: .destructive) {
+            Button(L10n.commonDelete, role: .destructive) {
                 chatService.deleteSession(id: session.id)
             }
             .disabled(benchRunner.isRunning)
@@ -2033,7 +2035,7 @@ private struct SessionRow: View {
             label = first.name
         }
         if selected.count > 1 {
-            return "\(label) 他\(selected.count - 1)件"
+            return L10n.chatTargetMore(label, selected.count - 1)
         }
         return label
     }
@@ -2079,7 +2081,7 @@ private struct RegenerateTitleAffordance: View {
             }
             .buttonStyle(.plain)
             .foregroundColor(.red)
-            .help("タイトル生成に失敗。クリックで再試行")
+            .help(L10n.chatTitleFailedHelp)
         case .done, .idle:
             if isHovered, canRegenerate {
                 Button {
@@ -2102,13 +2104,13 @@ private struct RegenerateTitleAffordance: View {
     /// Help text for the `.queued` badge. Changes wording based on the auxiliary LLM launch status.
     private var queuedHelpText: String {
         switch auxiliary.status {
-        case .running: "補助 LLM 応答待ち"
-        case .starting: "補助 LLM 起動中"
-        case .downloading: "補助 LLM モデルをダウンロード中"
-        case .disabled: "補助 LLM が未有効化。サーバー管理から有効化してください"
-        case .modelMissing: "補助 LLM モデルが未取得。サーバー管理から取得してください"
-        case .backoffCoolingDown: "補助 LLM が連続起動失敗で再試行待ち。サーバー管理から再試行できます"
-        case .downloadFailed, .error, .stopped: "補助 LLM が起動していません。サーバー管理から起動してください"
+        case .running: L10n.chatAuxWaiting
+        case .starting: L10n.chatAuxStarting
+        case .downloading: L10n.chatAuxDownloading
+        case .disabled: L10n.chatAuxDisabled
+        case .modelMissing: L10n.chatAuxModelMissing
+        case .backoffCoolingDown: L10n.chatAuxBackoff
+        case .downloadFailed, .error, .stopped: L10n.chatAuxStopped
         }
     }
 
@@ -2116,9 +2118,9 @@ private struct RegenerateTitleAffordance: View {
     /// running, tell in advance that pressing it results in `.queued`.
     private var regenerateHelpText: String {
         if case .running = auxiliary.status {
-            return "タイトルを再生成"
+            return L10n.chatTitleRegenerate
         }
-        return "タイトルを再生成 (補助 LLM 起動待ちで予約)"
+        return L10n.chatTitleRegenerateQueued
     }
 }
 
@@ -2212,9 +2214,9 @@ private struct IndexingBannerView: View {
 
     private var headline: String {
         if let name = targetName {
-            return "「\(name)」をインデックス中。チャットは一時停止しています"
+            return L10n.chatIndexingNamed(name)
         }
-        return "インデックス処理中。チャットは一時停止しています"
+        return L10n.chatIndexingGeneric
     }
 
     private var detail: String? {
@@ -2223,7 +2225,7 @@ private struct IndexingBannerView: View {
         let chunks = progress.chunkCount
         if total > 0 {
             let pct = Int((Double(done) / Double(total)) * 100)
-            return "\(done)/\(total) ファイル · \(chunks) チャンク (\(pct)%)"
+            return L10n.chatIndexingProgress(done, total, chunks, pct)
         }
         return progress.currentFile
     }
@@ -2318,13 +2320,13 @@ private struct InlineApprovalPanel: View {
     private var actionButtonsRow: some View {
         HStack(spacing: 8) {
             Spacer()
-            Button("却下", role: .cancel) { onDeny(nil) }
+            Button(L10n.chatApprovalDeny, role: .cancel) { onDeny(nil) }
                 .keyboardShortcut(.cancelAction)
-            Button("理由付きで却下") {
+            Button(L10n.chatApprovalDenyWithReason) {
                 reasonMode = true
                 reasonFocused = true
             }
-            Button("承認", action: onApprove)
+            Button(L10n.chatApprovalApprove, action: onApprove)
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
         }
@@ -2332,11 +2334,11 @@ private struct InlineApprovalPanel: View {
 
     private var reasonInputRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("拒否理由・次のアクションを LLM に伝える (任意)")
+            Text(L10n.chatApprovalReasonPrompt)
                 .chatFont(.caption)
                 .foregroundColor(.secondary)
             TextField(
-                "例: --amend を使ってください / このコミットは保留",
+                L10n.chatApprovalReasonPlaceholder,
                 text: $reasonText,
                 axis: .vertical
             )
@@ -2346,12 +2348,12 @@ private struct InlineApprovalPanel: View {
             .onSubmit { submitReason() }
             HStack(spacing: 8) {
                 Spacer()
-                Button("キャンセル", role: .cancel) {
+                Button(L10n.commonCancel, role: .cancel) {
                     reasonMode = false
                     reasonText = ""
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("理由を添えて却下") { submitReason() }
+                Button(L10n.chatApprovalDenySubmit) { submitReason() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
             }
