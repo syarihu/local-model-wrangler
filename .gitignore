@@ -23,3 +23,7 @@ Package.resolved
 *.ipa
 *.dSYM.zip
 *.dSYM
+.knowledge/knowledge.db
+.knowledge/knowledge.db.bak.*
+.knowledge/search.log
+.knowledge/command.log

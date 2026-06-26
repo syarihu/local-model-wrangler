@@ -63,3 +63,4 @@ llama.cpp の prompt cache は **送信プロンプトの先頭からの prefix 
 - [ ] パフォーマンス目的の最適化なら、`bench/` で数値を取って PR コメントに貼ってあるか
 
 迷ったら `git log --grep="cache\|preassembly"` で過去の関連コミット (例: ceca3f4, e503fc9, 92f1f27) を読む。
+@.knowledge/lk-instructions.md
