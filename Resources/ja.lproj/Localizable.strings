@@ -15,6 +15,11 @@
 "common.close" = "閉じる";
 "common.choose" = "選択…";
 "common.name" = "名前";
+"common.edit" = "編集";
+"common.start" = "起動";
+"common.stop" = "停止";
+"common.retry" = "リトライ";
+"common.download" = "ダウンロード";
 "common.browse" = "参照…";
 "common.path" = "パス";
 "common.placeholder.unset" = "未設定";
@@ -248,3 +253,215 @@
 "chat.approval.reason_prompt" = "拒否理由・次のアクションを LLM に伝える (任意)";
 "chat.approval.reason_placeholder" = "例: --amend を使ってください / このコミットは保留";
 "chat.approval.deny_submit" = "理由を添えて却下";
+
+/* MARK: Server management — empty state (ServerManagementView) */
+"server.empty.title" = "サーバーがありません";
+"server.empty.description" = "「一括操作 ▸ 初期化」でデフォルトリポジトリを登録できます";
+
+/* MARK: Server management — preferences / header */
+"server.preferences" = "環境設定";
+
+/* MARK: Server management — benchmark */
+"server.bench.done_title" = "ベンチ完了";
+"server.bench.done_title_warning" = "ベンチ完了 (警告あり)";
+"server.bench.show_in_finder" = "Finder で表示";
+"server.bench.result_file" = "結果ファイル: %@";
+"server.bench.completed" = "ベンチが完了しました";
+"server.bench.failed_title" = "ベンチ失敗";
+"server.bench.cancel" = "中止";
+"server.bench.label" = "ベンチ";
+"server.bench.warmup" = "ウォームアップ中";
+"server.bench.progress" = "ベンチ %1$lld/%2$lld";
+"server.bench.analyzing" = "集計中";
+"server.bench.help_start_server" = "llama-server を起動してから実行してください";
+"server.bench.help_chat_running" = "チャット実行中はベンチを開始できません";
+"server.bench.help_indexing" = "インデックス処理中はベンチを開始できません";
+"server.bench.help_reindexing" = "差分インデックス処理中です (数秒待って再実行してください)";
+"server.bench.help_default" = "warmup → bench → 集計までを自動実行";
+
+/* MARK: Server management — bulk actions */
+"server.bulk.initialize" = "初期化";
+"server.bulk.clone_all" = "一括クローン";
+"server.bulk.start_all" = "全起動";
+"server.bulk.stop_all" = "全停止";
+"server.bulk.menu" = "一括操作";
+
+/* MARK: Server management — sections */
+"server.section.llm" = "LLM サーバー";
+"server.section.mcp" = "MCP サーバー";
+"server.section.external_mcp" = "外部 MCP サーバー";
+"server.section.external_mcp_subtitle" = "リモート HTTP / SSE・ローカル stdio (npx / uvx)";
+"server.external.add" = "外部MCPを追加";
+"server.external.empty" = "登録された外部 MCP サーバーはありません";
+
+/* MARK: Server management — model picker */
+"server.model.select" = "起動モデルを選択";
+
+/* MARK: Server management — server cards */
+"server.card.not_cloned" = "未クローン";
+"server.card.cloning" = "クローン中…";
+"server.card.cloned" = "クローン済み";
+"server.card.start_from_menubar" = "メニューバーから起動";
+"server.card.select_llamacpp_model" = "llama.cpp モデルを選択";
+"server.card.select_mlx_model" = "MLXモデルを選択";
+"server.card.not_installed" = "未インストール";
+"server.card.installed" = "インストール済み";
+"server.card.set_venv_path" = "一般設定で venv パスを設定";
+
+/* MARK: Server management — process toggles */
+"server.toggle.sandbox_on" = "Sandbox 有効";
+"server.toggle.sandbox_off" = "Sandbox 無効";
+"server.toggle.sandbox_help" = "ネットワーク制限 (localhost のみ許可)";
+"server.toggle.stopped_only" = "サーバー停止中のみ変更可能";
+"server.toggle.proxy_on" = "Proxy 有効";
+"server.toggle.proxy_off" = "Proxy 無効";
+"server.toggle.proxy_help" = "MLXモデル起動時に自動起動";
+
+/* MARK: Server management — repository edit sheet */
+"server.repo.delete_confirm_title" = "リポジトリを削除しますか？";
+"server.repo.delete_config_only" = "設定のみ削除";
+"server.repo.delete_with_files" = "ファイルも削除";
+"server.repo.delete_confirm_message" = "「%@」を削除します。ファイルも一緒に削除しますか？";
+"server.repo.section_info" = "リポジトリ情報";
+"server.field.display_name" = "表示名";
+"server.repo.field_branch" = "ブランチ";
+"server.repo.field_local_path_optional" = "ローカルパス (省略可)";
+"server.repo.field_type" = "タイプ";
+"server.repo.has_server_config" = "サーバー設定を持つ";
+"server.repo.section_clone" = "クローン";
+"server.repo.field_status" = "状態";
+"server.repo.local_path" = "ローカルパス";
+"server.repo.section_build" = "ビルド";
+"server.repo.field_build_command" = "ビルドコマンド";
+"server.repo.building" = "ビルド中…";
+"server.repo.build" = "ビルド";
+"server.repo.section_server_status" = "サーバー状態";
+"server.repo.mlx_proxy_settings" = "MLX Proxy 設定";
+"server.repo.mlx_proxy_footer" = "Proxy 有効化はダッシュボードのカードから切り替えできます。MLXモデル起動時に自動で立ち上がります。";
+"server.repo.section_server_config" = "サーバー設定";
+"server.repo.field_start_command" = "起動コマンド";
+"server.repo.field_working_directory" = "作業ディレクトリ (省略可)";
+"server.repo.field_port" = "ポート";
+"server.repo.field_transport" = "トランスポート";
+"server.repo.field_healthcheck" = "ヘルスチェックURL (省略可)";
+"server.repo.field_auto_start" = "自動起動";
+"server.repo.section_env" = "環境変数";
+"server.repo.field_key" = "キー";
+"server.repo.field_value" = "値";
+"server.repo.section_build_log" = "ビルドログ";
+"server.repo.section_server_log" = "サーバーログ";
+
+/* MARK: Server management — build diagnosis */
+"server.xcode.space_error" = "Xcode のパスにスペースが含まれているため、ビルドに失敗しました";
+"server.xcode.space_error_detail" = "スペースを含まない Xcode（%@）を使ってリビルドできます。xcode-select の設定は変更しません。";
+"server.xcode.rebuild_with_devdir" = "DEVELOPER_DIR を指定してリビルド";
+"server.xcode.rebuild_confirm_title" = "リビルドしますか？";
+"server.xcode.rebuild" = "リビルド";
+"server.xcode.rebuild_confirm_message" = "DEVELOPER_DIR=%@ を設定してビルドコマンドを再実行します。";
+"server.build.missing_tool" = "ビルドに必要なツールが見つかりません";
+"server.build.run_in_terminal" = "ターミナルで以下のコマンドを実行してください：";
+"server.build.copy_command" = "コマンドをコピー";
+"server.build.uv_not_installed" = "uv がインストールされていません";
+"server.build.install_with_command" = "以下のコマンドでインストールしてください：";
+
+/* MARK: Server management — add server sheet */
+"server.add.title" = "サーバーを追加";
+"server.add.field_branch_optional" = "ブランチ (省略可)";
+
+/* MARK: Server management — external MCP card */
+"server.mcp.disabled" = "無効";
+"server.mcp.connected" = "接続中 · %lld tools";
+"server.mcp.connection_error" = "接続エラー";
+"server.mcp.not_connected" = "未接続";
+"server.mcp.delete_confirm_title" = "外部 MCP を削除しますか？";
+"server.mcp.delete_confirm_message" = "「%@」を削除します。";
+"server.mcp.sign_out" = "サインアウト";
+"server.mcp.authenticate" = "認証";
+
+/* MARK: Server management — external MCP OAuth states */
+"server.mcp.auth.unauthenticated" = "未認証";
+"server.mcp.auth.authenticating" = "認証中…";
+"server.mcp.auth.authenticated" = "認証済み";
+"server.mcp.auth.needs_reauth" = "要再認証";
+"server.mcp.auth.failed" = "認証失敗: %@";
+
+/* MARK: Server management — external MCP edit sheet */
+"server.mcp.add_title" = "外部 MCP を追加";
+"server.mcp.edit_title" = "外部 MCP を編集";
+"server.mcp.section_basic" = "基本";
+"server.mcp.enabled" = "有効";
+"server.mcp.field_url" = "URL (例: https://example.com/mcp)";
+"server.mcp.field_auth" = "認証";
+"server.mcp.field_client_id" = "client_id (空なら自動登録 DCR)";
+"server.mcp.field_scopes" = "scopes (スペース区切り・任意)";
+"server.mcp.oauth_note" = "保存後、カードの「認証」ボタンからブラウザでログインしてください。トークンは Keychain に保存されます。";
+"server.mcp.section_headers" = "ヘッダー";
+"server.mcp.field_command" = "コマンド (例: npx)";
+"server.mcp.field_args" = "引数 (スペース区切り)";
+
+/* MARK: Server management — embedding / auxiliary status badges */
+"server.aux.status.disabled" = "未有効化";
+"server.aux.status.model_missing" = "モデル未取得";
+"server.aux.status.downloading" = "DL 中";
+"server.aux.status.download_failed" = "DL 失敗";
+"server.aux.status.backoff" = "再試行待ち";
+"server.download_progress" = "%lld%% ダウンロード中";
+
+/* MARK: Server management — embedding (semantic search) card */
+"server.embedding.title" = "意味検索";
+"server.embedding.index" = "インデックス";
+
+/* MARK: Server management — shared card actions */
+"server.action.enable" = "有効化…";
+"server.action.disable" = "無効化";
+"server.action.delete_model_file" = "モデルファイルを削除";
+"server.action.restart" = "再起動";
+"server.action.retry_now" = "今すぐ再試行";
+
+/* MARK: Server management — auxiliary (title generation) card */
+"server.aux.title" = "タイトル生成";
+"server.aux.subtitle_not_started" = "%@ · 未起動 (起動時に 8082-8090 から自動選択)";
+"server.aux.backoff_message" = "連続起動失敗のため自動起動を停止中 (%@)";
+"server.aux.backoff_within_minute" = "あと約 1 分以内に再試行可";
+"server.aux.backoff_minutes" = "あと約 %lld 分";
+"server.aux.backoff_hours" = "あと約 %lld 時間";
+"server.aux.backoff_hours_minutes" = "あと約 %1$lld 時間 %2$lld 分";
+
+/* MARK: Server management — auxiliary opt-in sheet */
+"server.aux.optin_title" = "タイトル生成を有効化";
+"server.aux.optin_description" = "チャットセッションのサイドバー用タイトルをローカル LLM で自動生成します。メインチャットの KV cache に影響しないよう、専用プロセスで動作します。";
+"server.aux.model_label" = "補助 LLM モデル";
+"server.aux.model_note" = "初回はモデルファイル(数百 MB～)をダウンロードします。CPU 専用起動でメインチャットの GPU を奪いません。";
+
+/* MARK: Server management — opt-in shared buttons */
+"server.optin.dont_use" = "使わない";
+"server.optin.later" = "あとで";
+"server.optin.enable_and_download" = "有効化してダウンロード";
+
+/* MARK: Server management — embedding opt-in sheet */
+"server.embedding.optin_title" = "意味検索を有効化";
+"server.embedding.optin_description" = "「認証フロー」「キャッシュの実装」のような概念ベースでコードを探せるようになり、ローカル LLM の応答が速く・正確になります。";
+"server.embedding.model_label" = "埋め込みモデル";
+"server.embedding.model_note" = "初回はモデルファイル(数百 MB)をダウンロードします。RAM 使用量は +200MB 程度です。";
+
+/* MARK: Server management — index management sheet */
+"server.index.title" = "意味検索インデックス";
+"server.index.summary" = "%1$lld chunks · %2$lld 対象";
+"server.index.reindexing" = "差分再インデックス中: %@";
+"server.index.files_count" = "%1$lld/%2$lld ファイル";
+"server.index.last_diff" = "最終差分: %1$@ · %2$lld ファイル";
+"server.index.no_targets" = "探索対象が登録されていません";
+"server.index.add_from_chat" = "チャットタブの対象セレクタから追加してください";
+"server.action.reindex" = "再インデックス";
+"server.action.create_index" = "インデックス作成";
+"server.index.remove_help" = "インデックスから削除";
+"server.index.indexing_target" = "インデックス中: %@";
+"server.index.files_chunks" = "%1$lld/%2$lld ファイル · %3$lld チャンク";
+"server.index.embedding_note" = "EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります";
+
+/* MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet */
+"server.global.title" = "プロジェクト指示書 (CLAUDE.md / AGENTS.md)";
+"server.global.subtitle" = "ユーザー発話に関連する箇所だけを system prompt に preassembly 注入します";
+"server.global.indexing" = "インデックス中…";
+"server.global.no_targets" = "プロジェクト対象が登録されていません (チャットタブから追加してください)";
+"server.global.global_label" = "グローバル (~/.claude/)";

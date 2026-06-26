@@ -16,6 +16,11 @@
 "common.close" = "Close";
 "common.choose" = "Choose…";
 "common.name" = "Name";
+"common.edit" = "Edit";
+"common.start" = "Start";
+"common.stop" = "Stop";
+"common.retry" = "Retry";
+"common.download" = "Download";
 "common.browse" = "Browse…";
 "common.path" = "Path";
 "common.placeholder.unset" = "Unset";
@@ -249,3 +254,215 @@
 "chat.approval.reason_prompt" = "Tell the LLM your denial reason / next action (optional)";
 "chat.approval.reason_placeholder" = "e.g. Use --amend / Hold off on this commit";
 "chat.approval.deny_submit" = "Deny with this reason";
+
+/* MARK: Server management — empty state (ServerManagementView) */
+"server.empty.title" = "No servers";
+"server.empty.description" = "You can register the default repositories from “Bulk Actions ▸ Initialize”.";
+
+/* MARK: Server management — preferences / header */
+"server.preferences" = "Preferences";
+
+/* MARK: Server management — benchmark */
+"server.bench.done_title" = "Benchmark complete";
+"server.bench.done_title_warning" = "Benchmark complete (with warnings)";
+"server.bench.show_in_finder" = "Show in Finder";
+"server.bench.result_file" = "Result file: %@";
+"server.bench.completed" = "The benchmark completed.";
+"server.bench.failed_title" = "Benchmark failed";
+"server.bench.cancel" = "Abort";
+"server.bench.label" = "Bench";
+"server.bench.warmup" = "Warming up";
+"server.bench.progress" = "Bench %1$lld/%2$lld";
+"server.bench.analyzing" = "Analyzing";
+"server.bench.help_start_server" = "Start llama-server before running.";
+"server.bench.help_chat_running" = "Can't start a benchmark while a chat is running.";
+"server.bench.help_indexing" = "Can't start a benchmark while indexing.";
+"server.bench.help_reindexing" = "Incremental indexing in progress (wait a few seconds and retry).";
+"server.bench.help_default" = "Runs warmup → bench → analysis automatically.";
+
+/* MARK: Server management — bulk actions */
+"server.bulk.initialize" = "Initialize";
+"server.bulk.clone_all" = "Clone All";
+"server.bulk.start_all" = "Start All";
+"server.bulk.stop_all" = "Stop All";
+"server.bulk.menu" = "Bulk Actions";
+
+/* MARK: Server management — sections */
+"server.section.llm" = "LLM Servers";
+"server.section.mcp" = "MCP Servers";
+"server.section.external_mcp" = "External MCP Servers";
+"server.section.external_mcp_subtitle" = "Remote HTTP / SSE · local stdio (npx / uvx)";
+"server.external.add" = "Add External MCP";
+"server.external.empty" = "No external MCP servers registered";
+
+/* MARK: Server management — model picker */
+"server.model.select" = "Select a model to launch";
+
+/* MARK: Server management — server cards */
+"server.card.not_cloned" = "Not cloned";
+"server.card.cloning" = "Cloning…";
+"server.card.cloned" = "Cloned";
+"server.card.start_from_menubar" = "Start from the menu bar";
+"server.card.select_llamacpp_model" = "Select a llama.cpp model";
+"server.card.select_mlx_model" = "Select an MLX model";
+"server.card.not_installed" = "Not installed";
+"server.card.installed" = "Installed";
+"server.card.set_venv_path" = "Set the venv path in General Settings";
+
+/* MARK: Server management — process toggles */
+"server.toggle.sandbox_on" = "Sandbox on";
+"server.toggle.sandbox_off" = "Sandbox off";
+"server.toggle.sandbox_help" = "Network restriction (allow localhost only)";
+"server.toggle.stopped_only" = "Changeable only while the server is stopped";
+"server.toggle.proxy_on" = "Proxy on";
+"server.toggle.proxy_off" = "Proxy off";
+"server.toggle.proxy_help" = "Auto-starts when an MLX model launches";
+
+/* MARK: Server management — repository edit sheet */
+"server.repo.delete_confirm_title" = "Delete this repository?";
+"server.repo.delete_config_only" = "Delete config only";
+"server.repo.delete_with_files" = "Delete files too";
+"server.repo.delete_confirm_message" = "“%@” will be deleted. Delete the files too?";
+"server.repo.section_info" = "Repository Info";
+"server.field.display_name" = "Display Name";
+"server.repo.field_branch" = "Branch";
+"server.repo.field_local_path_optional" = "Local Path (optional)";
+"server.repo.field_type" = "Type";
+"server.repo.has_server_config" = "Has server config";
+"server.repo.section_clone" = "Clone";
+"server.repo.field_status" = "Status";
+"server.repo.local_path" = "Local Path";
+"server.repo.section_build" = "Build";
+"server.repo.field_build_command" = "Build Command";
+"server.repo.building" = "Building…";
+"server.repo.build" = "Build";
+"server.repo.section_server_status" = "Server Status";
+"server.repo.mlx_proxy_settings" = "MLX Proxy Settings";
+"server.repo.mlx_proxy_footer" = "Proxy can be toggled from the dashboard card. It starts automatically when an MLX model launches.";
+"server.repo.section_server_config" = "Server Settings";
+"server.repo.field_start_command" = "Start Command";
+"server.repo.field_working_directory" = "Working Directory (optional)";
+"server.repo.field_port" = "Port";
+"server.repo.field_transport" = "Transport";
+"server.repo.field_healthcheck" = "Health Check URL (optional)";
+"server.repo.field_auto_start" = "Auto-start";
+"server.repo.section_env" = "Environment Variables";
+"server.repo.field_key" = "Key";
+"server.repo.field_value" = "Value";
+"server.repo.section_build_log" = "Build Log";
+"server.repo.section_server_log" = "Server Log";
+
+/* MARK: Server management — build diagnosis */
+"server.xcode.space_error" = "The build failed because the Xcode path contains a space";
+"server.xcode.space_error_detail" = "You can rebuild using a space-free Xcode (%@). The xcode-select setting is left unchanged.";
+"server.xcode.rebuild_with_devdir" = "Rebuild with DEVELOPER_DIR";
+"server.xcode.rebuild_confirm_title" = "Rebuild?";
+"server.xcode.rebuild" = "Rebuild";
+"server.xcode.rebuild_confirm_message" = "Re-runs the build command with DEVELOPER_DIR=%@ set.";
+"server.build.missing_tool" = "A tool required for the build was not found";
+"server.build.run_in_terminal" = "Run the following command in Terminal:";
+"server.build.copy_command" = "Copy command";
+"server.build.uv_not_installed" = "uv is not installed";
+"server.build.install_with_command" = "Install it with the following command:";
+
+/* MARK: Server management — add server sheet */
+"server.add.title" = "Add Server";
+"server.add.field_branch_optional" = "Branch (optional)";
+
+/* MARK: Server management — external MCP card */
+"server.mcp.disabled" = "Disabled";
+"server.mcp.connected" = "Connected · %lld tools";
+"server.mcp.connection_error" = "Connection error";
+"server.mcp.not_connected" = "Not connected";
+"server.mcp.delete_confirm_title" = "Delete this external MCP?";
+"server.mcp.delete_confirm_message" = "“%@” will be deleted.";
+"server.mcp.sign_out" = "Sign out";
+"server.mcp.authenticate" = "Authenticate";
+
+/* MARK: Server management — external MCP OAuth states */
+"server.mcp.auth.unauthenticated" = "Not authenticated";
+"server.mcp.auth.authenticating" = "Authenticating…";
+"server.mcp.auth.authenticated" = "Authenticated";
+"server.mcp.auth.needs_reauth" = "Re-authentication required";
+"server.mcp.auth.failed" = "Authentication failed: %@";
+
+/* MARK: Server management — external MCP edit sheet */
+"server.mcp.add_title" = "Add External MCP";
+"server.mcp.edit_title" = "Edit External MCP";
+"server.mcp.section_basic" = "Basic";
+"server.mcp.enabled" = "Enabled";
+"server.mcp.field_url" = "URL (e.g. https://example.com/mcp)";
+"server.mcp.field_auth" = "Authentication";
+"server.mcp.field_client_id" = "client_id (auto-register via DCR if empty)";
+"server.mcp.field_scopes" = "scopes (space-separated, optional)";
+"server.mcp.oauth_note" = "After saving, log in via the browser from the “Authenticate” button on the card. The token is stored in the Keychain.";
+"server.mcp.section_headers" = "Headers";
+"server.mcp.field_command" = "Command (e.g. npx)";
+"server.mcp.field_args" = "Arguments (space-separated)";
+
+/* MARK: Server management — embedding / auxiliary status badges */
+"server.aux.status.disabled" = "Not enabled";
+"server.aux.status.model_missing" = "Model not downloaded";
+"server.aux.status.downloading" = "Downloading";
+"server.aux.status.download_failed" = "Download failed";
+"server.aux.status.backoff" = "Waiting to retry";
+"server.download_progress" = "%lld%% downloaded";
+
+/* MARK: Server management — embedding (semantic search) card */
+"server.embedding.title" = "Semantic Search";
+"server.embedding.index" = "Index";
+
+/* MARK: Server management — shared card actions */
+"server.action.enable" = "Enable…";
+"server.action.disable" = "Disable";
+"server.action.delete_model_file" = "Delete model file";
+"server.action.restart" = "Restart";
+"server.action.retry_now" = "Retry now";
+
+/* MARK: Server management — auxiliary (title generation) card */
+"server.aux.title" = "Title Generation";
+"server.aux.subtitle_not_started" = "%@ · not started (port auto-selected from 8082-8090 at launch)";
+"server.aux.backoff_message" = "Auto-start halted after repeated launch failures (%@)";
+"server.aux.backoff_within_minute" = "Retry possible within ~1 minute";
+"server.aux.backoff_minutes" = "~%lld min left";
+"server.aux.backoff_hours" = "~%lld h left";
+"server.aux.backoff_hours_minutes" = "~%1$lld h %2$lld min left";
+
+/* MARK: Server management — auxiliary opt-in sheet */
+"server.aux.optin_title" = "Enable Title Generation";
+"server.aux.optin_description" = "Automatically generates sidebar titles for chat sessions using a local LLM. It runs in a dedicated process so it doesn't affect the main chat's KV cache.";
+"server.aux.model_label" = "Auxiliary LLM Model";
+"server.aux.model_note" = "The first run downloads the model file (several hundred MB+). It launches CPU-only so it won't take the GPU from the main chat.";
+
+/* MARK: Server management — opt-in shared buttons */
+"server.optin.dont_use" = "Don't use";
+"server.optin.later" = "Later";
+"server.optin.enable_and_download" = "Enable and download";
+
+/* MARK: Server management — embedding opt-in sheet */
+"server.embedding.optin_title" = "Enable Semantic Search";
+"server.embedding.optin_description" = "Lets you search code by concept, like “auth flow” or “cache implementation”, making the local LLM's responses faster and more accurate.";
+"server.embedding.model_label" = "Embedding Model";
+"server.embedding.model_note" = "The first run downloads the model file (several hundred MB). RAM usage is about +200MB.";
+
+/* MARK: Server management — index management sheet */
+"server.index.title" = "Semantic Search Index";
+"server.index.summary" = "%1$lld chunks · %2$lld targets";
+"server.index.reindexing" = "Incremental reindexing: %@";
+"server.index.files_count" = "%1$lld/%2$lld files";
+"server.index.last_diff" = "Last diff: %1$@ · %2$lld files";
+"server.index.no_targets" = "No exploration targets registered";
+"server.index.add_from_chat" = "Add them from the target selector on the Chat tab";
+"server.action.reindex" = "Reindex";
+"server.action.create_index" = "Create index";
+"server.index.remove_help" = "Remove from index";
+"server.index.indexing_target" = "Indexing: %@";
+"server.index.files_chunks" = "%1$lld/%2$lld files · %3$lld chunks";
+"server.index.embedding_note" = "EmbeddingGemma runs on the CPU, so large repos can take tens of minutes to a few hours";
+
+/* MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet */
+"server.global.title" = "Project Instructions (CLAUDE.md / AGENTS.md)";
+"server.global.subtitle" = "Injects only the parts relevant to the user's message into the system prompt via preassembly";
+"server.global.indexing" = "Indexing…";
+"server.global.no_targets" = "No project targets registered (add them from the Chat tab)";
+"server.global.global_label" = "Global (~/.claude/)";

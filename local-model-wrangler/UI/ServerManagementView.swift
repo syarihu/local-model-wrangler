@@ -44,16 +44,16 @@ struct ServerManagementView: View {
 
                 if !hasAnyServer, externalMCPService.config.servers.isEmpty {
                     ContentUnavailableView(
-                        "サーバーがありません",
+                        L10n.serverEmptyTitle,
                         systemImage: "server.rack",
-                        description: Text("「一括操作 ▸ 初期化」でデフォルトリポジトリを登録できます")
+                        description: Text(L10n.serverEmptyDescription)
                     )
                     .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
                     if hasAnyServer {
                         llmSection
                         if !mcpServers.isEmpty {
-                            serverSection(title: "MCP サーバー", subtitle: nil, repos: mcpServers)
+                            serverSection(title: L10n.serverSectionMCP, subtitle: nil, repos: mcpServers)
                         }
                     }
                     externalMCPSection
@@ -100,10 +100,10 @@ struct ServerManagementView: View {
         .sheet(isPresented: $showSettingsSheet) {
             VStack(spacing: 0) {
                 HStack {
-                    Text("環境設定")
+                    Text(L10n.serverPreferences)
                         .font(.title3.bold())
                     Spacer()
-                    Button("閉じる") { showSettingsSheet = false }
+                    Button(L10n.commonClose) { showSettingsSheet = false }
                         .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 16)
@@ -131,10 +131,10 @@ struct ServerManagementView: View {
                 startBench(config: config)
             }
         }
-        .alert(benchRunner.lastWarning != nil ? "ベンチ完了 (警告あり)" : "ベンチ完了",
+        .alert(benchRunner.lastWarning != nil ? L10n.serverBenchDoneTitleWarning : L10n.serverBenchDoneTitle,
                isPresented: $showBenchResultAlert) {
             if let url = benchRunner.lastResultPath {
-                Button("Finder で表示") {
+                Button(L10n.serverBenchShowInFinder) {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
             }
@@ -147,14 +147,14 @@ struct ServerManagementView: View {
             // Combine the result file + warning (if any) into one message. Don't
             // conflict with the lastError channel.
             let pathLine: String = benchRunner.lastResultPath
-                .map { "結果ファイル: \($0.lastPathComponent)" } ?? "ベンチが完了しました"
+                .map { L10n.serverBenchResultFile($0.lastPathComponent) } ?? L10n.serverBenchCompleted
             if let warn = benchRunner.lastWarning {
                 Text("\(pathLine)\n\n⚠ \(warn)")
             } else {
                 Text(pathLine)
             }
         }
-        .alert("ベンチ失敗", isPresented: Binding(
+        .alert(L10n.serverBenchFailedTitle, isPresented: Binding(
             get: { benchRunner.lastError != nil },
             set: { if !$0 { benchRunner.clearError() } }
         )) {
@@ -183,14 +183,14 @@ struct ServerManagementView: View {
                     Button {
                         benchRunner.cancel()
                     } label: {
-                        Label("中止", systemImage: "stop.circle")
+                        Label(L10n.serverBenchCancel, systemImage: "stop.circle")
                     }
                 }
             } else {
                 Button {
                     showBenchDialog = true
                 } label: {
-                    Label("ベンチ", systemImage: "speedometer")
+                    Label(L10n.serverBenchLabel, systemImage: "speedometer")
                 }
                 .disabled(!canStartBench)
                 .help(benchButtonHelp)
@@ -201,9 +201,9 @@ struct ServerManagementView: View {
     private var benchStatusLabel: String {
         switch benchRunner.phase {
         case .idle: return ""
-        case .warmup: return "ウォームアップ中"
-        case let .running(current, total): return "ベンチ \(current)/\(total)"
-        case .analyzing: return "集計中"
+        case .warmup: return L10n.serverBenchWarmup
+        case let .running(current, total): return L10n.serverBenchProgress(current, total)
+        case .analyzing: return L10n.serverBenchAnalyzing
         }
     }
 
@@ -220,18 +220,18 @@ struct ServerManagementView: View {
 
     private var benchButtonHelp: String {
         if processManager.status != .running {
-            return "llama-server を起動してから実行してください"
+            return L10n.serverBenchHelpStartServer
         }
         if chatService.isStreaming {
-            return "チャット実行中はベンチを開始できません"
+            return L10n.serverBenchHelpChatRunning
         }
         if semanticIndex.isIndexing {
-            return "インデックス処理中はベンチを開始できません"
+            return L10n.serverBenchHelpIndexing
         }
         if semanticIndex.isReindexingIncremental {
-            return "差分インデックス処理中です (数秒待って再実行してください)"
+            return L10n.serverBenchHelpReindexing
         }
-        return "warmup → bench → 集計までを自動実行"
+        return L10n.serverBenchHelpDefault
     }
 
     private func startBench(config: BenchConfig) {
@@ -268,7 +268,7 @@ struct ServerManagementView: View {
                 Button {
                     repoService.initializeDefaults()
                 } label: {
-                    Label("初期化", systemImage: "arrow.counterclockwise")
+                    Label(L10n.serverBulkInitialize, systemImage: "arrow.counterclockwise")
                 }
 
                 Button {
@@ -278,7 +278,7 @@ struct ServerManagementView: View {
                         isCloningAll = false
                     }
                 } label: {
-                    Label("一括クローン", systemImage: "arrow.down.circle")
+                    Label(L10n.serverBulkCloneAll, systemImage: "arrow.down.circle")
                 }
 
                 Divider()
@@ -286,22 +286,22 @@ struct ServerManagementView: View {
                 Button {
                     startAllServers()
                 } label: {
-                    Label("全起動", systemImage: "play.fill")
+                    Label(L10n.serverBulkStartAll, systemImage: "play.fill")
                 }
 
                 Button {
                     mcpServerManager.stopAll()
                 } label: {
-                    Label("全停止", systemImage: "stop.fill")
+                    Label(L10n.serverBulkStopAll, systemImage: "stop.fill")
                 }
             } label: {
                 if isCloningAll {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text("一括操作")
+                        Text(L10n.serverBulkMenu)
                     }
                 } else {
-                    Label("一括操作", systemImage: "ellipsis.circle")
+                    Label(L10n.serverBulkMenu, systemImage: "ellipsis.circle")
                 }
             }
             .menuStyle(.borderlessButton)
@@ -310,7 +310,7 @@ struct ServerManagementView: View {
             Button {
                 showAddSheet = true
             } label: {
-                Label("追加", systemImage: "plus")
+                Label(L10n.commonAdd, systemImage: "plus")
             }
 
             Button {
@@ -318,7 +318,7 @@ struct ServerManagementView: View {
             } label: {
                 Image(systemName: "gearshape")
             }
-            .help("環境設定")
+            .help(L10n.serverPreferences)
         }
     }
 
@@ -442,7 +442,7 @@ struct ServerManagementView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
-                    Text("起動モデルを選択")
+                    Text(L10n.serverModelSelect)
                         .foregroundColor(.secondary)
                 }
             }
@@ -457,7 +457,7 @@ struct ServerManagementView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("LLM サーバー")
+                Text(L10n.serverSectionLLM)
                     .font(.headline)
                 Text("llama.cpp / mlx_lm.server / MLX Proxy")
                     .font(.caption)
@@ -525,21 +525,21 @@ struct ServerManagementView: View {
     private var externalMCPSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("外部 MCP サーバー")
+                Text(L10n.serverSectionExternalMCP)
                     .font(.headline)
-                Text("リモート HTTP / SSE・ローカル stdio (npx / uvx)")
+                Text(L10n.serverSectionExternalMCPSubtitle)
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
                 Button {
                     showAddExternalSheet = true
                 } label: {
-                    Label("外部MCPを追加", systemImage: "plus")
+                    Label(L10n.serverExternalAdd, systemImage: "plus")
                 }
             }
 
             if externalMCPService.servers.isEmpty {
-                Text("登録された外部 MCP サーバーはありません")
+                Text(L10n.serverExternalEmpty)
                     .font(.callout)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 4)
@@ -623,7 +623,7 @@ private struct ServerCard: View, Equatable {
                     .font(.headline)
                     .lineLimit(1)
                 if state.isActiveEngine {
-                    Text("使用中")
+                    Text(L10n.modelListInUse)
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -637,7 +637,7 @@ private struct ServerCard: View, Equatable {
                         .foregroundColor(.secondary)
                 }
                 .buttonStyle(.borderless)
-                .help("編集")
+                .help(L10n.commonEdit)
             }
 
             if let port = state.displayPort {
@@ -685,14 +685,14 @@ private struct ServerCard: View, Equatable {
         case .notCloned:
             HStack(spacing: 4) {
                 Image(systemName: "circle")
-                Text("未クローン")
+                Text(L10n.serverCardNotCloned)
             }
             .font(.caption2)
             .foregroundColor(.secondary)
         case .cloning:
             HStack(spacing: 4) {
                 ProgressView().controlSize(.mini)
-                Text("クローン中…")
+                Text(L10n.serverCardCloning)
             }
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -709,7 +709,7 @@ private struct ServerCard: View, Equatable {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(.green)
-                    Text("クローン済み")
+                    Text(L10n.serverCardCloned)
                 }
                 .font(.caption2)
                 .foregroundColor(.secondary)
@@ -718,7 +718,7 @@ private struct ServerCard: View, Equatable {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.red)
-                Text("エラー")
+                Text(L10n.commonError)
             }
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -753,7 +753,7 @@ private struct ServerCard: View, Equatable {
                 } else if state.repo.serverConfig != nil {
                     mcpToggleButton
                 } else {
-                    Text("メニューバーから起動")
+                    Text(L10n.serverCardStartFromMenubar)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -767,7 +767,7 @@ private struct ServerCard: View, Equatable {
             actions.onMcpToggle()
         } label: {
             Label(
-                state.mcpIsActive ? "停止" : "起動",
+                state.mcpIsActive ? L10n.commonStop : L10n.commonStart,
                 systemImage: state.mcpIsActive ? "stop.fill" : "play.fill"
             )
         }
@@ -781,13 +781,13 @@ private struct ServerCard: View, Equatable {
                 actions.onLlamaToggle()
             } label: {
                 Label(
-                    state.llamaIsActive ? "停止" : "起動",
+                    state.llamaIsActive ? L10n.commonStop : L10n.commonStart,
                     systemImage: state.llamaIsActive ? "stop.fill" : "play.fill"
                 )
             }
             .tint(state.llamaIsActive ? .red : .green)
         } else {
-            Text("llama.cpp モデルを選択")
+            Text(L10n.serverCardSelectLlamaCppModel)
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -800,7 +800,7 @@ private struct ServerCard: View, Equatable {
             set: { actions.onSandboxToggle($0) }
         )) {
             Label(
-                state.sandboxEnabled ? "Sandbox 有効" : "Sandbox 無効",
+                state.sandboxEnabled ? L10n.serverToggleSandboxOn : L10n.serverToggleSandboxOff,
                 systemImage: state.sandboxEnabled ? "lock.shield.fill" : "lock.open"
             )
         }
@@ -808,7 +808,7 @@ private struct ServerCard: View, Equatable {
         .controlSize(.small)
         .tint(.blue)
         .disabled(!state.canChangeProcessSettings)
-        .help(state.canChangeProcessSettings ? "ネットワーク制限 (localhost のみ許可)" : "サーバー停止中のみ変更可能")
+        .help(state.canChangeProcessSettings ? L10n.serverToggleSandboxHelp : L10n.serverToggleStoppedOnly)
     }
 
     private var proxyHintView: some View {
@@ -817,7 +817,7 @@ private struct ServerCard: View, Equatable {
             set: { actions.onProxyToggle($0) }
         )) {
             Label(
-                state.proxyEnabled ? "Proxy 有効" : "Proxy 無効",
+                state.proxyEnabled ? L10n.serverToggleProxyOn : L10n.serverToggleProxyOff,
                 systemImage: state.proxyEnabled ? "checkmark.circle.fill" : "power"
             )
         }
@@ -825,7 +825,7 @@ private struct ServerCard: View, Equatable {
         .controlSize(.small)
         .tint(.green)
         .disabled(!state.canChangeProcessSettings)
-        .help(state.canChangeProcessSettings ? "MLXモデル起動時に自動起動" : "サーバー停止中のみ変更可能")
+        .help(state.canChangeProcessSettings ? L10n.serverToggleProxyHelp : L10n.serverToggleStoppedOnly)
     }
 
     private var typeColor: Color {
@@ -847,12 +847,7 @@ private struct ServerCard: View, Equatable {
     }
 
     private static func serverStatusLabel(_ status: ServerStatus) -> String {
-        switch status {
-        case .running: return "実行中"
-        case .starting: return "起動中"
-        case .error: return "エラー"
-        case .stopped: return "停止中"
-        }
+        return status.label
     }
 }
 
@@ -882,7 +877,7 @@ private struct MLXBackendCard: View {
                     .font(.headline)
                     .lineLimit(1)
                 if isActiveEngine {
-                    Text("使用中")
+                    Text(L10n.modelListInUse)
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -937,7 +932,7 @@ private struct MLXBackendCard: View {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
-                Text("未インストール")
+                Text(L10n.serverCardNotInstalled)
             }
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -954,7 +949,7 @@ private struct MLXBackendCard: View {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.green)
-                Text("インストール済み")
+                Text(L10n.serverCardInstalled)
             }
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -964,7 +959,7 @@ private struct MLXBackendCard: View {
     private var actionRow: some View {
         HStack {
             if !isInstalled {
-                Text("一般設定で venv パスを設定")
+                Text(L10n.serverCardSetVenvPath)
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else if let model = configService.selectedModel(), model.isMLX {
@@ -978,11 +973,11 @@ private struct MLXBackendCard: View {
                         processManager.start(model: model)
                     }
                 } label: {
-                    Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+                    Label(isActive ? L10n.commonStop : L10n.commonStart, systemImage: isActive ? "stop.fill" : "play.fill")
                 }
                 .tint(isActive ? .red : .green)
             } else {
-                Text("MLXモデルを選択")
+                Text(L10n.serverCardSelectMLXModel)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1000,12 +995,7 @@ private struct MLXBackendCard: View {
     }
 
     private func serverStatusLabel(_ status: ServerStatus) -> String {
-        switch status {
-        case .running: return "実行中"
-        case .starting: return "起動中"
-        case .error: return "エラー"
-        case .stopped: return "停止中"
-        }
+        return status.label
     }
 }
 
@@ -1063,7 +1053,7 @@ private struct ServerEditSheet: View {
                 Text(repo?.name ?? repoID)
                     .font(.title3.bold())
                 Spacer()
-                Button("閉じる") { isPresented = false }
+                Button(L10n.commonClose) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
@@ -1099,13 +1089,13 @@ private struct ServerEditSheet: View {
                 Button(role: .destructive) {
                     showDeleteConfirm = true
                 } label: {
-                    Label("削除", systemImage: "trash")
+                    Label(L10n.commonDelete, systemImage: "trash")
                 }
 
                 Spacer()
 
-                Button("リセット") { loadFields() }
-                Button("保存") { saveAll() }
+                Button(L10n.commonReset) { loadFields() }
+                Button(L10n.commonSave) { saveAll() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
             }
@@ -1124,50 +1114,50 @@ private struct ServerEditSheet: View {
             }.value
             spaceFreeXcodeURL = url
         }
-        .alert("リポジトリを削除しますか？", isPresented: $showDeleteConfirm) {
-            Button("キャンセル", role: .cancel) {}
-            Button("設定のみ削除") {
+        .alert(L10n.serverRepoDeleteConfirmTitle, isPresented: $showDeleteConfirm) {
+            Button(L10n.commonCancel, role: .cancel) {}
+            Button(L10n.serverRepoDeleteConfigOnly) {
                 repoService.deleteRepo(id: repoID)
                 isPresented = false
             }
-            Button("ファイルも削除", role: .destructive) {
+            Button(L10n.serverRepoDeleteWithFiles, role: .destructive) {
                 repoService.deleteRepo(id: repoID, deleteFiles: true)
                 isPresented = false
             }
         } message: {
-            Text("「\(repo?.name ?? repoID)」を削除します。ファイルも一緒に削除しますか？")
+            Text(L10n.serverRepoDeleteConfirmMessage(repo?.name ?? repoID))
         }
     }
 
     // MARK: - Sections
 
     private var repoInfoSection: some View {
-        Section("リポジトリ情報") {
+        Section(L10n.serverRepoSectionInfo) {
             LabeledContent("ID") {
                 Text(repoID)
                     .textSelection(.enabled)
                     .foregroundColor(.secondary)
             }
-            TextField("表示名", text: $editName)
+            TextField(L10n.serverFieldDisplayName, text: $editName)
             TextField("Git URL", text: $editGitURL)
-            TextField("ブランチ", text: $editBranch)
-            TextField("ローカルパス (省略可)", text: $editLocalPath)
-            Picker("タイプ", selection: $editRepoType) {
+            TextField(L10n.serverRepoFieldBranch, text: $editBranch)
+            TextField(L10n.serverRepoFieldLocalPathOptional, text: $editLocalPath)
+            Picker(L10n.serverRepoFieldType, selection: $editRepoType) {
                 ForEach(RepoType.allCases, id: \.self) { type in
                     Text(type.rawValue).tag(type)
                 }
             }
-            Toggle("サーバー設定を持つ", isOn: $hasServerConfig)
+            Toggle(L10n.serverRepoHasServerConfig, isOn: $hasServerConfig)
         }
     }
 
     private var cloneSection: some View {
-        Section("クローン") {
+        Section(L10n.serverRepoSectionClone) {
             if let repo = repo {
-                LabeledContent("状態") {
+                LabeledContent(L10n.serverRepoFieldStatus) {
                     cloneStatusBadge(repo.cloneStatus)
                 }
-                LabeledContent("ローカルパス") {
+                LabeledContent(L10n.serverRepoLocalPath) {
                     Text(repoService.repoLocalURL(for: repo).path)
                         .textSelection(.enabled)
                         .font(.system(.body, design: .monospaced))
@@ -1211,8 +1201,8 @@ private struct ServerEditSheet: View {
     }
 
     private var buildSection: some View {
-        Section("ビルド") {
-            TextField("ビルドコマンド", text: $editBuildCommand)
+        Section(L10n.serverRepoSectionBuild) {
+            TextField(L10n.serverRepoFieldBuildCommand, text: $editBuildCommand)
                 .font(.system(.body, design: .monospaced))
 
             Button {
@@ -1229,10 +1219,10 @@ private struct ServerEditSheet: View {
                 if isBuilding {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("ビルド中…")
+                        Text(L10n.serverRepoBuilding)
                     }
                 } else {
-                    Label("ビルド", systemImage: "hammer")
+                    Label(L10n.serverRepoBuild, systemImage: "hammer")
                 }
             }
             .disabled(isBuilding || repo?.cloneStatus != .cloned)
@@ -1240,7 +1230,7 @@ private struct ServerEditSheet: View {
     }
 
     private var serverStatusSection: some View {
-        Section("サーバー状態") {
+        Section(L10n.serverRepoSectionServerStatus) {
             HStack {
                 serverStatusBadge
                 Spacer()
@@ -1251,8 +1241,8 @@ private struct ServerEditSheet: View {
 
     private var mlxProxySettingsSection: some View {
         Section(
-            header: Text("MLX Proxy 設定"),
-            footer: Text("Proxy 有効化はダッシュボードのカードから切り替えできます。MLXモデル起動時に自動で立ち上がります。")
+            header: Text(L10n.serverRepoMLXProxySettings),
+            footer: Text(L10n.serverRepoMLXProxyFooter)
         ) {
             Picker("Tool Mode", selection: Binding(
                 get: { processManager.toolMode },
@@ -1273,27 +1263,27 @@ private struct ServerEditSheet: View {
     }
 
     private var serverConfigSection: some View {
-        Section("サーバー設定") {
-            TextField("起動コマンド", text: $editStartCommand)
+        Section(L10n.serverRepoSectionServerConfig) {
+            TextField(L10n.serverRepoFieldStartCommand, text: $editStartCommand)
                 .font(.system(.body, design: .monospaced))
-            TextField("作業ディレクトリ (省略可)", text: $editWorkingDirectory)
-            LabeledContent("ポート") {
+            TextField(L10n.serverRepoFieldWorkingDirectory, text: $editWorkingDirectory)
+            LabeledContent(L10n.serverRepoFieldPort) {
                 TextField("", text: $editPort)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 80)
             }
-            Picker("トランスポート", selection: $editTransportType) {
+            Picker(L10n.serverRepoFieldTransport, selection: $editTransportType) {
                 ForEach(TransportType.allCases, id: \.self) { type in
                     Text(type.displayName).tag(type)
                 }
             }
-            TextField("ヘルスチェックURL (省略可)", text: $editHealthCheckURL)
-            Toggle("自動起動", isOn: $editAutoStart)
+            TextField(L10n.serverRepoFieldHealthCheck, text: $editHealthCheckURL)
+            Toggle(L10n.serverRepoFieldAutoStart, isOn: $editAutoStart)
         }
     }
 
     private var envVarsSection: some View {
-        Section("環境変数") {
+        Section(L10n.serverRepoSectionEnv) {
             ForEach(Array(editEnvVars.enumerated()), id: \.offset) { index, envVar in
                 HStack {
                     Text(envVar.key)
@@ -1316,11 +1306,11 @@ private struct ServerEditSheet: View {
             }
 
             HStack {
-                TextField("キー", text: $newEnvKey)
+                TextField(L10n.serverRepoFieldKey, text: $newEnvKey)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 160)
-                TextField("値", text: $newEnvValue)
+                TextField(L10n.serverRepoFieldValue, text: $newEnvValue)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                 Button {
@@ -1350,7 +1340,7 @@ private struct ServerEditSheet: View {
         let diagnosis = buildLogDiagnosis(log: buildLog, xcodeURL: spaceFreeXcodeURL)
 
         if !buildLog.isEmpty {
-            Section("ビルドログ") {
+            Section(L10n.serverRepoSectionBuildLog) {
                 logScrollView(lines: buildLog, anchor: "buildLogBottom")
             }
 
@@ -1358,21 +1348,21 @@ private struct ServerEditSheet: View {
             case let .xcodeSpaceError(xcodeURL):
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("Xcode のパスにスペースが含まれているため、ビルドに失敗しました", systemImage: "exclamationmark.triangle.fill")
+                        Label(L10n.serverXcodeSpaceError, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.orange)
-                        Text("スペースを含まない Xcode（\(xcodeURL.lastPathComponent)）を使ってリビルドできます。xcode-select の設定は変更しません。")
+                        Text(L10n.serverXcodeSpaceErrorDetail(xcodeURL.lastPathComponent))
                             .font(.callout)
                         Button {
                             showXcodeSpaceFix = true
                         } label: {
-                            Label("DEVELOPER_DIR を指定してリビルド", systemImage: "hammer")
+                            Label(L10n.serverXcodeRebuildWithDevDir, systemImage: "hammer")
                         }
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                .alert("リビルドしますか？", isPresented: $showXcodeSpaceFix) {
-                    Button("キャンセル", role: .cancel) {}
-                    Button("リビルド") {
+                .alert(L10n.serverXcodeRebuildConfirmTitle, isPresented: $showXcodeSpaceFix) {
+                    Button(L10n.commonCancel, role: .cancel) {}
+                    Button(L10n.serverXcodeRebuild) {
                         isBuilding = true
                         let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
                         Task {
@@ -1382,14 +1372,14 @@ private struct ServerEditSheet: View {
                     }
                 } message: {
                     let devDir = xcodeURL.appendingPathComponent("Contents/Developer").path
-                    Text("DEVELOPER_DIR=\(devDir) を設定してビルドコマンドを再実行します。")
+                    Text(L10n.serverXcodeRebuildConfirmMessage(devDir))
                 }
             case let .missingTool(installCommand):
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("ビルドに必要なツールが見つかりません", systemImage: "exclamationmark.triangle.fill")
+                        Label(L10n.serverBuildMissingTool, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.orange)
-                        Text("ターミナルで以下のコマンドを実行してください：")
+                        Text(L10n.serverBuildRunInTerminal)
                             .font(.callout)
                         Text(installCommand)
                             .font(.system(.caption, design: .monospaced))
@@ -1398,7 +1388,7 @@ private struct ServerEditSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.black.opacity(0.05))
                             .cornerRadius(4)
-                        Button("コマンドをコピー") {
+                        Button(L10n.serverBuildCopyCommand) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(installCommand, forType: .string)
                         }
@@ -1410,7 +1400,7 @@ private struct ServerEditSheet: View {
         }
 
         if !serverLogs.isEmpty {
-            Section("サーバーログ") {
+            Section(L10n.serverRepoSectionServerLog) {
                 logScrollView(lines: serverLogs, anchor: "serverLogBottom")
             }
         }
@@ -1424,9 +1414,9 @@ private struct ServerEditSheet: View {
             if error.contains("uv が見つかりません") {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("uv がインストールされていません", systemImage: "exclamationmark.triangle.fill")
+                        Label(L10n.serverBuildUvNotInstalled, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.orange)
-                        Text("以下のコマンドでインストールしてください：")
+                        Text(L10n.serverBuildInstallWithCommand)
                             .font(.callout)
                         Text("curl -LsSf https://astral.sh/uv/install.sh | sh")
                             .font(.system(.caption, design: .monospaced))
@@ -1435,7 +1425,7 @@ private struct ServerEditSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.black.opacity(0.05))
                             .cornerRadius(4)
-                        Button("コマンドをコピー") {
+                        Button(L10n.serverBuildCopyCommand) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString("curl -LsSf https://astral.sh/uv/install.sh | sh", forType: .string)
                         }
@@ -1490,7 +1480,7 @@ private struct ServerEditSheet: View {
                 mcpServerManager.startServer(repoID: repoID)
             }
         } label: {
-            Label(isActive ? "停止" : "起動", systemImage: isActive ? "stop.fill" : "play.fill")
+            Label(isActive ? L10n.commonStop : L10n.commonStart, systemImage: isActive ? "stop.fill" : "play.fill")
         }
         .buttonStyle(.borderedProminent)
         .tint(isActive ? .red : .green)
@@ -1501,16 +1491,16 @@ private struct ServerEditSheet: View {
             switch status {
             case .cloned:
                 Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-                Text("クローン済み")
+                Text(L10n.serverCardCloned)
             case .cloning:
                 ProgressView().controlSize(.small)
-                Text("クローン中…")
+                Text(L10n.serverCardCloning)
             case .notCloned:
                 Image(systemName: "circle").foregroundColor(.secondary)
-                Text("未クローン")
+                Text(L10n.serverCardNotCloned)
             case .error:
                 Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red)
-                Text("エラー")
+                Text(L10n.commonError)
             }
         }
     }
@@ -1525,12 +1515,7 @@ private struct ServerEditSheet: View {
     }
 
     private func serverStatusLabel(_ status: ServerStatus) -> String {
-        switch status {
-        case .running: return "実行中"
-        case .starting: return "起動中"
-        case .error: return "エラー"
-        case .stopped: return "停止中"
-        }
+        return status.label
     }
 
     // MARK: - Build log analysis
@@ -1665,27 +1650,27 @@ private struct AddServerSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("サーバーを追加")
+            Text(L10n.serverAddTitle)
                 .font(.headline)
 
             Form {
-                TextField("ID (一意な識別子)", text: $id)
-                TextField("表示名", text: $name)
+                TextField(L10n.modelFieldID, text: $id)
+                TextField(L10n.serverFieldDisplayName, text: $name)
                 TextField("Git URL", text: $gitURL)
-                TextField("ブランチ (省略可)", text: $branch)
-                Picker("タイプ", selection: $repoType) {
+                TextField(L10n.serverAddFieldBranchOptional, text: $branch)
+                Picker(L10n.serverRepoFieldType, selection: $repoType) {
                     ForEach([RepoType.mcpServer, .proxy, .llamaCpp], id: \.self) { type in
                         Text(type.rawValue).tag(type)
                     }
                 }
-                Toggle("サーバー設定を持つ", isOn: $withServerConfig)
+                Toggle(L10n.serverRepoHasServerConfig, isOn: $withServerConfig)
             }
 
             HStack {
-                Button("キャンセル") { isPresented = false }
+                Button(L10n.commonCancel) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("追加") {
+                Button(L10n.commonAdd) {
                     let serverConfig: MCPServerConfig? = withServerConfig ? .empty : nil
                     let repo = RepoConfig(
                         id: id,
@@ -1737,9 +1722,9 @@ private struct ExternalMCPCard: View {
     }
 
     private var statusLabel: String {
-        if !server.enabled { return "無効" }
-        if isConnected { return "接続中 · \(toolCount) tools" }
-        return connectionError != nil ? "接続エラー" : "未接続"
+        if !server.enabled { return L10n.serverMCPDisabled }
+        if isConnected { return L10n.serverMCPConnected(toolCount) }
+        return connectionError != nil ? L10n.serverMCPConnectionError : L10n.serverMCPNotConnected
     }
 
     var body: some View {
@@ -1792,7 +1777,7 @@ private struct ExternalMCPCard: View {
                 Button {
                     onEdit()
                 } label: {
-                    Label("編集", systemImage: "pencil")
+                    Label(L10n.commonEdit, systemImage: "pencil")
                 }
                 .buttonStyle(.borderless)
                 Spacer()
@@ -1812,11 +1797,11 @@ private struct ExternalMCPCard: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
         )
-        .alert("外部 MCP を削除しますか？", isPresented: $showDeleteConfirm) {
-            Button("キャンセル", role: .cancel) {}
-            Button("削除", role: .destructive) { onDelete() }
+        .alert(L10n.serverMCPDeleteConfirmTitle, isPresented: $showDeleteConfirm) {
+            Button(L10n.commonCancel, role: .cancel) {}
+            Button(L10n.commonDelete, role: .destructive) { onDelete() }
         } message: {
-            Text("「\(server.name)」を削除します。")
+            Text(L10n.serverMCPDeleteConfirmMessage(server.name))
         }
     }
 
@@ -1835,14 +1820,14 @@ private struct ExternalMCPCard: View {
             case .authenticating:
                 ProgressView().controlSize(.small)
             case .authenticated:
-                Button("サインアウト") {
+                Button(L10n.serverMCPSignOut) {
                     oauthService.signOut(server.id)
                     onAuthChanged()
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
             default:
-                Button("認証") {
+                Button(L10n.serverMCPAuthenticate) {
                     Task {
                         await oauthService.authorize(server)
                         onAuthChanged()
@@ -1856,11 +1841,11 @@ private struct ExternalMCPCard: View {
 
     private func oauthLabel(_ state: MCPAuthState) -> String {
         switch state {
-        case .unauthenticated: return "未認証"
-        case .authenticating: return "認証中…"
-        case .authenticated: return "認証済み"
-        case .needsReauth: return "要再認証"
-        case let .failed(msg): return "認証失敗: \(msg)"
+        case .unauthenticated: return L10n.serverMCPAuthUnauthenticated
+        case .authenticating: return L10n.serverMCPAuthAuthenticating
+        case .authenticated: return L10n.serverMCPAuthAuthenticated
+        case .needsReauth: return L10n.serverMCPAuthNeedsReauth
+        case let .failed(msg): return L10n.serverMCPAuthFailed(msg)
         }
     }
 
@@ -1928,10 +1913,10 @@ private struct ExternalMCPEditSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(isAddMode ? "外部 MCP を追加" : (existing?.name ?? "外部 MCP を編集"))
+                Text(isAddMode ? L10n.serverMCPAddTitle : (existing?.name ?? L10n.serverMCPEditTitle))
                     .font(.title3.bold())
                 Spacer()
-                Button("閉じる") { isPresented = false }
+                Button(L10n.commonClose) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
@@ -1940,12 +1925,12 @@ private struct ExternalMCPEditSheet: View {
             Divider()
 
             Form {
-                Section("基本") {
-                    TextField("ID (一意な識別子)", text: $id)
+                Section(L10n.serverMCPSectionBasic) {
+                    TextField(L10n.modelFieldID, text: $id)
                         .disabled(!isAddMode)
-                    TextField("表示名", text: $name)
-                    Toggle("有効", isOn: $enabled)
-                    Picker("トランスポート", selection: $transportKind) {
+                    TextField(L10n.serverFieldDisplayName, text: $name)
+                    Toggle(L10n.serverMCPEnabled, isOn: $enabled)
+                    Picker(L10n.serverRepoFieldTransport, selection: $transportKind) {
                         ForEach(ExternalMCPTransportKind.allCases, id: \.self) { kind in
                             Text(kind.displayName).tag(kind)
                         }
@@ -1954,9 +1939,9 @@ private struct ExternalMCPEditSheet: View {
 
                 if transportKind == .http {
                     Section("HTTP") {
-                        TextField("URL (例: https://example.com/mcp)", text: $url)
+                        TextField(L10n.serverMCPFieldURL, text: $url)
                             .font(.system(.body, design: .monospaced))
-                        Picker("認証", selection: $authMode) {
+                        Picker(L10n.serverMCPFieldAuth, selection: $authMode) {
                             ForEach(ExternalMCPAuthMode.allCases, id: \.self) { mode in
                                 Text(mode.displayName).tag(mode)
                             }
@@ -1965,17 +1950,17 @@ private struct ExternalMCPEditSheet: View {
 
                     if authMode == .oauth {
                         Section("OAuth") {
-                            TextField("client_id (空なら自動登録 DCR)", text: $oauthClientID)
+                            TextField(L10n.serverMCPFieldClientID, text: $oauthClientID)
                                 .font(.system(.body, design: .monospaced))
-                            TextField("scopes (スペース区切り・任意)", text: $oauthScopesText)
+                            TextField(L10n.serverMCPFieldScopes, text: $oauthScopesText)
                                 .font(.system(.body, design: .monospaced))
-                            Text("保存後、カードの「認証」ボタンからブラウザでログインしてください。トークンは Keychain に保存されます。")
+                            Text(L10n.serverMCPOAuthNote)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                     } else if authMode == .staticHeaders {
                         keyValueSection(
-                            title: "ヘッダー",
+                            title: L10n.serverMCPSectionHeaders,
                             items: $headers,
                             newKey: $newHeaderKey,
                             newValue: $newHeaderValue,
@@ -1984,15 +1969,15 @@ private struct ExternalMCPEditSheet: View {
                     }
                 } else {
                     Section("stdio") {
-                        TextField("コマンド (例: npx)", text: $command)
+                        TextField(L10n.serverMCPFieldCommand, text: $command)
                             .font(.system(.body, design: .monospaced))
-                        TextField("引数 (スペース区切り)", text: $argsText)
+                        TextField(L10n.serverMCPFieldArgs, text: $argsText)
                             .font(.system(.body, design: .monospaced))
-                        TextField("作業ディレクトリ (省略可)", text: $cwd)
+                        TextField(L10n.serverRepoFieldWorkingDirectory, text: $cwd)
                             .font(.system(.body, design: .monospaced))
                     }
                     keyValueSection(
-                        title: "環境変数",
+                        title: L10n.serverRepoSectionEnv,
                         items: $envVars,
                         newKey: $newEnvKey,
                         newValue: $newEnvValue,
@@ -2006,7 +1991,7 @@ private struct ExternalMCPEditSheet: View {
 
             HStack {
                 Spacer()
-                Button("保存") { save() }
+                Button(L10n.commonSave) { save() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(!canSave)
@@ -2051,7 +2036,7 @@ private struct ExternalMCPEditSheet: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 160)
-                TextField("値", text: newValue)
+                TextField(L10n.serverRepoFieldValue, text: newValue)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                 Button {
@@ -2146,7 +2131,7 @@ private struct EmbeddingServerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("意味検索")
+                Text(L10n.serverEmbeddingTitle)
                     .font(.headline)
                     .lineLimit(1)
                 Spacer()
@@ -2172,7 +2157,7 @@ private struct EmbeddingServerCard: View {
             if case let .downloading(progress) = service.status {
                 ProgressView(value: progress)
                     .controlSize(.small)
-                Text("\(Int(progress * 100))% ダウンロード中")
+                Text(L10n.serverDownloadProgress(Int(progress * 100)))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -2221,14 +2206,14 @@ private struct EmbeddingServerCard: View {
 
     private var statusLabel: String {
         switch service.status {
-        case .disabled: "未有効化"
-        case .modelMissing: "モデル未取得"
-        case .downloading: "DL 中"
-        case .downloadFailed: "DL 失敗"
-        case .stopped: "停止中"
-        case .starting: "起動中"
-        case .running: "実行中"
-        case .error: "エラー"
+        case .disabled: L10n.serverAuxStatusDisabled
+        case .modelMissing: L10n.serverAuxStatusModelMissing
+        case .downloading: L10n.serverAuxStatusDownloading
+        case .downloadFailed: L10n.serverAuxStatusDownloadFailed
+        case .stopped: L10n.statusStopped
+        case .starting: L10n.statusStarting
+        case .running: L10n.statusRunning
+        case .error: L10n.statusError
         }
     }
 
@@ -2248,7 +2233,7 @@ private struct EmbeddingServerCard: View {
         switch service.status {
         case .disabled:
             HStack {
-                Button("有効化…") {
+                Button(L10n.serverActionEnable) {
                     showOptInSheet = true
                 }
                 .buttonStyle(.bordered)
@@ -2257,7 +2242,7 @@ private struct EmbeddingServerCard: View {
             }
         case .modelMissing:
             HStack {
-                Button("ダウンロード") {
+                Button(L10n.commonDownload) {
                     Task { await service.downloadModel() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -2266,7 +2251,7 @@ private struct EmbeddingServerCard: View {
             }
         case .downloading:
             HStack {
-                Button("キャンセル") {
+                Button(L10n.commonCancel) {
                     service.cancelDownload()
                 }
                 .buttonStyle(.bordered)
@@ -2279,7 +2264,7 @@ private struct EmbeddingServerCard: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
-                Button("リトライ") {
+                Button(L10n.commonRetry) {
                     Task { await service.downloadModel() }
                 }
                 .buttonStyle(.bordered)
@@ -2287,15 +2272,15 @@ private struct EmbeddingServerCard: View {
             }
         case .stopped:
             HStack {
-                Button("起動") {
+                Button(L10n.commonStart) {
                     service.startServer()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 Menu {
-                    Button("無効化") { service.decline() }
+                    Button(L10n.serverActionDisable) { service.decline() }
                     Divider()
-                    Button("モデルファイルを削除") { service.deleteModel() }
+                    Button(L10n.serverActionDeleteModelFile) { service.deleteModel() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -2310,12 +2295,12 @@ private struct EmbeddingServerCard: View {
             }
         case .running:
             HStack(spacing: 6) {
-                Button("停止") {
+                Button(L10n.commonStop) {
                     service.stopServer()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                Button("インデックス") {
+                Button(L10n.serverEmbeddingIndex) {
                     showIndexSheet = true
                 }
                 .buttonStyle(.borderedProminent)
@@ -2338,7 +2323,7 @@ private struct EmbeddingServerCard: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
-                Button("再起動") {
+                Button(L10n.serverActionRestart) {
                     service.startServer()
                 }
                 .buttonStyle(.bordered)
@@ -2363,7 +2348,7 @@ private struct AuxiliaryServerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("タイトル生成")
+                Text(L10n.serverAuxTitle)
                     .font(.headline)
                     .lineLimit(1)
                 Spacer()
@@ -2389,7 +2374,7 @@ private struct AuxiliaryServerCard: View {
             if case let .downloading(progress) = service.status {
                 ProgressView(value: progress)
                     .controlSize(.small)
-                Text("\(Int(progress * 100))% ダウンロード中")
+                Text(L10n.serverDownloadProgress(Int(progress * 100)))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -2424,7 +2409,7 @@ private struct AuxiliaryServerCard: View {
         // When not running, explicitly state "not started" so it isn't mistaken for
         // "the host:port currently listening". The actual port is chosen dynamically
         // from 8082-8090 at startup.
-        return "\(alias) · 未起動 (起動時に 8082-8090 から自動選択)"
+        return L10n.serverAuxSubtitleNotStarted(alias)
     }
 
     private var statusBadge: some View {
@@ -2437,15 +2422,15 @@ private struct AuxiliaryServerCard: View {
 
     private var statusLabel: String {
         switch service.status {
-        case .disabled: "未有効化"
-        case .modelMissing: "モデル未取得"
-        case .downloading: "DL 中"
-        case .downloadFailed: "DL 失敗"
-        case .stopped: "停止中"
-        case .starting: "起動中"
-        case .running: "実行中"
-        case .error: "エラー"
-        case .backoffCoolingDown: "再試行待ち"
+        case .disabled: L10n.serverAuxStatusDisabled
+        case .modelMissing: L10n.serverAuxStatusModelMissing
+        case .downloading: L10n.serverAuxStatusDownloading
+        case .downloadFailed: L10n.serverAuxStatusDownloadFailed
+        case .stopped: L10n.statusStopped
+        case .starting: L10n.statusStarting
+        case .running: L10n.statusRunning
+        case .error: L10n.statusError
+        case .backoffCoolingDown: L10n.serverAuxStatusBackoff
         }
     }
 
@@ -2466,7 +2451,7 @@ private struct AuxiliaryServerCard: View {
         switch service.status {
         case .disabled:
             HStack {
-                Button("有効化…") {
+                Button(L10n.serverActionEnable) {
                     showOptInSheet = true
                 }
                 .buttonStyle(.bordered)
@@ -2475,7 +2460,7 @@ private struct AuxiliaryServerCard: View {
             }
         case .modelMissing:
             HStack {
-                Button("ダウンロード") {
+                Button(L10n.commonDownload) {
                     Task { await service.downloadModel() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -2484,7 +2469,7 @@ private struct AuxiliaryServerCard: View {
             }
         case .downloading:
             HStack {
-                Button("キャンセル") {
+                Button(L10n.commonCancel) {
                     service.cancelDownload()
                 }
                 .buttonStyle(.bordered)
@@ -2497,7 +2482,7 @@ private struct AuxiliaryServerCard: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
-                Button("リトライ") {
+                Button(L10n.commonRetry) {
                     Task { await service.downloadModel() }
                 }
                 .buttonStyle(.bordered)
@@ -2505,15 +2490,15 @@ private struct AuxiliaryServerCard: View {
             }
         case .stopped:
             HStack {
-                Button("起動") {
+                Button(L10n.commonStart) {
                     service.startServer()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 Menu {
-                    Button("無効化") { service.decline() }
+                    Button(L10n.serverActionDisable) { service.decline() }
                     Divider()
-                    Button("モデルファイルを削除") { service.deleteModel() }
+                    Button(L10n.serverActionDeleteModelFile) { service.deleteModel() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -2528,15 +2513,15 @@ private struct AuxiliaryServerCard: View {
             }
         case .running:
             HStack(spacing: 6) {
-                Button("停止") {
+                Button(L10n.commonStop) {
                     service.stopServer()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 Menu {
-                    Button("無効化") { service.decline() }
+                    Button(L10n.serverActionDisable) { service.decline() }
                     Divider()
-                    Button("モデルファイルを削除") { service.deleteModel() }
+                    Button(L10n.serverActionDeleteModelFile) { service.deleteModel() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -2550,7 +2535,7 @@ private struct AuxiliaryServerCard: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
-                Button("再起動") {
+                Button(L10n.serverActionRestart) {
                     service.startServer()
                 }
                 .buttonStyle(.bordered)
@@ -2565,7 +2550,7 @@ private struct AuxiliaryServerCard: View {
                 // fix for remaining time going stale while left open).
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     Text(
-                        "連続起動失敗のため自動起動を停止中 (\(Self.backoffCountdown(until: until, now: context.date)))"
+                        L10n.serverAuxBackoffMessage(Self.backoffCountdown(until: until, now: context.date))
                     )
                     .font(.caption2)
                     .foregroundColor(.orange)
@@ -2578,7 +2563,7 @@ private struct AuxiliaryServerCard: View {
                         .foregroundColor(.secondary)
                         .lineLimit(2)
                 }
-                Button("今すぐ再試行") {
+                Button(L10n.serverActionRetryNow) {
                     service.resetBackoff()
                 }
                 .buttonStyle(.bordered)
@@ -2595,13 +2580,13 @@ private struct AuxiliaryServerCard: View {
     /// and made static to decouple it from the view life-time.
     private static func backoffCountdown(until: Date, now: Date) -> String {
         let remaining = max(0, until.timeIntervalSince(now))
-        if remaining < 60 { return "あと約 1 分以内に再試行可" }
+        if remaining < 60 { return L10n.serverAuxBackoffWithinMinute }
         let totalMinutes = Int(remaining / 60)
-        if totalMinutes < 60 { return "あと約 \(totalMinutes) 分" }
+        if totalMinutes < 60 { return L10n.serverAuxBackoffMinutes(totalMinutes) }
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
-        if minutes == 0 { return "あと約 \(hours) 時間" }
-        return "あと約 \(hours) 時間 \(minutes) 分"
+        if minutes == 0 { return L10n.serverAuxBackoffHours(hours) }
+        return L10n.serverAuxBackoffHoursMinutes(hours, minutes)
     }
 }
 
@@ -2616,10 +2601,10 @@ private struct AuxiliaryOptInSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("タイトル生成を有効化")
+            Text(L10n.serverAuxOptinTitle)
                 .font(.title3.bold())
 
-            Text("チャットセッションのサイドバー用タイトルをローカル LLM で自動生成します。メインチャットの KV cache に影響しないよう、専用プロセスで動作します。")
+            Text(L10n.serverAuxOptinDescription)
                 .font(.callout)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2627,7 +2612,7 @@ private struct AuxiliaryOptInSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("補助 LLM モデル")
+                Text(L10n.serverAuxModelLabel)
                     .font(.subheadline.bold())
                 Picker("variant", selection: $selectedVariant) {
                     ForEach(AuxiliaryModelVariant.allCases, id: \.self) { variant in
@@ -2636,7 +2621,7 @@ private struct AuxiliaryOptInSheet: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                Text("初回はモデルファイル(数百 MB～)をダウンロードします。CPU 専用起動でメインチャットの GPU を奪いません。")
+                Text(L10n.serverAuxModelNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -2644,13 +2629,13 @@ private struct AuxiliaryOptInSheet: View {
             Spacer()
 
             HStack {
-                Button("使わない") {
+                Button(L10n.serverOptinDontUse) {
                     service.decline()
                     isPresented = false
                 }
                 Spacer()
-                Button("あとで") { isPresented = false }
-                Button("有効化してダウンロード") {
+                Button(L10n.serverOptinLater) { isPresented = false }
+                Button(L10n.serverOptinEnableAndDownload) {
                     appSettingsService.settings.auxiliaryModelVariant = selectedVariant
                     appSettingsService.save()
                     Task {
@@ -2681,10 +2666,10 @@ private struct EmbeddingOptInSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("意味検索を有効化")
+            Text(L10n.serverEmbeddingOptinTitle)
                 .font(.title3.bold())
 
-            Text("「認証フロー」「キャッシュの実装」のような概念ベースでコードを探せるようになり、ローカル LLM の応答が速く・正確になります。")
+            Text(L10n.serverEmbeddingOptinDescription)
                 .font(.callout)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2692,7 +2677,7 @@ private struct EmbeddingOptInSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("埋め込みモデル")
+                Text(L10n.serverEmbeddingModelLabel)
                     .font(.subheadline.bold())
                 Picker("variant", selection: $selectedVariant) {
                     ForEach(EmbeddingModelVariant.allCases, id: \.self) { variant in
@@ -2701,7 +2686,7 @@ private struct EmbeddingOptInSheet: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                Text("初回はモデルファイル(数百 MB)をダウンロードします。RAM 使用量は +200MB 程度です。")
+                Text(L10n.serverEmbeddingModelNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -2709,13 +2694,13 @@ private struct EmbeddingOptInSheet: View {
             Spacer()
 
             HStack {
-                Button("使わない") {
+                Button(L10n.serverOptinDontUse) {
                     service.decline()
                     isPresented = false
                 }
                 Spacer()
-                Button("あとで") { isPresented = false }
-                Button("有効化してダウンロード") {
+                Button(L10n.serverOptinLater) { isPresented = false }
+                Button(L10n.serverOptinEnableAndDownload) {
                     appSettingsService.settings.embeddingModelVariant = selectedVariant
                     appSettingsService.save()
                     Task {
@@ -2748,14 +2733,14 @@ private struct EmbeddingIndexSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("意味検索インデックス")
+                    Text(L10n.serverIndexTitle)
                         .font(.title3.bold())
-                    Text("\(indexService.totalChunks) chunks · \(indexService.indexedTargetIDs.count) 対象")
+                    Text(L10n.serverIndexSummary(indexService.totalChunks, indexService.indexedTargetIDs.count))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Button("閉じる") { isPresented = false }
+                Button(L10n.commonClose) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
@@ -2774,11 +2759,11 @@ private struct EmbeddingIndexSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
-                        Text("差分再インデックス中: \(target)")
+                        Text(L10n.serverIndexReindexing(target))
                             .font(.caption.bold())
                         Spacer()
                         if janitor.currentReindexingTotal > 0 {
-                            Text("\(janitor.currentReindexingDone)/\(janitor.currentReindexingTotal) ファイル")
+                            Text(L10n.serverIndexFilesCount(janitor.currentReindexingDone, janitor.currentReindexingTotal))
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -2808,7 +2793,7 @@ private struct EmbeddingIndexSheet: View {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(.green)
                             .font(.caption2)
-                        Text("最終差分: \(relativeTimeString(from: last)) · \(janitor.lastReindexFileCount) ファイル")
+                        Text(L10n.serverIndexLastDiff(relativeTimeString(from: last), janitor.lastReindexFileCount))
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
@@ -2829,9 +2814,9 @@ private struct EmbeddingIndexSheet: View {
             if targetService.targets.isEmpty {
                 VStack {
                     Spacer()
-                    Text("探索対象が登録されていません")
+                    Text(L10n.serverIndexNoTargets)
                         .foregroundColor(.secondary)
-                    Text("チャットタブの対象セレクタから追加してください")
+                    Text(L10n.serverIndexAddFromChat)
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
@@ -2937,7 +2922,7 @@ private struct EmbeddingIndexSheet: View {
                     .truncationMode(.middle)
             }
             Spacer()
-            Button(isIndexed ? "再インデックス" : "インデックス作成") {
+            Button(isIndexed ? L10n.serverActionReindex : L10n.serverActionCreateIndex) {
                 Task { await indexService.indexTarget(target) }
             }
             .buttonStyle(.bordered)
@@ -2951,7 +2936,7 @@ private struct EmbeddingIndexSheet: View {
                         .foregroundColor(.red)
                 }
                 .buttonStyle(.borderless)
-                .help("インデックスから削除")
+                .help(L10n.serverIndexRemoveHelp)
             }
         }
         .padding(.horizontal, 16)
@@ -2970,14 +2955,14 @@ private struct GlobalContextIndexSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("プロジェクト指示書 (CLAUDE.md / AGENTS.md)")
+                    Text(L10n.serverGlobalTitle)
                         .font(.title3.bold())
-                    Text("ユーザー発話に関連する箇所だけを system prompt に preassembly 注入します")
+                    Text(L10n.serverGlobalSubtitle)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Button("閉じる") { isPresented = false }
+                Button(L10n.commonClose) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
@@ -2986,7 +2971,7 @@ private struct GlobalContextIndexSheet: View {
             if service.isIndexing {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text("インデックス中…")
+                    Text(L10n.serverGlobalIndexing)
                         .font(.caption)
                 }
                 .padding(.horizontal, 16)
@@ -3000,7 +2985,7 @@ private struct GlobalContextIndexSheet: View {
                     globalRow
                     Divider()
                     if targetService.targets.isEmpty {
-                        Text("プロジェクト対象が登録されていません (チャットタブから追加してください)")
+                        Text(L10n.serverGlobalNoTargets)
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .padding(16)
@@ -3029,7 +3014,7 @@ private struct GlobalContextIndexSheet: View {
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("グローバル (~/.claude/)").fontWeight(.medium)
+                    Text(L10n.serverGlobalGlobalLabel).fontWeight(.medium)
                     if isIndexed {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(.green)
@@ -3041,7 +3026,7 @@ private struct GlobalContextIndexSheet: View {
                     .foregroundColor(.secondary)
             }
             Spacer()
-            Button(isIndexed ? "再インデックス" : "インデックス作成") {
+            Button(isIndexed ? L10n.serverActionReindex : L10n.serverActionCreateIndex) {
                 Task { await service.indexGlobal() }
             }
             .buttonStyle(.bordered)
@@ -3071,7 +3056,7 @@ private struct GlobalContextIndexSheet: View {
                     .truncationMode(.middle)
             }
             Spacer()
-            Button(isIndexed ? "再インデックス" : "インデックス作成") {
+            Button(isIndexed ? L10n.serverActionReindex : L10n.serverActionCreateIndex) {
                 Task { await service.indexTarget(target) }
             }
             .buttonStyle(.bordered)
@@ -3095,11 +3080,11 @@ private struct IndexingDetailRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("インデックス中: \(targetName ?? "")")
+                Text(L10n.serverIndexIndexingTarget(targetName ?? ""))
                     .font(.caption.bold())
                 Spacer()
                 if progress.filesTotal > 0 {
-                    Text("\(progress.filesDone)/\(progress.filesTotal) ファイル · \(progress.chunkCount) チャンク")
+                    Text(L10n.serverIndexFilesChunks(progress.filesDone, progress.filesTotal, progress.chunkCount))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -3113,7 +3098,7 @@ private struct IndexingDetailRow: View {
             }
             ProgressView(value: progress.progress)
                 .controlSize(.small)
-            Text("EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります")
+            Text(L10n.serverIndexEmbeddingNote)
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }

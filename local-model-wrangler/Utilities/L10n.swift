@@ -659,6 +659,31 @@ enum L10n {
         string("common.name")
     }
 
+    /// Button: edit.
+    static var commonEdit: String {
+        string("common.edit")
+    }
+
+    /// Button: start a server.
+    static var commonStart: String {
+        string("common.start")
+    }
+
+    /// Button: stop a server.
+    static var commonStop: String {
+        string("common.stop")
+    }
+
+    /// Button: retry the last action.
+    static var commonRetry: String {
+        string("common.retry")
+    }
+
+    /// Button: download.
+    static var commonDownload: String {
+        string("common.download")
+    }
+
     // MARK: Chat — session list & empty state (ChatView)
 
     /// Button: start a new chat session.
@@ -1039,5 +1064,879 @@ enum L10n {
     /// Button: submit the denial with the entered reason.
     static var chatApprovalDenySubmit: String {
         string("chat.approval.deny_submit")
+    }
+
+    // MARK: Server management — empty state (ServerManagementView)
+
+    /// Empty state title: no servers registered.
+    static var serverEmptyTitle: String {
+        string("server.empty.title")
+    }
+
+    /// Empty state description: how to register defaults.
+    static var serverEmptyDescription: String {
+        string("server.empty.description")
+    }
+
+    // MARK: Server management — header
+
+    /// Sheet title / tooltip: preferences.
+    static var serverPreferences: String {
+        string("server.preferences")
+    }
+
+    // MARK: Server management — benchmark
+
+    /// Alert title: benchmark complete.
+    static var serverBenchDoneTitle: String {
+        string("server.bench.done_title")
+    }
+
+    /// Alert title: benchmark complete with warnings.
+    static var serverBenchDoneTitleWarning: String {
+        string("server.bench.done_title_warning")
+    }
+
+    /// Button: reveal the result in Finder.
+    static var serverBenchShowInFinder: String {
+        string("server.bench.show_in_finder")
+    }
+
+    /// Message: the result file path. `%@` is the file name.
+    static func serverBenchResultFile(_ fileName: String) -> String {
+        string("server.bench.result_file", fileName)
+    }
+
+    /// Message: the benchmark completed (no result path).
+    static var serverBenchCompleted: String {
+        string("server.bench.completed")
+    }
+
+    /// Alert title: benchmark failed.
+    static var serverBenchFailedTitle: String {
+        string("server.bench.failed_title")
+    }
+
+    /// Button: abort the running benchmark.
+    static var serverBenchCancel: String {
+        string("server.bench.cancel")
+    }
+
+    /// Button: open the benchmark dialog.
+    static var serverBenchLabel: String {
+        string("server.bench.label")
+    }
+
+    /// Status: warming up.
+    static var serverBenchWarmup: String {
+        string("server.bench.warmup")
+    }
+
+    /// Status: benchmark progress. `%1$lld` current, `%2$lld` total.
+    static func serverBenchProgress(_ current: Int, _ total: Int) -> String {
+        string("server.bench.progress", Int64(current), Int64(total))
+    }
+
+    /// Status: analyzing results.
+    static var serverBenchAnalyzing: String {
+        string("server.bench.analyzing")
+    }
+
+    /// Tooltip: start the server first.
+    static var serverBenchHelpStartServer: String {
+        string("server.bench.help_start_server")
+    }
+
+    /// Tooltip: a chat is running.
+    static var serverBenchHelpChatRunning: String {
+        string("server.bench.help_chat_running")
+    }
+
+    /// Tooltip: indexing in progress.
+    static var serverBenchHelpIndexing: String {
+        string("server.bench.help_indexing")
+    }
+
+    /// Tooltip: incremental reindexing in progress.
+    static var serverBenchHelpReindexing: String {
+        string("server.bench.help_reindexing")
+    }
+
+    /// Tooltip: default benchmark help.
+    static var serverBenchHelpDefault: String {
+        string("server.bench.help_default")
+    }
+
+    // MARK: Server management — bulk actions
+
+    /// Menu item: initialize default repositories.
+    static var serverBulkInitialize: String {
+        string("server.bulk.initialize")
+    }
+
+    /// Menu item: clone all repositories.
+    static var serverBulkCloneAll: String {
+        string("server.bulk.clone_all")
+    }
+
+    /// Menu item: start all servers.
+    static var serverBulkStartAll: String {
+        string("server.bulk.start_all")
+    }
+
+    /// Menu item: stop all servers.
+    static var serverBulkStopAll: String {
+        string("server.bulk.stop_all")
+    }
+
+    /// Menu label: bulk actions.
+    static var serverBulkMenu: String {
+        string("server.bulk.menu")
+    }
+
+    // MARK: Server management — sections
+
+    /// Section header: LLM servers.
+    static var serverSectionLLM: String {
+        string("server.section.llm")
+    }
+
+    /// Section header: MCP servers.
+    static var serverSectionMCP: String {
+        string("server.section.mcp")
+    }
+
+    /// Section header: external MCP servers.
+    static var serverSectionExternalMCP: String {
+        string("server.section.external_mcp")
+    }
+
+    /// Section subtitle: external MCP transports.
+    static var serverSectionExternalMCPSubtitle: String {
+        string("server.section.external_mcp_subtitle")
+    }
+
+    /// Button: add an external MCP server.
+    static var serverExternalAdd: String {
+        string("server.external.add")
+    }
+
+    /// Empty state: no external MCP servers.
+    static var serverExternalEmpty: String {
+        string("server.external.empty")
+    }
+
+    // MARK: Server management — model picker
+
+    /// Placeholder: select a model to launch.
+    static var serverModelSelect: String {
+        string("server.model.select")
+    }
+
+    // MARK: Server management — server cards
+
+    /// Clone status: not cloned.
+    static var serverCardNotCloned: String {
+        string("server.card.not_cloned")
+    }
+
+    /// Clone status: cloning.
+    static var serverCardCloning: String {
+        string("server.card.cloning")
+    }
+
+    /// Clone status: cloned.
+    static var serverCardCloned: String {
+        string("server.card.cloned")
+    }
+
+    /// Hint: start from the menu bar.
+    static var serverCardStartFromMenubar: String {
+        string("server.card.start_from_menubar")
+    }
+
+    /// Hint: select a llama.cpp model.
+    static var serverCardSelectLlamaCppModel: String {
+        string("server.card.select_llamacpp_model")
+    }
+
+    /// Hint: select an MLX model.
+    static var serverCardSelectMLXModel: String {
+        string("server.card.select_mlx_model")
+    }
+
+    /// Status: mlx_lm not installed.
+    static var serverCardNotInstalled: String {
+        string("server.card.not_installed")
+    }
+
+    /// Status: mlx_lm installed.
+    static var serverCardInstalled: String {
+        string("server.card.installed")
+    }
+
+    /// Hint: set the venv path in general settings.
+    static var serverCardSetVenvPath: String {
+        string("server.card.set_venv_path")
+    }
+
+    // MARK: Server management — process toggles
+
+    /// Toggle label: sandbox on.
+    static var serverToggleSandboxOn: String {
+        string("server.toggle.sandbox_on")
+    }
+
+    /// Toggle label: sandbox off.
+    static var serverToggleSandboxOff: String {
+        string("server.toggle.sandbox_off")
+    }
+
+    /// Tooltip: sandbox network restriction.
+    static var serverToggleSandboxHelp: String {
+        string("server.toggle.sandbox_help")
+    }
+
+    /// Tooltip: changeable only while stopped.
+    static var serverToggleStoppedOnly: String {
+        string("server.toggle.stopped_only")
+    }
+
+    /// Toggle label: proxy on.
+    static var serverToggleProxyOn: String {
+        string("server.toggle.proxy_on")
+    }
+
+    /// Toggle label: proxy off.
+    static var serverToggleProxyOff: String {
+        string("server.toggle.proxy_off")
+    }
+
+    /// Tooltip: proxy auto-start.
+    static var serverToggleProxyHelp: String {
+        string("server.toggle.proxy_help")
+    }
+
+    // MARK: Server management — repository edit sheet
+
+    /// Alert title: confirm repository delete.
+    static var serverRepoDeleteConfirmTitle: String {
+        string("server.repo.delete_confirm_title")
+    }
+
+    /// Button: delete config only.
+    static var serverRepoDeleteConfigOnly: String {
+        string("server.repo.delete_config_only")
+    }
+
+    /// Button: delete files too.
+    static var serverRepoDeleteWithFiles: String {
+        string("server.repo.delete_with_files")
+    }
+
+    /// Alert message: confirm repository delete. `%@` is the name.
+    static func serverRepoDeleteConfirmMessage(_ name: String) -> String {
+        string("server.repo.delete_confirm_message", name)
+    }
+
+    /// Section: repository info.
+    static var serverRepoSectionInfo: String {
+        string("server.repo.section_info")
+    }
+
+    /// Field label: display name (server/repo).
+    static var serverFieldDisplayName: String {
+        string("server.field.display_name")
+    }
+
+    /// Field label: branch.
+    static var serverRepoFieldBranch: String {
+        string("server.repo.field_branch")
+    }
+
+    /// Field label: local path (optional).
+    static var serverRepoFieldLocalPathOptional: String {
+        string("server.repo.field_local_path_optional")
+    }
+
+    /// Field label: type.
+    static var serverRepoFieldType: String {
+        string("server.repo.field_type")
+    }
+
+    /// Toggle: has server config.
+    static var serverRepoHasServerConfig: String {
+        string("server.repo.has_server_config")
+    }
+
+    /// Section: clone.
+    static var serverRepoSectionClone: String {
+        string("server.repo.section_clone")
+    }
+
+    /// Field label: clone status.
+    static var serverRepoFieldStatus: String {
+        string("server.repo.field_status")
+    }
+
+    /// Field label: local path (value).
+    static var serverRepoLocalPath: String {
+        string("server.repo.local_path")
+    }
+
+    /// Section: build.
+    static var serverRepoSectionBuild: String {
+        string("server.repo.section_build")
+    }
+
+    /// Field label: build command.
+    static var serverRepoFieldBuildCommand: String {
+        string("server.repo.field_build_command")
+    }
+
+    /// Status: building.
+    static var serverRepoBuilding: String {
+        string("server.repo.building")
+    }
+
+    /// Button: build.
+    static var serverRepoBuild: String {
+        string("server.repo.build")
+    }
+
+    /// Section: server status.
+    static var serverRepoSectionServerStatus: String {
+        string("server.repo.section_server_status")
+    }
+
+    /// Section header: MLX proxy settings.
+    static var serverRepoMLXProxySettings: String {
+        string("server.repo.mlx_proxy_settings")
+    }
+
+    /// Section footer: MLX proxy explanation.
+    static var serverRepoMLXProxyFooter: String {
+        string("server.repo.mlx_proxy_footer")
+    }
+
+    /// Section: server settings.
+    static var serverRepoSectionServerConfig: String {
+        string("server.repo.section_server_config")
+    }
+
+    /// Field label: start command.
+    static var serverRepoFieldStartCommand: String {
+        string("server.repo.field_start_command")
+    }
+
+    /// Field label: working directory (optional).
+    static var serverRepoFieldWorkingDirectory: String {
+        string("server.repo.field_working_directory")
+    }
+
+    /// Field label: port.
+    static var serverRepoFieldPort: String {
+        string("server.repo.field_port")
+    }
+
+    /// Field label: transport.
+    static var serverRepoFieldTransport: String {
+        string("server.repo.field_transport")
+    }
+
+    /// Field label: health check URL (optional).
+    static var serverRepoFieldHealthCheck: String {
+        string("server.repo.field_healthcheck")
+    }
+
+    /// Field label: auto-start.
+    static var serverRepoFieldAutoStart: String {
+        string("server.repo.field_auto_start")
+    }
+
+    /// Section: environment variables.
+    static var serverRepoSectionEnv: String {
+        string("server.repo.section_env")
+    }
+
+    /// Field placeholder: env key.
+    static var serverRepoFieldKey: String {
+        string("server.repo.field_key")
+    }
+
+    /// Field placeholder: env value.
+    static var serverRepoFieldValue: String {
+        string("server.repo.field_value")
+    }
+
+    /// Section: build log.
+    static var serverRepoSectionBuildLog: String {
+        string("server.repo.section_build_log")
+    }
+
+    /// Section: server log.
+    static var serverRepoSectionServerLog: String {
+        string("server.repo.section_server_log")
+    }
+
+    // MARK: Server management — build diagnosis
+
+    /// Diagnosis: Xcode path has a space.
+    static var serverXcodeSpaceError: String {
+        string("server.xcode.space_error")
+    }
+
+    /// Diagnosis detail: rebuild with a space-free Xcode. `%@` is the Xcode name.
+    static func serverXcodeSpaceErrorDetail(_ name: String) -> String {
+        string("server.xcode.space_error_detail", name)
+    }
+
+    /// Button: rebuild with DEVELOPER_DIR.
+    static var serverXcodeRebuildWithDevDir: String {
+        string("server.xcode.rebuild_with_devdir")
+    }
+
+    /// Alert title: confirm rebuild.
+    static var serverXcodeRebuildConfirmTitle: String {
+        string("server.xcode.rebuild_confirm_title")
+    }
+
+    /// Button: rebuild.
+    static var serverXcodeRebuild: String {
+        string("server.xcode.rebuild")
+    }
+
+    /// Alert message: rebuild with DEVELOPER_DIR. `%@` is the dev dir path.
+    static func serverXcodeRebuildConfirmMessage(_ devDir: String) -> String {
+        string("server.xcode.rebuild_confirm_message", devDir)
+    }
+
+    /// Diagnosis: a required build tool was not found.
+    static var serverBuildMissingTool: String {
+        string("server.build.missing_tool")
+    }
+
+    /// Hint: run the following command in Terminal.
+    static var serverBuildRunInTerminal: String {
+        string("server.build.run_in_terminal")
+    }
+
+    /// Button: copy the command.
+    static var serverBuildCopyCommand: String {
+        string("server.build.copy_command")
+    }
+
+    /// Diagnosis: uv is not installed.
+    static var serverBuildUvNotInstalled: String {
+        string("server.build.uv_not_installed")
+    }
+
+    /// Hint: install with the following command.
+    static var serverBuildInstallWithCommand: String {
+        string("server.build.install_with_command")
+    }
+
+    // MARK: Server management — add server sheet
+
+    /// Sheet title: add a server.
+    static var serverAddTitle: String {
+        string("server.add.title")
+    }
+
+    /// Field label: branch (optional).
+    static var serverAddFieldBranchOptional: String {
+        string("server.add.field_branch_optional")
+    }
+
+    // MARK: Server management — external MCP card
+
+    /// Status: disabled.
+    static var serverMCPDisabled: String {
+        string("server.mcp.disabled")
+    }
+
+    /// Status: connected with tool count. `%lld` is the tool count.
+    static func serverMCPConnected(_ tools: Int) -> String {
+        string("server.mcp.connected", Int64(tools))
+    }
+
+    /// Status: connection error.
+    static var serverMCPConnectionError: String {
+        string("server.mcp.connection_error")
+    }
+
+    /// Status: not connected.
+    static var serverMCPNotConnected: String {
+        string("server.mcp.not_connected")
+    }
+
+    /// Alert title: confirm external MCP delete.
+    static var serverMCPDeleteConfirmTitle: String {
+        string("server.mcp.delete_confirm_title")
+    }
+
+    /// Alert message: confirm external MCP delete. `%@` is the name.
+    static func serverMCPDeleteConfirmMessage(_ name: String) -> String {
+        string("server.mcp.delete_confirm_message", name)
+    }
+
+    /// Button: sign out (OAuth).
+    static var serverMCPSignOut: String {
+        string("server.mcp.sign_out")
+    }
+
+    /// Button: authenticate (OAuth).
+    static var serverMCPAuthenticate: String {
+        string("server.mcp.authenticate")
+    }
+
+    /// OAuth state: not authenticated.
+    static var serverMCPAuthUnauthenticated: String {
+        string("server.mcp.auth.unauthenticated")
+    }
+
+    /// OAuth state: authenticating.
+    static var serverMCPAuthAuthenticating: String {
+        string("server.mcp.auth.authenticating")
+    }
+
+    /// OAuth state: authenticated.
+    static var serverMCPAuthAuthenticated: String {
+        string("server.mcp.auth.authenticated")
+    }
+
+    /// OAuth state: needs re-authentication.
+    static var serverMCPAuthNeedsReauth: String {
+        string("server.mcp.auth.needs_reauth")
+    }
+
+    /// OAuth state: failed. `%@` is the error message.
+    static func serverMCPAuthFailed(_ message: String) -> String {
+        string("server.mcp.auth.failed", message)
+    }
+
+    // MARK: Server management — external MCP edit sheet
+
+    /// Sheet title: add external MCP.
+    static var serverMCPAddTitle: String {
+        string("server.mcp.add_title")
+    }
+
+    /// Sheet title: edit external MCP.
+    static var serverMCPEditTitle: String {
+        string("server.mcp.edit_title")
+    }
+
+    /// Section: basic.
+    static var serverMCPSectionBasic: String {
+        string("server.mcp.section_basic")
+    }
+
+    /// Toggle: enabled.
+    static var serverMCPEnabled: String {
+        string("server.mcp.enabled")
+    }
+
+    /// Field label: URL with example.
+    static var serverMCPFieldURL: String {
+        string("server.mcp.field_url")
+    }
+
+    /// Field label: authentication.
+    static var serverMCPFieldAuth: String {
+        string("server.mcp.field_auth")
+    }
+
+    /// Field label: OAuth client_id.
+    static var serverMCPFieldClientID: String {
+        string("server.mcp.field_client_id")
+    }
+
+    /// Field label: OAuth scopes.
+    static var serverMCPFieldScopes: String {
+        string("server.mcp.field_scopes")
+    }
+
+    /// Caption: OAuth login note.
+    static var serverMCPOAuthNote: String {
+        string("server.mcp.oauth_note")
+    }
+
+    /// Section: headers.
+    static var serverMCPSectionHeaders: String {
+        string("server.mcp.section_headers")
+    }
+
+    /// Field label: stdio command with example.
+    static var serverMCPFieldCommand: String {
+        string("server.mcp.field_command")
+    }
+
+    /// Field label: stdio args.
+    static var serverMCPFieldArgs: String {
+        string("server.mcp.field_args")
+    }
+
+    // MARK: Server management — embedding / auxiliary status badges
+
+    /// Status badge: not enabled.
+    static var serverAuxStatusDisabled: String {
+        string("server.aux.status.disabled")
+    }
+
+    /// Status badge: model not downloaded.
+    static var serverAuxStatusModelMissing: String {
+        string("server.aux.status.model_missing")
+    }
+
+    /// Status badge: downloading.
+    static var serverAuxStatusDownloading: String {
+        string("server.aux.status.downloading")
+    }
+
+    /// Status badge: download failed.
+    static var serverAuxStatusDownloadFailed: String {
+        string("server.aux.status.download_failed")
+    }
+
+    /// Status badge: waiting to retry (backoff).
+    static var serverAuxStatusBackoff: String {
+        string("server.aux.status.backoff")
+    }
+
+    /// Progress: download percentage. `%lld` is the percent.
+    static func serverDownloadProgress(_ percent: Int) -> String {
+        string("server.download_progress", Int64(percent))
+    }
+
+    // MARK: Server management — embedding (semantic search) card
+
+    /// Card title: semantic search.
+    static var serverEmbeddingTitle: String {
+        string("server.embedding.title")
+    }
+
+    /// Button: open the index management sheet.
+    static var serverEmbeddingIndex: String {
+        string("server.embedding.index")
+    }
+
+    // MARK: Server management — shared card actions
+
+    /// Button: enable (opens opt-in sheet).
+    static var serverActionEnable: String {
+        string("server.action.enable")
+    }
+
+    /// Button: disable.
+    static var serverActionDisable: String {
+        string("server.action.disable")
+    }
+
+    /// Button: delete the downloaded model file.
+    static var serverActionDeleteModelFile: String {
+        string("server.action.delete_model_file")
+    }
+
+    /// Button: restart the server.
+    static var serverActionRestart: String {
+        string("server.action.restart")
+    }
+
+    /// Button: retry now (reset backoff).
+    static var serverActionRetryNow: String {
+        string("server.action.retry_now")
+    }
+
+    // MARK: Server management — auxiliary (title generation) card
+
+    /// Card title: title generation.
+    static var serverAuxTitle: String {
+        string("server.aux.title")
+    }
+
+    /// Subtitle when not started. `%@` is the model alias.
+    static func serverAuxSubtitleNotStarted(_ alias: String) -> String {
+        string("server.aux.subtitle_not_started", alias)
+    }
+
+    /// Backoff banner. `%@` is the countdown.
+    static func serverAuxBackoffMessage(_ countdown: String) -> String {
+        string("server.aux.backoff_message", countdown)
+    }
+
+    /// Backoff countdown: within a minute.
+    static var serverAuxBackoffWithinMinute: String {
+        string("server.aux.backoff_within_minute")
+    }
+
+    /// Backoff countdown: minutes. `%lld` is minutes.
+    static func serverAuxBackoffMinutes(_ minutes: Int) -> String {
+        string("server.aux.backoff_minutes", Int64(minutes))
+    }
+
+    /// Backoff countdown: hours. `%lld` is hours.
+    static func serverAuxBackoffHours(_ hours: Int) -> String {
+        string("server.aux.backoff_hours", Int64(hours))
+    }
+
+    /// Backoff countdown: hours + minutes. `%1$lld` hours, `%2$lld` minutes.
+    static func serverAuxBackoffHoursMinutes(_ hours: Int, _ minutes: Int) -> String {
+        string("server.aux.backoff_hours_minutes", Int64(hours), Int64(minutes))
+    }
+
+    // MARK: Server management — auxiliary opt-in sheet
+
+    /// Sheet title: enable title generation.
+    static var serverAuxOptinTitle: String {
+        string("server.aux.optin_title")
+    }
+
+    /// Sheet description: title generation.
+    static var serverAuxOptinDescription: String {
+        string("server.aux.optin_description")
+    }
+
+    /// Field label: auxiliary LLM model.
+    static var serverAuxModelLabel: String {
+        string("server.aux.model_label")
+    }
+
+    /// Caption: auxiliary model download note.
+    static var serverAuxModelNote: String {
+        string("server.aux.model_note")
+    }
+
+    // MARK: Server management — opt-in shared buttons
+
+    /// Button: don't use this feature.
+    static var serverOptinDontUse: String {
+        string("server.optin.dont_use")
+    }
+
+    /// Button: decide later.
+    static var serverOptinLater: String {
+        string("server.optin.later")
+    }
+
+    /// Button: enable and download.
+    static var serverOptinEnableAndDownload: String {
+        string("server.optin.enable_and_download")
+    }
+
+    // MARK: Server management — embedding opt-in sheet
+
+    /// Sheet title: enable semantic search.
+    static var serverEmbeddingOptinTitle: String {
+        string("server.embedding.optin_title")
+    }
+
+    /// Sheet description: semantic search.
+    static var serverEmbeddingOptinDescription: String {
+        string("server.embedding.optin_description")
+    }
+
+    /// Field label: embedding model.
+    static var serverEmbeddingModelLabel: String {
+        string("server.embedding.model_label")
+    }
+
+    /// Caption: embedding model download note.
+    static var serverEmbeddingModelNote: String {
+        string("server.embedding.model_note")
+    }
+
+    // MARK: Server management — index management sheet
+
+    /// Sheet title: semantic search index.
+    static var serverIndexTitle: String {
+        string("server.index.title")
+    }
+
+    /// Subtitle: chunk + target counts. `%1$lld` chunks, `%2$lld` targets.
+    static func serverIndexSummary(_ chunks: Int, _ targets: Int) -> String {
+        string("server.index.summary", Int64(chunks), Int64(targets))
+    }
+
+    /// Status: incremental reindexing. `%@` is the target name.
+    static func serverIndexReindexing(_ target: String) -> String {
+        string("server.index.reindexing", target)
+    }
+
+    /// Status: file count. `%1$lld` done, `%2$lld` total.
+    static func serverIndexFilesCount(_ done: Int, _ total: Int) -> String {
+        string("server.index.files_count", Int64(done), Int64(total))
+    }
+
+    /// Status: last diff summary. `%1$@` relative time, `%2$lld` file count.
+    static func serverIndexLastDiff(_ relativeTime: String, _ fileCount: Int) -> String {
+        string("server.index.last_diff", relativeTime, Int64(fileCount))
+    }
+
+    /// Empty state: no exploration targets.
+    static var serverIndexNoTargets: String {
+        string("server.index.no_targets")
+    }
+
+    /// Hint: add targets from the chat tab.
+    static var serverIndexAddFromChat: String {
+        string("server.index.add_from_chat")
+    }
+
+    /// Button: reindex an already-indexed target.
+    static var serverActionReindex: String {
+        string("server.action.reindex")
+    }
+
+    /// Button: create an index for a target.
+    static var serverActionCreateIndex: String {
+        string("server.action.create_index")
+    }
+
+    /// Tooltip: remove from index.
+    static var serverIndexRemoveHelp: String {
+        string("server.index.remove_help")
+    }
+
+    /// Status: indexing a target. `%@` is the target name.
+    static func serverIndexIndexingTarget(_ target: String) -> String {
+        string("server.index.indexing_target", target)
+    }
+
+    /// Status: files + chunks. `%1$lld` done, `%2$lld` total, `%3$lld` chunks.
+    static func serverIndexFilesChunks(_ done: Int, _ total: Int, _ chunks: Int) -> String {
+        string("server.index.files_chunks", Int64(done), Int64(total), Int64(chunks))
+    }
+
+    /// Caption: EmbeddingGemma CPU note.
+    static var serverIndexEmbeddingNote: String {
+        string("server.index.embedding_note")
+    }
+
+    // MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet
+
+    /// Sheet title: project instructions.
+    static var serverGlobalTitle: String {
+        string("server.global.title")
+    }
+
+    /// Sheet subtitle: preassembly injection.
+    static var serverGlobalSubtitle: String {
+        string("server.global.subtitle")
+    }
+
+    /// Status: indexing.
+    static var serverGlobalIndexing: String {
+        string("server.global.indexing")
+    }
+
+    /// Empty state: no project targets.
+    static var serverGlobalNoTargets: String {
+        string("server.global.no_targets")
+    }
+
+    /// Row label: global (~/.claude/).
+    static var serverGlobalGlobalLabel: String {
+        string("server.global.global_label")
     }
 }
