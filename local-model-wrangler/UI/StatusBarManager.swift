@@ -89,21 +89,21 @@ class StatusBarManager: NSObject, ObservableObject {
         menu.removeAllItems()
 
         // Header: current model + status
-        let headerTitle = configService.selectedModel()?.alias ?? configService.selectedModel()?.name ?? "モデルを選択"
+        let headerTitle = configService.selectedModel()?.alias ?? configService.selectedModel()?.name ?? L10n.modelEmptyTitle
         let statusText: String
         var statusColor: NSColor?
         switch processManager.status {
         case .running:
-            statusText = "\u{25CF} 実行中"
+            statusText = "\u{25CF} " + processManager.status.label
             statusColor = .systemGreen
         case .starting:
-            statusText = "\u{25CB} 起動中"
+            statusText = "\u{25CB} " + processManager.status.label
             statusColor = .systemYellow
         case .stopped:
-            statusText = "\u{25CB} 停止中"
+            statusText = "\u{25CB} " + processManager.status.label
             statusColor = .systemGray
         case .error:
-            statusText = "\u{26A0} エラー"
+            statusText = "\u{26A0} " + processManager.status.label
             statusColor = .systemRed
         }
 
@@ -122,7 +122,7 @@ class StatusBarManager: NSObject, ObservableObject {
         menu.addItem(NSMenuItem.separator())
 
         // Model selector submenu
-        let modelMenu = NSMenu(title: "モデル選択")
+        let modelMenu = NSMenu(title: L10n.modelEmptyTitle)
         for id in configService.displayOrderedModelIDs() {
             guard let model = configService.config.models[id] else { continue }
             let item = NSMenuItem(
@@ -136,7 +136,7 @@ class StatusBarManager: NSObject, ObservableObject {
             modelMenu.addItem(item)
         }
 
-        let modelMenuItem = NSMenuItem(title: "モデルを選択", action: nil, keyEquivalent: "")
+        let modelMenuItem = NSMenuItem(title: L10n.modelEmptyTitle, action: nil, keyEquivalent: "")
         modelMenuItem.submenu = modelMenu
         menu.addItem(modelMenuItem)
 
@@ -144,7 +144,7 @@ class StatusBarManager: NSObject, ObservableObject {
 
         // Start/Stop button
         let canStop = processManager.status == .running || processManager.status == .starting || (processManager.status == .error && processManager.hasProcess)
-        let toggleItem = NSMenuItem(title: canStop ? "停止" : "起動", action: #selector(toggleServer(_:)), keyEquivalent: canStop ? "." : ",")
+        let toggleItem = NSMenuItem(title: canStop ? L10n.menubarStop : L10n.menubarStart, action: #selector(toggleServer(_:)), keyEquivalent: canStop ? "." : ",")
         toggleItem.target = self
         toggleItem.isEnabled = canStop || configService.selectedModelID != nil
         menu.addItem(toggleItem)
@@ -154,7 +154,7 @@ class StatusBarManager: NSObject, ObservableObject {
         if !serverRepos.isEmpty {
             menu.addItem(NSMenuItem.separator())
 
-            let mcpMenu = NSMenu(title: "MCPサーバー")
+            let mcpMenu = NSMenu(title: L10n.menubarMCPServers)
             for (key, repo) in serverRepos {
                 let status = mcpServerManager.status(for: key)
                 let dot = switch status {
@@ -183,7 +183,7 @@ class StatusBarManager: NSObject, ObservableObject {
                 mcpMenu.addItem(item)
             }
 
-            let mcpMenuItem = NSMenuItem(title: "MCPサーバー", action: nil, keyEquivalent: "")
+            let mcpMenuItem = NSMenuItem(title: L10n.menubarMCPServers, action: nil, keyEquivalent: "")
             mcpMenuItem.submenu = mcpMenu
             menu.addItem(mcpMenuItem)
         }
@@ -191,19 +191,19 @@ class StatusBarManager: NSObject, ObservableObject {
         menu.addItem(NSMenuItem.separator())
 
         // Chat button (primary entry point for the in-app chat)
-        let chatItem = NSMenuItem(title: "チャット", action: #selector(openChat(_:)), keyEquivalent: "c")
+        let chatItem = NSMenuItem(title: L10n.menubarChat, action: #selector(openChat(_:)), keyEquivalent: "c")
         chatItem.target = self
         menu.addItem(chatItem)
 
         // Settings button
-        let settingsItem = NSMenuItem(title: "設定", action: #selector(openSettings(_:)), keyEquivalent: "")
+        let settingsItem = NSMenuItem(title: L10n.menubarSettings, action: #selector(openSettings(_:)), keyEquivalent: "")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
         menu.addItem(NSMenuItem.separator())
 
         // Quit
-        let quitItem = NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L10n.menubarQuit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
     }
 

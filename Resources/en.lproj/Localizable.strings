@@ -85,6 +85,20 @@
 "menubar.mode.icon_and_dot" = "Icon + status dot";
 "menubar.mode.icon_and_model_name" = "Icon + model name";
 
+/* MARK: Menu bar menu items (StatusBarManager) */
+"menubar.start" = "Start";
+"menubar.stop" = "Stop";
+"menubar.mcp_servers" = "MCP Servers";
+"menubar.chat" = "Chat";
+"menubar.settings" = "Settings";
+"menubar.quit" = "Quit";
+
+/* MARK: Server status labels (ServerStatus.label) */
+"status.stopped" = "Stopped";
+"status.starting" = "Starting";
+"status.running" = "Running";
+"status.error" = "Error";
+
 /* MARK: General settings (GeneralSettingsView) */
 "settings.section.base_dir" = "Base Directory";
 "settings.section.tool_paths" = "Tool Paths";

@@ -366,6 +366,60 @@ enum L10n {
         string("menubar.mode.icon_and_model_name")
     }
 
+    // MARK: Menu bar menu items (StatusBarManager)
+
+    /// Menu item: start the server.
+    static var menubarStart: String {
+        string("menubar.start")
+    }
+
+    /// Menu item: stop the server.
+    static var menubarStop: String {
+        string("menubar.stop")
+    }
+
+    /// Submenu title: MCP servers.
+    static var menubarMCPServers: String {
+        string("menubar.mcp_servers")
+    }
+
+    /// Menu item: open the chat.
+    static var menubarChat: String {
+        string("menubar.chat")
+    }
+
+    /// Menu item: open settings.
+    static var menubarSettings: String {
+        string("menubar.settings")
+    }
+
+    /// Menu item: quit the app.
+    static var menubarQuit: String {
+        string("menubar.quit")
+    }
+
+    // MARK: Server status labels (ServerStatus.label)
+
+    /// Server status: stopped.
+    static var statusStopped: String {
+        string("status.stopped")
+    }
+
+    /// Server status: starting.
+    static var statusStarting: String {
+        string("status.starting")
+    }
+
+    /// Server status: running.
+    static var statusRunning: String {
+        string("status.running")
+    }
+
+    /// Server status: error.
+    static var statusError: String {
+        string("status.error")
+    }
+
     // MARK: General settings — sections (GeneralSettingsView)
 
     /// Section header: base directory.

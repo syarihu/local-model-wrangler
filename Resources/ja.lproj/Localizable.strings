@@ -84,6 +84,20 @@
 "menubar.mode.icon_and_dot" = "アイコン + 状態ドット";
 "menubar.mode.icon_and_model_name" = "アイコン + モデル名";
 
+/* MARK: Menu bar menu items (StatusBarManager) */
+"menubar.start" = "起動";
+"menubar.stop" = "停止";
+"menubar.mcp_servers" = "MCPサーバー";
+"menubar.chat" = "チャット";
+"menubar.settings" = "設定";
+"menubar.quit" = "終了";
+
+/* MARK: Server status labels (ServerStatus.label) */
+"status.stopped" = "停止中";
+"status.starting" = "起動中";
+"status.running" = "実行中";
+"status.error" = "エラー";
+
 /* MARK: General settings (GeneralSettingsView) */
 "settings.section.base_dir" = "ベースディレクトリ";
 "settings.section.tool_paths" = "ツールパス";
