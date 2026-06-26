@@ -469,6 +469,33 @@ enum L10n {
         string("settings.menu_bar.note")
     }
 
+    /// Section header: model list display.
+    static var settingsSectionModelList: String {
+        string("settings.section.model_list")
+    }
+
+    /// Field label: model list sort order picker.
+    static var settingsModelListSortOrder: String {
+        string("settings.model_list.sort_order")
+    }
+
+    /// Caption: explains the model list sort order.
+    static var settingsModelListSortOrderNote: String {
+        string("settings.model_list.sort_order_note")
+    }
+
+    // MARK: Model list sort order labels (ModelListSortOrder.label)
+
+    /// Sort order: follow the order written in the config file.
+    static var modelListSortConfigOrder: String {
+        string("model_list.sort.config_order")
+    }
+
+    /// Sort order: alphabetical by display name.
+    static var modelListSortAlphabetical: String {
+        string("model_list.sort.alphabetical")
+    }
+
     /// Field label: default session mode for new chats.
     static var settingsChatDefaultMode: String {
         string("settings.chat.default_mode")

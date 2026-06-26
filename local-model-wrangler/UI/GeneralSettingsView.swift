@@ -61,14 +61,14 @@ struct GeneralSettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section("モデル一覧") {
-                Picker("並び順", selection: $editModelListSortOrder) {
+            Section(L10n.settingsSectionModelList) {
+                Picker(L10n.settingsModelListSortOrder, selection: $editModelListSortOrder) {
                     ForEach(ModelListSortOrder.allCases, id: \.self) { order in
                         Text(order.label).tag(order)
                     }
                 }
                 .pickerStyle(.menu)
-                Text("モデル設定・サーバー管理・メニューバーのモデル一覧の並び順。「設定ファイル順」は models.yaml に書かれた順番をそのまま表示する (アプリ側で並べ替え保存しても順序は保たれる)。")
+                Text(L10n.settingsModelListSortOrderNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

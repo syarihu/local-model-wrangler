@@ -111,6 +111,11 @@
 "settings.base_dir.note" = "設定ファイル、リポジトリ、ログ等を格納するディレクトリ";
 "settings.menu_bar.display_mode" = "表示モード";
 "settings.menu_bar.note" = "画面が狭くてアイコンが隠れる場合は「アイコンのみ」を推奨";
+"settings.section.model_list" = "モデル一覧";
+"settings.model_list.sort_order" = "並び順";
+"settings.model_list.sort_order_note" = "モデル設定・サーバー管理・メニューバーのモデル一覧の並び順。「設定ファイル順」は models.yaml に書かれた順番をそのまま表示する (アプリ側で並べ替え保存しても順序は保たれる)。";
+"model_list.sort.config_order" = "設定ファイル順";
+"model_list.sort.alphabetical" = "アルファベット順";
 "settings.chat.default_mode" = "新規セッションの既定モード";
 "settings.chat.default_mode_note" = "「+ 新規」で作成するセッションに最初に適用されるモード。最初の発言前なら個別セッションでいつでも切り替えられる。発言開始後はプロンプトキャッシュ保護のためロックされる。";
 "settings.chat.max_tool_rounds" = "ツール呼び出し上限 / ターン";

@@ -112,6 +112,11 @@
 "settings.base_dir.note" = "Directory that stores config files, repositories, logs, and so on.";
 "settings.menu_bar.display_mode" = "Display Mode";
 "settings.menu_bar.note" = "If the menu bar is crowded and the icon gets hidden, “Icon only” is recommended.";
+"settings.section.model_list" = "Model List";
+"settings.model_list.sort_order" = "Sort Order";
+"settings.model_list.sort_order_note" = "Sort order for the model list in Model Settings, Server Management, and the menu bar. “Config file order” shows them in the order written in models.yaml (the order is preserved even if you reorder and save in the app).";
+"model_list.sort.config_order" = "Config file order";
+"model_list.sort.alphabetical" = "Alphabetical";
 "settings.chat.default_mode" = "Default Mode for New Sessions";
 "settings.chat.default_mode_note" = "The mode initially applied to sessions created with “+ New”. You can switch it anytime per session before the first message; after the first message it is locked to protect the prompt cache.";
 "settings.chat.max_tool_rounds" = "Tool Call Limit / Turn";

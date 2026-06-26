@@ -33,8 +33,8 @@ enum ModelListSortOrder: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .configOrder: "設定ファイル順"
-        case .alphabetical: "アルファベット順"
+        case .configOrder: L10n.modelListSortConfigOrder
+        case .alphabetical: L10n.modelListSortAlphabetical
         }
     }
 }
