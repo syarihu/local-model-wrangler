@@ -17,4 +17,7 @@ echo "=== Running SwiftLint (Linting) ==="
 swiftlint --fix
 swiftlint
 
+echo "=== Checking i18n catalog (en/ja parity, specifiers, key refs) ==="
+./scripts/check-i18n.sh
+
 echo "=== Linting and formatting complete! ==="
