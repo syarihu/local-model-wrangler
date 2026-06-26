@@ -23,22 +23,22 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
-            Section("ベースディレクトリ") {
-                LabeledContent("パス") {
+            Section(L10n.settingsSectionBaseDir) {
+                LabeledContent(L10n.commonPath) {
                     HStack {
                         TextField("", text: $editBaseDirectory)
                             .textFieldStyle(.roundedBorder)
-                        Button("参照...") {
+                        Button(L10n.commonBrowse) {
                             selectDirectory()
                         }
                     }
                 }
-                Text("設定ファイル、リポジトリ、ログ等を格納するディレクトリ")
+                Text(L10n.settingsBaseDirNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
 
-            Section("ツールパス") {
+            Section(L10n.settingsSectionToolPaths) {
                 LabeledContent("uv") {
                     TextField("", text: $editUvPath)
                         .textFieldStyle(.roundedBorder)
@@ -49,14 +49,14 @@ struct GeneralSettingsView: View {
                 }
             }
 
-            Section("メニューバー表示") {
-                Picker("表示モード", selection: $editStatusBarDisplayMode) {
+            Section(L10n.settingsSectionMenuBar) {
+                Picker(L10n.settingsMenuBarDisplayMode, selection: $editStatusBarDisplayMode) {
                     ForEach(StatusBarDisplayMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.menu)
-                Text("画面が狭くてアイコンが隠れる場合は「アイコンのみ」を推奨")
+                Text(L10n.settingsMenuBarNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -73,18 +73,18 @@ struct GeneralSettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section("チャット") {
-                Picker("新規セッションの既定モード", selection: $editDefaultSessionMode) {
+            Section(L10n.settingsSectionChat) {
+                Picker(L10n.settingsChatDefaultMode, selection: $editDefaultSessionMode) {
                     ForEach(SessionMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                Text("「+ 新規」で作成するセッションに最初に適用されるモード。最初の発言前なら個別セッションでいつでも切り替えられる。発言開始後はプロンプトキャッシュ保護のためロックされる。")
+                Text(L10n.settingsChatDefaultModeNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                LabeledContent("ツール呼び出し上限 / ターン") {
+                LabeledContent(L10n.settingsChatMaxToolRounds) {
                     HStack {
                         TextField("", value: $editMaxToolRounds, format: .number)
                             .textFieldStyle(.roundedBorder)
@@ -93,40 +93,35 @@ struct GeneralSettingsView: View {
                             .labelsHidden()
                     }
                 }
-                Text("1 ターン中に LLM がツールを呼び出せる最大回数。上限に達するとチャットが自動停止し、「続けて」ボタンで再開できる。長い作業を任せたいなら 50〜100 程度に上げる。")
+                Text(L10n.settingsChatMaxToolRoundsNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                Toggle("コード Auto-RAG 注入", isOn: $editEnableCodeAutoRAG)
-                Text("ユーザー発話に対して semantic_search を自動実行し、関連コードチャンクを system message として LLM に渡す。LLM がツールで探索する手数を減らせる。意味検索インデックスが必要 (サーバー管理タブからインデックス作成)。")
+                Toggle(L10n.settingsChatAutoRAG, isOn: $editEnableCodeAutoRAG)
+                Text(L10n.settingsChatAutoRAGNote)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
 
-            Section("Web 検索 (Gemini grounding)") {
-                LabeledContent("Gemini API キー") {
+            Section(L10n.settingsSectionWebSearch) {
+                LabeledContent(L10n.settingsWebSearchAPIKey) {
                     HStack {
-                        SecureField(hasStoredGeminiAPIKey ? "••••••• (保存済み)" : "未設定", text: $editGeminiAPIKey)
+                        SecureField(hasStoredGeminiAPIKey ? L10n.settingsWebSearchAPIKeyStoredPlaceholder : L10n.commonPlaceholderUnset, text: $editGeminiAPIKey)
                             .textFieldStyle(.roundedBorder)
-                        Button("保存") { saveAPIKey() }
+                        Button(L10n.commonSave) { saveAPIKey() }
                             .disabled(editGeminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("削除") { clearAPIKey() }
+                        Button(L10n.commonDelete) { clearAPIKey() }
                             .disabled(!hasStoredGeminiAPIKey)
                     }
                 }
                 Text(apiKeyStatusText)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                Text(
-                    "キーは macOS Keychain (login) に保存される。"
-                        + "settings.yaml には書き出さないので dotfiles 同期にも漏れない。"
-                        + "Keychain が空なら環境変数 `GEMINI_API_KEY` にフォールバックする。"
-                        + "Keychain Access.app から手動で消すことも可能。"
-                )
-                .font(.caption)
-                .foregroundColor(.secondary)
+                Text(L10n.settingsWebSearchKeychainNote)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
 
-                LabeledContent("セッション内の検索回数上限") {
+                LabeledContent(L10n.settingsWebSearchMaxCalls) {
                     HStack {
                         TextField("", value: $editWebSearchMaxCalls, format: .number)
                             .textFieldStyle(.roundedBorder)
@@ -135,31 +130,17 @@ struct GeneralSettingsView: View {
                             .labelsHidden()
                     }
                 }
-                Text(
-                    "1 セッションで web_search ツールを呼び出せる回数。"
-                        + "LLM のループ暴走で API 課金が嵩むのを防ぐ。"
-                        + "0 にすると web_search を実質無効化できる。"
-                        + "カウンタはアプリ再起動でリセットされる。"
-                )
-                .font(.caption)
-                .foregroundColor(.secondary)
+                Text(L10n.settingsWebSearchMaxCallsNote)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
 
-                LabeledContent("Gemini モデル") {
+                LabeledContent(L10n.settingsWebSearchModel) {
                     TextField(AppSettings.defaultWebSearchModel, text: $editWebSearchModel)
                         .textFieldStyle(.roundedBorder)
                 }
-                Text(
-                    "default は `gemini-2.5-flash` (公式の grounding 対応モデル)。"
-                        + "Free tier だとモデル全体の RPD が厳しく、grounding 専用の "
-                        + "free 枠も実質使えないため、実用的に回すなら AI Studio で "
-                        + "billing を有効化して Tier 1+ にするのが無難。"
-                        + "preview モデル (`*-preview`) は grounding の free 枠対象外で "
-                        + "早期に 429 が返るケースが観測されているので注意。"
-                        + "grounding 未対応モデルでも UNGROUNDED 警告付きで返るので壊れはしない。"
-                        + "許可文字は英数字・ハイフン・ピリオド・アンダースコアのみ。"
-                )
-                .font(.caption)
-                .foregroundColor(.secondary)
+                Text(L10n.settingsWebSearchModelNote)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             if let error = appSettingsService.lastError {
@@ -172,8 +153,8 @@ struct GeneralSettingsView: View {
             Section {
                 HStack {
                     Spacer()
-                    Button("リセット") { loadSettings() }
-                    Button("保存") { saveSettings() }
+                    Button(L10n.commonReset) { loadSettings() }
+                    Button(L10n.commonSave) { saveSettings() }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                 }
@@ -185,12 +166,12 @@ struct GeneralSettingsView: View {
 
     private var apiKeyStatusText: String {
         if hasStoredGeminiAPIKey {
-            return "状態: Keychain に保存済み (環境変数より優先される)"
+            return L10n.settingsWebSearchStatusStored
         }
         if hasGeminiAPIKeyEnvVar {
-            return "状態: Keychain は未保存。環境変数 GEMINI_API_KEY を使用中。"
+            return L10n.settingsWebSearchStatusEnv
         }
-        return "状態: 未設定。web_search を呼び出すとエラーになる。"
+        return L10n.settingsWebSearchStatusUnset
     }
 
     private func loadSettings() {
@@ -220,8 +201,7 @@ struct GeneralSettingsView: View {
         } else if BuiltinWebSearchTool.isValidModelName(trimmedModel) {
             resolvedModel = trimmedModel
         } else {
-            appSettingsService.lastError = "Gemini モデル名 '\(trimmedModel)' に許可されない文字が含まれています "
-                + "(英数字・ハイフン・ピリオド・アンダースコアのみ、64 字以内)。"
+            appSettingsService.lastError = L10n.settingsWebSearchErrorInvalidModel(trimmedModel)
             return
         }
 
@@ -257,7 +237,7 @@ struct GeneralSettingsView: View {
             editGeminiAPIKey = ""
             appSettingsService.lastError = nil
         } else {
-            appSettingsService.lastError = "Gemini API キーの Keychain 保存に失敗しました"
+            appSettingsService.lastError = L10n.settingsWebSearchErrorKeychainSave
         }
         refreshAPIKeyStatus()
     }
@@ -268,7 +248,7 @@ struct GeneralSettingsView: View {
             editGeminiAPIKey = ""
             appSettingsService.lastError = nil
         } else {
-            appSettingsService.lastError = "Gemini API キーの Keychain 削除に失敗しました"
+            appSettingsService.lastError = L10n.settingsWebSearchErrorKeychainDelete
         }
         refreshAPIKeyStatus()
     }

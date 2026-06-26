@@ -13,6 +13,8 @@
 "common.reset" = "Reset";
 "common.add" = "Add";
 "common.error" = "Error";
+"common.browse" = "Browse…";
+"common.path" = "Path";
 "common.placeholder.unset" = "Unset";
 "common.placeholder.default" = "Default";
 
@@ -70,3 +72,44 @@
 
 /* MARK: Add model sheet (SettingsFormView) */
 "model.add.title" = "Add Model";
+
+/* MARK: Session mode labels (SessionMode.label — UI display only;
+   shortDescription stays English for the LLM system prompt) */
+"session.mode.explore" = "Explore";
+"session.mode.edit" = "Edit";
+"session.mode.command" = "Command";
+"session.mode.auto" = "Auto";
+
+/* MARK: Menu bar display mode labels (StatusBarDisplayMode.label) */
+"menubar.mode.icon_only" = "Icon only";
+"menubar.mode.icon_and_dot" = "Icon + status dot";
+"menubar.mode.icon_and_model_name" = "Icon + model name";
+
+/* MARK: General settings (GeneralSettingsView) */
+"settings.section.base_dir" = "Base Directory";
+"settings.section.tool_paths" = "Tool Paths";
+"settings.section.menu_bar" = "Menu Bar Display";
+"settings.section.chat" = "Chat";
+"settings.section.web_search" = "Web Search (Gemini grounding)";
+"settings.base_dir.note" = "Directory that stores config files, repositories, logs, and so on.";
+"settings.menu_bar.display_mode" = "Display Mode";
+"settings.menu_bar.note" = "If the menu bar is crowded and the icon gets hidden, “Icon only” is recommended.";
+"settings.chat.default_mode" = "Default Mode for New Sessions";
+"settings.chat.default_mode_note" = "The mode initially applied to sessions created with “+ New”. You can switch it anytime per session before the first message; after the first message it is locked to protect the prompt cache.";
+"settings.chat.max_tool_rounds" = "Tool Call Limit / Turn";
+"settings.chat.max_tool_rounds_note" = "The maximum number of times the LLM can call tools within one turn. When the limit is reached the chat stops automatically and can be resumed with the “Continue” button. Raise it to around 50–100 if you want to delegate long-running work.";
+"settings.chat.auto_rag" = "Code Auto-RAG Injection";
+"settings.chat.auto_rag_note" = "Automatically runs semantic_search on the user's message and passes the relevant code chunks to the LLM as a system message, reducing how much the LLM has to explore with tools. Requires a semantic search index (build it from the Servers tab).";
+"settings.web_search.api_key" = "Gemini API Key";
+"settings.web_search.api_key_stored_placeholder" = "••••••• (saved)";
+"settings.web_search.status_stored" = "Status: saved in Keychain (takes precedence over the environment variable).";
+"settings.web_search.status_env" = "Status: not saved in Keychain. Using the GEMINI_API_KEY environment variable.";
+"settings.web_search.status_unset" = "Status: not set. Calling web_search will error.";
+"settings.web_search.keychain_note" = "The key is stored in the macOS Keychain (login). It is not written to settings.yaml, so it won't leak through dotfiles sync. If the Keychain is empty, it falls back to the GEMINI_API_KEY environment variable. You can also remove it manually from Keychain Access.app.";
+"settings.web_search.max_calls" = "Search Limit per Session";
+"settings.web_search.max_calls_note" = "How many times the web_search tool can be called in one session. Prevents API charges from piling up if the LLM runs away in a loop. Setting it to 0 effectively disables web_search. The counter resets when the app restarts.";
+"settings.web_search.model" = "Gemini Model";
+"settings.web_search.model_note" = "The default is `gemini-2.5-flash` (an officially grounding-capable model). On the free tier the model-wide RPD is tight and the grounding-only free quota is effectively unusable, so for practical use it's safest to enable billing in AI Studio and move to Tier 1+. Note that preview models (`*-preview`) are excluded from the grounding free quota and have been observed to return 429 early. Models without grounding support still return results with an UNGROUNDED warning, so nothing breaks. Allowed characters are alphanumerics, hyphens, periods, and underscores only.";
+"settings.web_search.error_invalid_model" = "The Gemini model name '%@' contains disallowed characters (alphanumerics, hyphens, periods, and underscores only, up to 64 characters).";
+"settings.web_search.error_keychain_save" = "Failed to save the Gemini API key to the Keychain.";
+"settings.web_search.error_keychain_delete" = "Failed to delete the Gemini API key from the Keychain.";

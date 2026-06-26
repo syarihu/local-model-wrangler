@@ -12,6 +12,8 @@
 "common.reset" = "リセット";
 "common.add" = "追加";
 "common.error" = "エラー";
+"common.browse" = "参照...";
+"common.path" = "パス";
 "common.placeholder.unset" = "未設定";
 "common.placeholder.default" = "デフォルト";
 
@@ -69,3 +71,44 @@
 
 /* MARK: Add model sheet (SettingsFormView) */
 "model.add.title" = "モデルを追加";
+
+/* MARK: Session mode labels (SessionMode.label — UI display only;
+   shortDescription stays English for the LLM system prompt) */
+"session.mode.explore" = "探索";
+"session.mode.edit" = "編集";
+"session.mode.command" = "コマンド実行";
+"session.mode.auto" = "自動実行";
+
+/* MARK: Menu bar display mode labels (StatusBarDisplayMode.label) */
+"menubar.mode.icon_only" = "アイコンのみ";
+"menubar.mode.icon_and_dot" = "アイコン + 状態ドット";
+"menubar.mode.icon_and_model_name" = "アイコン + モデル名";
+
+/* MARK: General settings (GeneralSettingsView) */
+"settings.section.base_dir" = "ベースディレクトリ";
+"settings.section.tool_paths" = "ツールパス";
+"settings.section.menu_bar" = "メニューバー表示";
+"settings.section.chat" = "チャット";
+"settings.section.web_search" = "Web 検索 (Gemini grounding)";
+"settings.base_dir.note" = "設定ファイル、リポジトリ、ログ等を格納するディレクトリ";
+"settings.menu_bar.display_mode" = "表示モード";
+"settings.menu_bar.note" = "画面が狭くてアイコンが隠れる場合は「アイコンのみ」を推奨";
+"settings.chat.default_mode" = "新規セッションの既定モード";
+"settings.chat.default_mode_note" = "「+ 新規」で作成するセッションに最初に適用されるモード。最初の発言前なら個別セッションでいつでも切り替えられる。発言開始後はプロンプトキャッシュ保護のためロックされる。";
+"settings.chat.max_tool_rounds" = "ツール呼び出し上限 / ターン";
+"settings.chat.max_tool_rounds_note" = "1 ターン中に LLM がツールを呼び出せる最大回数。上限に達するとチャットが自動停止し、「続けて」ボタンで再開できる。長い作業を任せたいなら 50〜100 程度に上げる。";
+"settings.chat.auto_rag" = "コード Auto-RAG 注入";
+"settings.chat.auto_rag_note" = "ユーザー発話に対して semantic_search を自動実行し、関連コードチャンクを system message として LLM に渡す。LLM がツールで探索する手数を減らせる。意味検索インデックスが必要 (サーバー管理タブからインデックス作成)。";
+"settings.web_search.api_key" = "Gemini API キー";
+"settings.web_search.api_key_stored_placeholder" = "••••••• (保存済み)";
+"settings.web_search.status_stored" = "状態: Keychain に保存済み (環境変数より優先される)";
+"settings.web_search.status_env" = "状態: Keychain は未保存。環境変数 GEMINI_API_KEY を使用中。";
+"settings.web_search.status_unset" = "状態: 未設定。web_search を呼び出すとエラーになる。";
+"settings.web_search.keychain_note" = "キーは macOS Keychain (login) に保存される。settings.yaml には書き出さないので dotfiles 同期にも漏れない。Keychain が空なら環境変数 `GEMINI_API_KEY` にフォールバックする。Keychain Access.app から手動で消すことも可能。";
+"settings.web_search.max_calls" = "セッション内の検索回数上限";
+"settings.web_search.max_calls_note" = "1 セッションで web_search ツールを呼び出せる回数。LLM のループ暴走で API 課金が嵩むのを防ぐ。0 にすると web_search を実質無効化できる。カウンタはアプリ再起動でリセットされる。";
+"settings.web_search.model" = "Gemini モデル";
+"settings.web_search.model_note" = "default は `gemini-2.5-flash` (公式の grounding 対応モデル)。Free tier だとモデル全体の RPD が厳しく、grounding 専用の free 枠も実質使えないため、実用的に回すなら AI Studio で billing を有効化して Tier 1+ にするのが無難。preview モデル (`*-preview`) は grounding の free 枠対象外で早期に 429 が返るケースが観測されているので注意。grounding 未対応モデルでも UNGROUNDED 警告付きで返るので壊れはしない。許可文字は英数字・ハイフン・ピリオド・アンダースコアのみ。";
+"settings.web_search.error_invalid_model" = "Gemini モデル名 '%@' に許可されない文字が含まれています (英数字・ハイフン・ピリオド・アンダースコアのみ、64 字以内)。";
+"settings.web_search.error_keychain_save" = "Gemini API キーの Keychain 保存に失敗しました";
+"settings.web_search.error_keychain_delete" = "Gemini API キーの Keychain 削除に失敗しました";

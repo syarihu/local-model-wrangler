@@ -71,10 +71,10 @@ enum SessionMode: String, Codable, CaseIterable, Comparable {
 
     var label: String {
         switch self {
-        case .explore: "探索"
-        case .edit: "編集"
-        case .command: "コマンド実行"
-        case .autoCommand: "自動実行"
+        case .explore: L10n.sessionModeExplore
+        case .edit: L10n.sessionModeEdit
+        case .command: L10n.sessionModeCommand
+        case .autoCommand: L10n.sessionModeAuto
         }
     }
 

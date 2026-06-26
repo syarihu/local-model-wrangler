@@ -326,4 +326,194 @@ enum L10n {
     static var modelAddTitle: String {
         string("model.add.title")
     }
+
+    // MARK: Session mode labels (SessionMode.label — UI display only)
+
+    /// Session mode: explore (read-only).
+    static var sessionModeExplore: String {
+        string("session.mode.explore")
+    }
+
+    /// Session mode: edit (read + write).
+    static var sessionModeEdit: String {
+        string("session.mode.edit")
+    }
+
+    /// Session mode: command.
+    static var sessionModeCommand: String {
+        string("session.mode.command")
+    }
+
+    /// Session mode: auto-command.
+    static var sessionModeAuto: String {
+        string("session.mode.auto")
+    }
+
+    // MARK: Menu bar display mode labels (StatusBarDisplayMode.label)
+
+    /// Menu bar mode: icon only.
+    static var menubarModeIconOnly: String {
+        string("menubar.mode.icon_only")
+    }
+
+    /// Menu bar mode: icon + status dot.
+    static var menubarModeIconAndDot: String {
+        string("menubar.mode.icon_and_dot")
+    }
+
+    /// Menu bar mode: icon + model name.
+    static var menubarModeIconAndModelName: String {
+        string("menubar.mode.icon_and_model_name")
+    }
+
+    // MARK: General settings — sections (GeneralSettingsView)
+
+    /// Section header: base directory.
+    static var settingsSectionBaseDir: String {
+        string("settings.section.base_dir")
+    }
+
+    /// Section header: tool paths.
+    static var settingsSectionToolPaths: String {
+        string("settings.section.tool_paths")
+    }
+
+    /// Section header: menu bar display.
+    static var settingsSectionMenuBar: String {
+        string("settings.section.menu_bar")
+    }
+
+    /// Section header: chat.
+    static var settingsSectionChat: String {
+        string("settings.section.chat")
+    }
+
+    /// Section header: web search (Gemini grounding).
+    static var settingsSectionWebSearch: String {
+        string("settings.section.web_search")
+    }
+
+    // MARK: General settings — fields & captions (GeneralSettingsView)
+
+    /// Caption: explains what the base directory stores.
+    static var settingsBaseDirNote: String {
+        string("settings.base_dir.note")
+    }
+
+    /// Field label: menu bar display mode picker.
+    static var settingsMenuBarDisplayMode: String {
+        string("settings.menu_bar.display_mode")
+    }
+
+    /// Caption: recommends "Icon only" on narrow menu bars.
+    static var settingsMenuBarNote: String {
+        string("settings.menu_bar.note")
+    }
+
+    /// Field label: default session mode for new chats.
+    static var settingsChatDefaultMode: String {
+        string("settings.chat.default_mode")
+    }
+
+    /// Caption: explains the default-session-mode behavior.
+    static var settingsChatDefaultModeNote: String {
+        string("settings.chat.default_mode_note")
+    }
+
+    /// Field label: tool-call limit per turn.
+    static var settingsChatMaxToolRounds: String {
+        string("settings.chat.max_tool_rounds")
+    }
+
+    /// Caption: explains the tool-call limit per turn.
+    static var settingsChatMaxToolRoundsNote: String {
+        string("settings.chat.max_tool_rounds_note")
+    }
+
+    /// Toggle label: code Auto-RAG injection.
+    static var settingsChatAutoRAG: String {
+        string("settings.chat.auto_rag")
+    }
+
+    /// Caption: explains code Auto-RAG injection.
+    static var settingsChatAutoRAGNote: String {
+        string("settings.chat.auto_rag_note")
+    }
+
+    /// Field label: Gemini API key.
+    static var settingsWebSearchAPIKey: String {
+        string("settings.web_search.api_key")
+    }
+
+    /// SecureField placeholder shown when an API key is already stored.
+    static var settingsWebSearchAPIKeyStoredPlaceholder: String {
+        string("settings.web_search.api_key_stored_placeholder")
+    }
+
+    /// Status caption: API key stored in Keychain.
+    static var settingsWebSearchStatusStored: String {
+        string("settings.web_search.status_stored")
+    }
+
+    /// Status caption: using the environment variable.
+    static var settingsWebSearchStatusEnv: String {
+        string("settings.web_search.status_env")
+    }
+
+    /// Status caption: API key not set.
+    static var settingsWebSearchStatusUnset: String {
+        string("settings.web_search.status_unset")
+    }
+
+    /// Caption: explains Keychain storage and fallback for the API key.
+    static var settingsWebSearchKeychainNote: String {
+        string("settings.web_search.keychain_note")
+    }
+
+    /// Field label: web search call limit per session.
+    static var settingsWebSearchMaxCalls: String {
+        string("settings.web_search.max_calls")
+    }
+
+    /// Caption: explains the web search call limit per session.
+    static var settingsWebSearchMaxCallsNote: String {
+        string("settings.web_search.max_calls_note")
+    }
+
+    /// Field label: Gemini model name.
+    static var settingsWebSearchModel: String {
+        string("settings.web_search.model")
+    }
+
+    /// Caption: explains the Gemini model field and grounding tiers.
+    static var settingsWebSearchModelNote: String {
+        string("settings.web_search.model_note")
+    }
+
+    /// Error: the entered Gemini model name has disallowed characters. `%@` is the name.
+    static func settingsWebSearchErrorInvalidModel(_ name: String) -> String {
+        string("settings.web_search.error_invalid_model", name)
+    }
+
+    /// Error: saving the API key to the Keychain failed.
+    static var settingsWebSearchErrorKeychainSave: String {
+        string("settings.web_search.error_keychain_save")
+    }
+
+    /// Error: deleting the API key from the Keychain failed.
+    static var settingsWebSearchErrorKeychainDelete: String {
+        string("settings.web_search.error_keychain_delete")
+    }
+
+    // MARK: Common (added with GeneralSettingsView)
+
+    /// Button: browse for a file/directory.
+    static var commonBrowse: String {
+        string("common.browse")
+    }
+
+    /// Generic field label: a filesystem path.
+    static var commonPath: String {
+        string("common.path")
+    }
 }

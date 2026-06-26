@@ -7,9 +7,9 @@ enum StatusBarDisplayMode: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .iconOnly: "アイコンのみ"
-        case .iconAndDot: "アイコン + 状態ドット"
-        case .iconAndModelName: "アイコン + モデル名"
+        case .iconOnly: L10n.menubarModeIconOnly
+        case .iconAndDot: L10n.menubarModeIconAndDot
+        case .iconAndModelName: L10n.menubarModeIconAndModelName
         }
     }
 }
