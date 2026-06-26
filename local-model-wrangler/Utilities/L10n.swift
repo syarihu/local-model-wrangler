@@ -764,7 +764,7 @@ enum L10n {
 
     /// Target label with extras. `%1$@` is the first name, `%2$lld` the remaining count.
     static func chatTargetMore(_ name: String, _ count: Int) -> String {
-        string("chat.target.more", name, count)
+        string("chat.target.more", name, Int64(count))
     }
 
     // MARK: Chat — scroll to latest (ChatView)
@@ -790,7 +790,7 @@ enum L10n {
 
     /// Banner: the tool-call limit was reached. `%lld` is the limit.
     static func chatTurnToolLimitReached(_ limit: Int) -> String {
-        string("chat.turn.tool_limit_reached", limit)
+        string("chat.turn.tool_limit_reached", Int64(limit))
     }
 
     /// Button: continue the conversation past the tool-call limit.
@@ -834,7 +834,7 @@ enum L10n {
 
     /// Collapsed summary for multiple tool calls. `%1$@` is the names, `%2$lld` the count.
     static func chatToolCallsCount(_ body: String, _ count: Int) -> String {
-        string("chat.tool.calls_count", body, count)
+        string("chat.tool.calls_count", body, Int64(count))
     }
 
     /// Label shown while a tool call is in progress.
@@ -854,7 +854,7 @@ enum L10n {
 
     /// Disclosure label: show the tool result. `%1$lld` lines, `%2$lld` chars.
     static func chatToolShowResult(_ lines: Int, _ chars: Int) -> String {
-        string("chat.tool.show_result", lines, chars)
+        string("chat.tool.show_result", Int64(lines), Int64(chars))
     }
 
     // MARK: Chat — thinking indicator (ChatView)
@@ -878,7 +878,7 @@ enum L10n {
 
     /// Tooltip prefix: empty response detected. `%lld` is the round.
     static func chatRecoveryPrefix(_ round: Int) -> String {
-        string("chat.recovery.prefix", round)
+        string("chat.recovery.prefix", Int64(round))
     }
 
     /// Recovery outcome: recovered to a final answer.
@@ -979,7 +979,7 @@ enum L10n {
 
     /// Indexing progress detail. `%1$lld` done, `%2$lld` total, `%3$lld` chunks, `%4$lld` percent.
     static func chatIndexingProgress(_ done: Int, _ total: Int, _ chunks: Int, _ percent: Int) -> String {
-        string("chat.indexing.progress", done, total, chunks, percent)
+        string("chat.indexing.progress", Int64(done), Int64(total), Int64(chunks), Int64(percent))
     }
 
     // MARK: Chat — inline approval panel (ChatView)
