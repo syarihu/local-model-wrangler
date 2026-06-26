@@ -739,7 +739,7 @@ private struct ServerCard: View, Equatable {
                     if isCloning {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("Clone", systemImage: "arrow.down.circle")
+                        Label(L10n.commonClone, systemImage: "arrow.down.circle")
                     }
                 }
                 .disabled(isCloning)
@@ -1175,7 +1175,7 @@ private struct ServerEditSheet: View {
                             if isPulling {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Label("Pull", systemImage: "arrow.down")
+                                Label(L10n.commonPull, systemImage: "arrow.down")
                             }
                         }
                         .disabled(isPulling)
@@ -1190,7 +1190,7 @@ private struct ServerEditSheet: View {
                             if isCloning {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Label("Clone", systemImage: "arrow.down.circle")
+                                Label(L10n.commonClone, systemImage: "arrow.down.circle")
                             }
                         }
                         .disabled(isCloning || repo.cloneStatus == .cloning)
@@ -1244,7 +1244,7 @@ private struct ServerEditSheet: View {
             header: Text(L10n.serverRepoMLXProxySettings),
             footer: Text(L10n.serverRepoMLXProxyFooter)
         ) {
-            Picker("Tool Mode", selection: Binding(
+            Picker(L10n.serverRepoProxyToolMode, selection: Binding(
                 get: { processManager.toolMode },
                 set: { processManager.setToolMode($0) }
             )) {
@@ -1254,7 +1254,7 @@ private struct ServerEditSheet: View {
             }
             .disabled(processManager.status != .stopped)
 
-            Toggle("Verbose Log", isOn: Binding(
+            Toggle(L10n.serverRepoProxyVerboseLog, isOn: Binding(
                 get: { processManager.verboseProxy },
                 set: { processManager.setVerboseProxy($0) }
             ))
@@ -2311,7 +2311,7 @@ private struct EmbeddingServerCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 if indexService.totalChunks > 0 {
-                    Text("\(indexService.totalChunks) chunks")
+                    Text(L10n.serverIndexChunksCount(indexService.totalChunks))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -2854,13 +2854,13 @@ private struct EmbeddingIndexSheet: View {
         .frame(width: 640, height: 480)
     }
 
-    /// Relative display like "3 seconds ago" / "5 minutes ago". Foundation's standard
-    /// RelativeDateTimeFormatter renders these in Japanese. Instances are fairly
-    /// expensive to create, so build one once and reuse it rather than newing it on
-    /// every body pass.
+    /// Relative display like "3 seconds ago" / "5 minutes ago". Follows the app's
+    /// active locale (`.autoupdatingCurrent`) so the wording matches the selected UI
+    /// language instead of being pinned to Japanese. Instances are fairly expensive to
+    /// create, so build one once and reuse it rather than newing it on every body pass.
     private static let relativeTimeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.locale = .autoupdatingCurrent
         formatter.unitsStyle = .full
         return formatter
     }()

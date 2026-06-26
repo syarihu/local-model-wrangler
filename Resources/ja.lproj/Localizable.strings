@@ -20,6 +20,8 @@
 "common.stop" = "停止";
 "common.retry" = "リトライ";
 "common.download" = "ダウンロード";
+"common.clone" = "クローン";
+"common.pull" = "プル";
 "common.browse" = "参照…";
 "common.path" = "パス";
 "common.placeholder.unset" = "未設定";
@@ -338,6 +340,8 @@
 "server.repo.section_server_status" = "サーバー状態";
 "server.repo.mlx_proxy_settings" = "MLX Proxy 設定";
 "server.repo.mlx_proxy_footer" = "Proxy 有効化はダッシュボードのカードから切り替えできます。MLXモデル起動時に自動で立ち上がります。";
+"server.repo.proxy_tool_mode" = "ツールモード";
+"server.repo.proxy_verbose_log" = "詳細ログ";
 "server.repo.section_server_config" = "サーバー設定";
 "server.repo.field_start_command" = "起動コマンド";
 "server.repo.field_working_directory" = "作業ディレクトリ (省略可)";
@@ -370,7 +374,7 @@
 
 /* MARK: Server management — external MCP card */
 "server.mcp.disabled" = "無効";
-"server.mcp.connected" = "接続中 · %lld tools";
+"server.mcp.connected" = "接続中 · %lld ツール";
 "server.mcp.connection_error" = "接続エラー";
 "server.mcp.not_connected" = "未接続";
 "server.mcp.delete_confirm_title" = "外部 MCP を削除しますか？";
@@ -446,7 +450,8 @@
 
 /* MARK: Server management — index management sheet */
 "server.index.title" = "意味検索インデックス";
-"server.index.summary" = "%1$lld chunks · %2$lld 対象";
+"server.index.summary" = "%1$lld チャンク · %2$lld 対象";
+"server.index.chunks_count" = "%lld チャンク";
 "server.index.reindexing" = "差分再インデックス中: %@";
 "server.index.files_count" = "%1$lld/%2$lld ファイル";
 "server.index.last_diff" = "最終差分: %1$@ · %2$lld ファイル";

@@ -684,6 +684,16 @@ enum L10n {
         string("common.download")
     }
 
+    /// Button: clone a repository.
+    static var commonClone: String {
+        string("common.clone")
+    }
+
+    /// Button: pull (git) a repository.
+    static var commonPull: String {
+        string("common.pull")
+    }
+
     // MARK: Chat — session list & empty state (ChatView)
 
     /// Button: start a new chat session.
@@ -1419,6 +1429,16 @@ enum L10n {
         string("server.repo.mlx_proxy_footer")
     }
 
+    /// Picker label: MLX proxy tool mode.
+    static var serverRepoProxyToolMode: String {
+        string("server.repo.proxy_tool_mode")
+    }
+
+    /// Toggle label: MLX proxy verbose logging.
+    static var serverRepoProxyVerboseLog: String {
+        string("server.repo.proxy_verbose_log")
+    }
+
     /// Section: server settings.
     static var serverRepoSectionServerConfig: String {
         string("server.repo.section_server_config")
@@ -1856,6 +1876,11 @@ enum L10n {
     /// Subtitle: chunk + target counts. `%1$lld` chunks, `%2$lld` targets.
     static func serverIndexSummary(_ chunks: Int, _ targets: Int) -> String {
         string("server.index.summary", Int64(chunks), Int64(targets))
+    }
+
+    /// Caption: total chunk count. `%lld` is the chunk count.
+    static func serverIndexChunksCount(_ chunks: Int) -> String {
+        string("server.index.chunks_count", Int64(chunks))
     }
 
     /// Status: incremental reindexing. `%@` is the target name.
