@@ -99,6 +99,7 @@
 "status.error" = "エラー";
 
 /* MARK: General settings (GeneralSettingsView) */
+"settings.window.title" = "Local Model Wrangler 設定";
 "settings.section.base_dir" = "ベースディレクトリ";
 "settings.section.tool_paths" = "ツールパス";
 "settings.section.menu_bar" = "メニューバー表示";

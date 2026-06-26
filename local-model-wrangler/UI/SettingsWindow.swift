@@ -42,7 +42,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Local Model Wrangler 設定"
+        win.title = L10n.settingsWindowTitle
         win.minSize = NSSize(width: 800, height: 550)
         win.center()
         win.contentView = hostingView
@@ -64,7 +64,7 @@ class SettingsWindow: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Local Model Wrangler 設定"
+        win.title = L10n.settingsWindowTitle
         win.minSize = NSSize(width: 800, height: 550)
         win.center()
         win.contentView = hostingView

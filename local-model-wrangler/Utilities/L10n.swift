@@ -422,6 +422,11 @@ enum L10n {
 
     // MARK: General settings — sections (GeneralSettingsView)
 
+    /// Window title for the settings window (NSWindow.title; not auto-localized).
+    static var settingsWindowTitle: String {
+        string("settings.window.title")
+    }
+
     /// Section header: base directory.
     static var settingsSectionBaseDir: String {
         string("settings.section.base_dir")
