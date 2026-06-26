@@ -166,12 +166,12 @@ class AppSettingsService: ObservableObject {
         // `reloadBenchSlugFromDisk` is also a no-op on parse failure, so we need to
         // rescue it here.
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            lastError = "settings.yaml の読み込み失敗 (bench_slug 書き込み中止)"
+            lastError = L10n.settingsErrorBenchSlugReadFailed
             settings.benchSlug = nil
             return false
         }
         guard var fresh = try? YAMLDecoder().decode(AppSettings.self, from: content) else {
-            lastError = "settings.yaml の parse 失敗 (bench_slug 書き込み中止)"
+            lastError = L10n.settingsErrorBenchSlugParseFailed
             settings.benchSlug = nil
             return false
         }
@@ -190,7 +190,7 @@ class AppSettingsService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "settings.yaml への bench_slug 書き込み失敗: \(error.localizedDescription)"
+            lastError = L10n.settingsErrorBenchSlugWriteFailed(error.localizedDescription)
             // Fall to the safe side in memory on write failure too. Prevents a
             // stale benchSlug from mis-tagging subsequent stream_rounds.
             settings.benchSlug = nil
@@ -205,7 +205,7 @@ class AppSettingsService: ObservableObject {
             settings = try decoder.decode(AppSettings.self, from: content)
             lastError = nil
         } catch {
-            lastError = "設定の読み込みに失敗: \(error.localizedDescription)"
+            lastError = L10n.settingsErrorLoadFailed(error.localizedDescription)
             settings = .default
         }
     }
@@ -229,7 +229,7 @@ class AppSettingsService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "設定の保存に失敗: \(error.localizedDescription)"
+            lastError = L10n.settingsErrorSaveFailed(error.localizedDescription)
             return false
         }
     }

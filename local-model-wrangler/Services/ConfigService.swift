@@ -48,7 +48,7 @@ class ConfigService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "設定ファイルの読み込みに失敗しました: \(error.localizedDescription)"
+            lastError = L10n.configErrorLoadFailed(error.localizedDescription)
             return false
         }
     }
@@ -117,7 +117,7 @@ class ConfigService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "設定ファイルの保存に失敗しました: \(error.localizedDescription)"
+            lastError = L10n.configErrorSaveFailed(error.localizedDescription)
             return false
         }
     }

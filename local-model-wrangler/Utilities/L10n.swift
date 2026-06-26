@@ -570,4 +570,43 @@ enum L10n {
     static var commonPath: String {
         string("common.path")
     }
+
+    // MARK: Service-layer errors surfaced in the UI (ConfigService.lastError)
+
+    /// Error: loading the config file failed. `%@` is the system error detail.
+    static func configErrorLoadFailed(_ detail: String) -> String {
+        string("config.error.load_failed", detail)
+    }
+
+    /// Error: saving the config file failed. `%@` is the system error detail.
+    static func configErrorSaveFailed(_ detail: String) -> String {
+        string("config.error.save_failed", detail)
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (AppSettingsService.lastError)
+
+    /// Error: reading settings.yaml failed while writing bench_slug.
+    static var settingsErrorBenchSlugReadFailed: String {
+        string("settings.error.bench_slug_read_failed")
+    }
+
+    /// Error: parsing settings.yaml failed while writing bench_slug.
+    static var settingsErrorBenchSlugParseFailed: String {
+        string("settings.error.bench_slug_parse_failed")
+    }
+
+    /// Error: writing bench_slug to settings.yaml failed. `%@` is the system error detail.
+    static func settingsErrorBenchSlugWriteFailed(_ detail: String) -> String {
+        string("settings.error.bench_slug_write_failed", detail)
+    }
+
+    /// Error: loading settings failed. `%@` is the system error detail.
+    static func settingsErrorLoadFailed(_ detail: String) -> String {
+        string("settings.error.load_failed", detail)
+    }
+
+    /// Error: saving settings failed. `%@` is the system error detail.
+    static func settingsErrorSaveFailed(_ detail: String) -> String {
+        string("settings.error.save_failed", detail)
+    }
 }

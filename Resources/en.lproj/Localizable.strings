@@ -127,3 +127,14 @@
 "settings.web_search.error_invalid_model" = "The Gemini model name '%@' contains disallowed characters (alphanumerics, hyphens, periods, and underscores only, up to 64 characters).";
 "settings.web_search.error_keychain_save" = "Failed to save the Gemini API key to the Keychain.";
 "settings.web_search.error_keychain_delete" = "Failed to delete the Gemini API key from the Keychain.";
+
+/* MARK: Service-layer errors surfaced in the UI (ConfigService.lastError) */
+"config.error.load_failed" = "Failed to load the config file: %@";
+"config.error.save_failed" = "Failed to save the config file: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (AppSettingsService.lastError) */
+"settings.error.bench_slug_read_failed" = "Failed to read settings.yaml (aborted writing bench_slug).";
+"settings.error.bench_slug_parse_failed" = "Failed to parse settings.yaml (aborted writing bench_slug).";
+"settings.error.bench_slug_write_failed" = "Failed to write bench_slug to settings.yaml: %@";
+"settings.error.load_failed" = "Failed to load settings: %@";
+"settings.error.save_failed" = "Failed to save settings: %@";
