@@ -23,7 +23,7 @@ struct SettingsFormView: View {
                     configService: configService
                 )
                 .tabItem {
-                    Label("サーバー管理", systemImage: "server.rack")
+                    Label(L10n.settingsTabServer, systemImage: "server.rack")
                 }
                 .tag(SettingsTab.server)
 
@@ -33,13 +33,13 @@ struct SettingsFormView: View {
                     configService: configService
                 )
                 .tabItem {
-                    Label("チャット", systemImage: "bubble.left.and.bubble.right")
+                    Label(L10n.settingsTabChat, systemImage: "bubble.left.and.bubble.right")
                 }
                 .tag(SettingsTab.chat)
 
                 modelSettingsContent
                     .tabItem {
-                        Label("モデル設定", systemImage: "cpu")
+                        Label(L10n.settingsTabModel, systemImage: "cpu")
                     }
                     .tag(SettingsTab.model)
             }
@@ -67,7 +67,7 @@ struct SettingsFormView: View {
                         Label(model.name, systemImage: "cpu")
                         if isSelected {
                             Spacer()
-                            Text("使用中")
+                            Text(L10n.modelListInUse)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                             Image(systemName: "checkmark")
@@ -77,15 +77,15 @@ struct SettingsFormView: View {
                     }
                     .tag(key)
                     .contextMenu {
-                        Button("複製") {
+                        Button(L10n.commonDuplicate) {
                             if let newID = configService.duplicateModel(id: key) {
                                 selectedModelID = newID
                             } else {
-                                crudErrorMessage = configService.lastError ?? "モデルの複製に失敗しました。"
+                                crudErrorMessage = configService.lastError ?? L10n.modelErrorDuplicateFailed
                             }
                         }
                         Divider()
-                        Button("削除", role: .destructive) {
+                        Button(L10n.commonDelete, role: .destructive) {
                             selectedModelID = key
                             showDeleteModelConfirm = true
                         }
@@ -101,20 +101,20 @@ struct SettingsFormView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .help("モデルを追加")
+                    .help(L10n.modelActionAddHelp)
 
                     Button {
                         guard let id = selectedModelID else { return }
                         if let newID = configService.duplicateModel(id: id) {
                             selectedModelID = newID
                         } else {
-                            crudErrorMessage = configService.lastError ?? "モデルの複製に失敗しました。"
+                            crudErrorMessage = configService.lastError ?? L10n.modelErrorDuplicateFailed
                         }
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
                     .disabled(selectedModelID == nil)
-                    .help("モデルを複製")
+                    .help(L10n.modelActionDuplicateHelp)
 
                     Button {
                         showDeleteModelConfirm = true
@@ -122,7 +122,7 @@ struct SettingsFormView: View {
                         Image(systemName: "minus")
                     }
                     .disabled(selectedModelID == nil)
-                    .help("モデルを削除")
+                    .help(L10n.modelActionDeleteHelp)
 
                     Spacer()
 
@@ -132,7 +132,7 @@ struct SettingsFormView: View {
                     } label: {
                         Image(systemName: "folder")
                     }
-                    .help("モデル保存フォルダを開く")
+                    .help(L10n.modelActionOpenFolderHelp)
                 }
                 .padding(8)
             }
@@ -141,23 +141,23 @@ struct SettingsFormView: View {
             .sheet(isPresented: $showAddModelSheet) {
                 AddModelSheet(configService: configService, selectedModelID: $selectedModelID, isPresented: $showAddModelSheet)
             }
-            .alert("モデルを削除しますか？", isPresented: $showDeleteModelConfirm) {
-                Button("キャンセル", role: .cancel) {}
-                Button("削除", role: .destructive) {
+            .alert(L10n.modelDeleteConfirmTitle, isPresented: $showDeleteModelConfirm) {
+                Button(L10n.commonCancel, role: .cancel) {}
+                Button(L10n.commonDelete, role: .destructive) {
                     if let id = selectedModelID {
                         if configService.deleteModel(id: id) {
                             selectedModelID = configService.displayOrderedModelIDs().first
                         } else {
-                            crudErrorMessage = configService.lastError ?? "モデルの削除に失敗しました。"
+                            crudErrorMessage = configService.lastError ?? L10n.modelErrorDeleteFailed
                         }
                     }
                 }
             } message: {
                 if let id = selectedModelID, let model = configService.config.models[id] {
-                    Text("「\(model.name)」を削除します。この操作は元に戻せません。")
+                    Text(L10n.modelDeleteConfirmMessage(model.name))
                 }
             }
-            .alert("エラー", isPresented: Binding(
+            .alert(L10n.commonError, isPresented: Binding(
                 get: { crudErrorMessage != nil },
                 set: { if !$0 { crudErrorMessage = nil } }
             )) {
@@ -179,7 +179,7 @@ struct SettingsFormView: View {
                 .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
             } else {
-                ContentUnavailableView("モデルを選択", systemImage: "cpu", description: Text("一覧からモデルを選択してください"))
+                ContentUnavailableView(L10n.modelEmptyTitle, systemImage: "cpu", description: Text(L10n.modelEmptyDescription))
                     .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
             }
@@ -301,9 +301,9 @@ private struct ModelEditForm: View {
 
     var body: some View {
         Form {
-            Section("モデルの場所") {
+            Section(L10n.modelSectionLocation) {
                 HStack {
-                    TextField("モデルパス", text: optionalStringBinding($editModelPath))
+                    TextField(L10n.modelFieldPath, text: optionalStringBinding($editModelPath))
                         .font(.system(.body, design: .monospaced))
                     Button {
                         let panel = NSOpenPanel()
@@ -327,11 +327,11 @@ private struct ModelEditForm: View {
                     }
                     .buttonStyle(.borderless)
                 }
-                TextField("HuggingFace リポジトリ", text: optionalStringBinding($editHfRepo))
+                TextField(L10n.modelFieldHFRepo, text: optionalStringBinding($editHfRepo))
                     .font(.system(.body, design: .monospaced))
 
                 if !isMLX {
-                    TextField("チャットテンプレート (chat_template_file)", text: optionalStringBinding($editChatTemplateFile))
+                    TextField(L10n.modelFieldChatTemplateFile, text: optionalStringBinding($editChatTemplateFile))
                         .font(.system(.body, design: .monospaced))
                 }
 
@@ -341,7 +341,7 @@ private struct ModelEditForm: View {
                         Button {
                             openModelInFinder()
                         } label: {
-                            Label("Finder で開く", systemImage: "folder")
+                            Label(L10n.modelActionOpenInFinder, systemImage: "folder")
                         }
                     }
                 }
@@ -375,24 +375,24 @@ private struct ModelEditForm: View {
             }
 
             if !isMLX {
-                Section("コンテキスト・バッチ") {
-                    LabeledContent("コンテキストサイズ (ctx_size)") {
+                Section(L10n.modelSectionContextBatch) {
+                    LabeledContent(L10n.modelFieldCtxSize) {
                         HStack {
                             IntTextField(value: $editCtxSize)
                                 .frame(width: 90)
                             Stepper("", value: $editCtxSize, in: 128 ... 524_288, step: 1024)
                         }
                     }
-                    LabeledContent("バッチサイズ (batch_size)") {
-                        OptionalIntField(value: $editBatchSize, placeholder: "デフォルト")
+                    LabeledContent(L10n.modelFieldBatchSize) {
+                        OptionalIntField(value: $editBatchSize, placeholder: L10n.commonPlaceholderDefault)
                             .frame(width: 110)
                     }
-                    LabeledContent("uバッチサイズ (ubatch_size)") {
-                        OptionalIntField(value: $editUbatchSize, placeholder: "batch と同じ")
+                    LabeledContent(L10n.modelFieldUbatchSize) {
+                        OptionalIntField(value: $editUbatchSize, placeholder: L10n.modelPlaceholderSameAsBatch)
                             .frame(width: 110)
                     }
                     LabeledContent("ctx_checkpoints") {
-                        OptionalIntField(value: $editCtxCheckpoints, placeholder: "未設定")
+                        OptionalIntField(value: $editCtxCheckpoints, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 110)
                     }
                     LabeledContent("num_parallel") {
@@ -403,12 +403,12 @@ private struct ModelEditForm: View {
                         OptionalIntField(value: $editCacheRam, placeholder: "8192")
                             .frame(width: 110)
                     }
-                    Text("プロンプトキャッシュ(checkpoint)のRAM上限。長セッションでcheckpointがevictされ全再prefill(TTFTスパイク)が起きる場合、空きメモリに応じて増やす。")
+                    Text(L10n.modelCacheRamNote)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
 
-                Section("KV キャッシュ") {
+                Section(L10n.modelSectionKVCache) {
                     LabeledContent("ctk") {
                         KVQuantPicker(value: $editCtk).frame(maxWidth: 200)
                     }
@@ -418,8 +418,8 @@ private struct ModelEditForm: View {
                     Toggle("Flash Attention (flash_attn)", isOn: $editFlashAttn)
                 }
 
-                Section("サーバー挙動") {
-                    LabeledContent("GPU レイヤー (ngl)") {
+                Section(L10n.modelSectionServerBehavior) {
+                    LabeledContent(L10n.modelFieldNgl) {
                         HStack {
                             IntTextField(value: $editNgl)
                                 .frame(width: 50)
@@ -436,7 +436,7 @@ private struct ModelEditForm: View {
             }
 
             if !isMLX {
-                Section("投機的デコーディング (MTP)") {
+                Section(L10n.modelSectionSpeculative) {
                     LabeledContent("no_mmproj") {
                         TriStateBoolPicker(value: $editNoMmproj).frame(maxWidth: 220)
                     }
@@ -444,64 +444,64 @@ private struct ModelEditForm: View {
                         TriStateBoolPicker(value: $editSpecDefault).frame(maxWidth: 220)
                     }
                     LabeledContent("spec_draft_n_max") {
-                        OptionalIntField(value: $editSpecDraftNMax, placeholder: "未設定")
+                        OptionalIntField(value: $editSpecDraftNMax, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 110)
                     }
                     LabeledContent("spec_draft_p_min") {
                         OptionalDoubleField(value: $editSpecDraftPMin, placeholder: "0.75")
                             .frame(width: 110)
                     }
-                    Text("spec_draft_n_max を設定すると --spec-type draft-mtp が自動で付与されます。")
+                    Text(L10n.modelSpecDraftNote)
                         .font(.caption)
                         .foregroundColor(.secondary)
                     LabeledContent("spec_ngram_mod_n_match") {
-                        OptionalIntField(value: $editSpecNgramModNMatch, placeholder: "未設定")
+                        OptionalIntField(value: $editSpecNgramModNMatch, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 110)
                     }
                     LabeledContent("spec_ngram_mod_n_min") {
-                        OptionalIntField(value: $editSpecNgramModNMin, placeholder: "未設定")
+                        OptionalIntField(value: $editSpecNgramModNMin, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 110)
                     }
                     LabeledContent("spec_ngram_mod_n_max") {
-                        OptionalIntField(value: $editSpecNgramModNMax, placeholder: "未設定")
+                        OptionalIntField(value: $editSpecNgramModNMax, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 110)
                     }
-                    Text("ngram_mod 系パラメータを 1 つでも設定すると --spec-type ngram-mod が付与されます。")
+                    Text(L10n.modelSpecNgramNote)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             }
 
-            Section("サンプラー") {
+            Section(L10n.modelSectionSampler) {
                 LabeledContent("temperature") {
-                    OptionalDoubleField(value: $editTemp, placeholder: "未設定")
+                    OptionalDoubleField(value: $editTemp, placeholder: L10n.commonPlaceholderUnset)
                         .frame(width: 90)
                 }
                 LabeledContent("top_p") {
-                    OptionalDoubleField(value: $editTopP, placeholder: "未設定")
+                    OptionalDoubleField(value: $editTopP, placeholder: L10n.commonPlaceholderUnset)
                         .frame(width: 90)
                 }
                 LabeledContent("top_k") {
-                    OptionalIntField(value: $editTopK, placeholder: "未設定")
+                    OptionalIntField(value: $editTopK, placeholder: L10n.commonPlaceholderUnset)
                         .frame(width: 90)
                 }
                 LabeledContent("min_p") {
-                    OptionalDoubleField(value: $editMinP, placeholder: "未設定")
+                    OptionalDoubleField(value: $editMinP, placeholder: L10n.commonPlaceholderUnset)
                         .frame(width: 90)
                 }
                 if !isMLX {
                     LabeledContent("presence_penalty") {
-                        OptionalDoubleField(value: $editPresencePenalty, placeholder: "未設定")
+                        OptionalDoubleField(value: $editPresencePenalty, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 90)
                     }
                     LabeledContent("repeat_penalty") {
-                        OptionalDoubleField(value: $editRepeatPenalty, placeholder: "未設定")
+                        OptionalDoubleField(value: $editRepeatPenalty, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 90)
                     }
                 }
                 if isMLX {
                     LabeledContent("max_tokens") {
-                        OptionalIntField(value: $editMaxTokens, placeholder: "未設定")
+                        OptionalIntField(value: $editMaxTokens, placeholder: L10n.commonPlaceholderUnset)
                             .frame(width: 110)
                     }
                 }
@@ -509,7 +509,7 @@ private struct ModelEditForm: View {
 
             if !isMLX {
                 Section("logit_bias") {
-                    Text("1 行に 1 エントリ (例: \"1234+1.0\")")
+                    Text(L10n.modelLogitBiasNote)
                         .font(.caption)
                         .foregroundColor(.secondary)
                     TextEditor(text: $editLogitBias)
@@ -518,7 +518,7 @@ private struct ModelEditForm: View {
                 }
             }
 
-            Section("プレビュー") {
+            Section(L10n.modelSectionPreview) {
                 Text(buildPreviewCommand())
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
@@ -539,8 +539,8 @@ private struct ModelEditForm: View {
             Section {
                 HStack {
                     Spacer()
-                    Button("リセット") { loadModel() }
-                    Button("保存") { saveEdit() }
+                    Button(L10n.commonReset) { loadModel() }
+                    Button(L10n.commonSave) { saveEdit() }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                 }
@@ -606,11 +606,11 @@ private struct ModelEditForm: View {
         let trimmedNewID = editID.trimmingCharacters(in: .whitespaces)
 
         if trimmedNewID.isEmpty {
-            saveErrorMessage = "ID を空にはできません。"
+            saveErrorMessage = L10n.modelErrorIDEmpty
             return
         }
         if trimmedNewID != modelID, configService.config.models[trimmedNewID] != nil {
-            saveErrorMessage = "ID 「\(trimmedNewID)」は既に存在します。"
+            saveErrorMessage = L10n.modelErrorIDExists(trimmedNewID)
             return
         }
 
@@ -620,7 +620,7 @@ private struct ModelEditForm: View {
         // selection, save, and rollback are maintained atomically — a rename keeps
         // the model's position in the order instead of dropping it to the end.
         if !configService.updateModel(oldID: modelID, newID: trimmedNewID, model: updated) {
-            saveErrorMessage = configService.lastError ?? "保存に失敗しました。"
+            saveErrorMessage = configService.lastError ?? L10n.modelErrorSaveFailed
             return
         }
 
@@ -731,7 +731,7 @@ struct DoubleTextField: View {
 
 struct OptionalIntField: View {
     @Binding var value: Int?
-    var placeholder: String = "未設定"
+    var placeholder: String = L10n.commonPlaceholderUnset
 
     var body: some View {
         // In a macOS Form, the title of `TextField(title:text:)` lingers as a
@@ -755,7 +755,7 @@ struct OptionalIntField: View {
 
 struct OptionalDoubleField: View {
     @Binding var value: Double?
-    var placeholder: String = "未設定"
+    var placeholder: String = L10n.commonPlaceholderUnset
 
     var body: some View {
         TextField("", text: Binding(
@@ -806,9 +806,9 @@ struct TriStateBoolPicker: View {
                 }
             }
         )) {
-            Text("未設定").tag(Self.unsetTag)
-            Text("ON").tag(Self.onTag)
-            Text("OFF").tag(Self.offTag)
+            Text(L10n.commonPlaceholderUnset).tag(Self.unsetTag)
+            Text(verbatim: "ON").tag(Self.onTag)
+            Text(verbatim: "OFF").tag(Self.offTag)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
@@ -828,7 +828,7 @@ struct KVQuantPicker: View {
                 value = newValue == Self.unsetTag ? nil : newValue
             }
         )) {
-            Text("未設定").tag(Self.unsetTag)
+            Text(L10n.commonPlaceholderUnset).tag(Self.unsetTag)
             ForEach(Self.options, id: \.self) { opt in
                 Text(opt).tag(opt)
             }
@@ -854,14 +854,14 @@ private struct AddModelSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("モデルを追加")
+            Text(L10n.modelAddTitle)
                 .font(.headline)
 
             Form {
-                TextField("ID (一意な識別子)", text: $modelID)
-                TextField("表示名", text: $modelName)
-                TextField("モデルパス", text: $modelPath)
-                Picker("バックエンド", selection: $backend) {
+                TextField(L10n.modelFieldID, text: $modelID)
+                TextField(L10n.modelFieldName, text: $modelName)
+                TextField(L10n.modelFieldPath, text: $modelPath)
+                Picker(L10n.modelFieldBackend, selection: $backend) {
                     ForEach(backendOptions, id: \.self) { opt in
                         Text(opt).tag(opt)
                     }
@@ -876,13 +876,13 @@ private struct AddModelSheet: View {
             }
 
             HStack {
-                Button("キャンセル") { isPresented = false }
+                Button(L10n.commonCancel) { isPresented = false }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("追加") {
+                Button(L10n.commonAdd) {
                     let trimmedID = modelID.trimmingCharacters(in: .whitespaces)
                     if configService.config.models[trimmedID] != nil {
-                        errorMessage = "ID 「\(trimmedID)」は既に存在します。"
+                        errorMessage = L10n.modelErrorIDExists(trimmedID)
                         return
                     }
                     let config = ModelConfig(
@@ -897,7 +897,7 @@ private struct AddModelSheet: View {
                     } else {
                         // ConfigService.addModel already rolled back config.models on failure.
                         // Keep the sheet open and only update the error display.
-                        errorMessage = configService.lastError ?? "モデルの追加に失敗しました。"
+                        errorMessage = configService.lastError ?? L10n.modelErrorAddFailed
                     }
                 }
                 .keyboardShortcut(.defaultAction)

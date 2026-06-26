@@ -4,6 +4,22 @@
 
 "app.name" = "Local Model Wrangler";
 
+/* MARK: Common — reusable labels */
+"common.cancel" = "キャンセル";
+"common.delete" = "削除";
+"common.duplicate" = "複製";
+"common.save" = "保存";
+"common.reset" = "リセット";
+"common.add" = "追加";
+"common.error" = "エラー";
+"common.placeholder.unset" = "未設定";
+"common.placeholder.default" = "デフォルト";
+
+/* MARK: Settings tabs (SettingsFormView) */
+"settings.tab.server" = "サーバー管理";
+"settings.tab.chat" = "チャット";
+"settings.tab.model" = "モデル設定";
+
 /* MARK: Model settings — basic section (SettingsFormView) */
 "model.section.basic" = "基本設定";
 "model.field.id" = "ID (一意な識別子)";
@@ -11,3 +27,45 @@
 "model.field.alias" = "エイリアス";
 "model.field.backend" = "バックエンド";
 "model.backend.switch_note" = "バックエンドを切り替えると、もう一方で使うフィールドは非表示になりますが値は YAML に保持されます。";
+
+/* MARK: Model list & CRUD (SettingsFormView) */
+"model.list.in_use" = "使用中";
+"model.action.add.help" = "モデルを追加";
+"model.action.duplicate.help" = "モデルを複製";
+"model.action.delete.help" = "モデルを削除";
+"model.action.open_folder.help" = "モデル保存フォルダを開く";
+"model.action.open_in_finder" = "Finder で開く";
+"model.delete.confirm_title" = "モデルを削除しますか？";
+"model.delete.confirm_message" = "「%@」を削除します。この操作は元に戻せません。";
+"model.empty.title" = "モデルを選択";
+"model.empty.description" = "一覧からモデルを選択してください";
+"model.error.duplicate_failed" = "モデルの複製に失敗しました。";
+"model.error.delete_failed" = "モデルの削除に失敗しました。";
+"model.error.add_failed" = "モデルの追加に失敗しました。";
+"model.error.id_empty" = "ID を空にはできません。";
+"model.error.id_exists" = "ID 「%@」は既に存在します。";
+"model.error.save_failed" = "保存に失敗しました。";
+
+/* MARK: Model edit form — sections & fields (SettingsFormView) */
+"model.section.location" = "モデルの場所";
+"model.section.context_batch" = "コンテキスト・バッチ";
+"model.section.kv_cache" = "KV キャッシュ";
+"model.section.server_behavior" = "サーバー挙動";
+"model.section.speculative" = "投機的デコーディング (MTP)";
+"model.section.sampler" = "サンプラー";
+"model.section.preview" = "プレビュー";
+"model.field.path" = "モデルパス";
+"model.field.hf_repo" = "HuggingFace リポジトリ";
+"model.field.chat_template_file" = "チャットテンプレート (chat_template_file)";
+"model.field.ctx_size" = "コンテキストサイズ (ctx_size)";
+"model.field.batch_size" = "バッチサイズ (batch_size)";
+"model.field.ubatch_size" = "uバッチサイズ (ubatch_size)";
+"model.field.ngl" = "GPU レイヤー (ngl)";
+"model.placeholder.same_as_batch" = "batch と同じ";
+"model.cache_ram.note" = "プロンプトキャッシュ(checkpoint)のRAM上限。長セッションでcheckpointがevictされ全再prefill(TTFTスパイク)が起きる場合、空きメモリに応じて増やす。";
+"model.spec_draft.note" = "spec_draft_n_max を設定すると --spec-type draft-mtp が自動で付与されます。";
+"model.spec_ngram.note" = "ngram_mod 系パラメータを 1 つでも設定すると --spec-type ngram-mod が付与されます。";
+"model.logit_bias.note" = "1 行に 1 エントリ (例: \"1234+1.0\")";
+
+/* MARK: Add model sheet (SettingsFormView) */
+"model.add.title" = "モデルを追加";

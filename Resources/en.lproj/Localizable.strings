@@ -5,6 +5,22 @@
 
 "app.name" = "Local Model Wrangler";
 
+/* MARK: Common — reusable labels */
+"common.cancel" = "Cancel";
+"common.delete" = "Delete";
+"common.duplicate" = "Duplicate";
+"common.save" = "Save";
+"common.reset" = "Reset";
+"common.add" = "Add";
+"common.error" = "Error";
+"common.placeholder.unset" = "Unset";
+"common.placeholder.default" = "Default";
+
+/* MARK: Settings tabs (SettingsFormView) */
+"settings.tab.server" = "Servers";
+"settings.tab.chat" = "Chat";
+"settings.tab.model" = "Models";
+
 /* MARK: Model settings — basic section (SettingsFormView) */
 "model.section.basic" = "Basic";
 "model.field.id" = "ID (unique identifier)";
@@ -12,3 +28,45 @@
 "model.field.alias" = "Alias";
 "model.field.backend" = "Backend";
 "model.backend.switch_note" = "Switching the backend hides the fields used by the other one, but their values are kept in the YAML.";
+
+/* MARK: Model list & CRUD (SettingsFormView) */
+"model.list.in_use" = "In use";
+"model.action.add.help" = "Add a model";
+"model.action.duplicate.help" = "Duplicate the model";
+"model.action.delete.help" = "Delete the model";
+"model.action.open_folder.help" = "Open the models folder";
+"model.action.open_in_finder" = "Open in Finder";
+"model.delete.confirm_title" = "Delete this model?";
+"model.delete.confirm_message" = "“%@” will be deleted. This action cannot be undone.";
+"model.empty.title" = "Select a model";
+"model.empty.description" = "Select a model from the list.";
+"model.error.duplicate_failed" = "Failed to duplicate the model.";
+"model.error.delete_failed" = "Failed to delete the model.";
+"model.error.add_failed" = "Failed to add the model.";
+"model.error.id_empty" = "ID cannot be empty.";
+"model.error.id_exists" = "ID “%@” already exists.";
+"model.error.save_failed" = "Failed to save.";
+
+/* MARK: Model edit form — sections & fields (SettingsFormView) */
+"model.section.location" = "Location";
+"model.section.context_batch" = "Context & Batch";
+"model.section.kv_cache" = "KV Cache";
+"model.section.server_behavior" = "Server Behavior";
+"model.section.speculative" = "Speculative Decoding (MTP)";
+"model.section.sampler" = "Sampler";
+"model.section.preview" = "Preview";
+"model.field.path" = "Model Path";
+"model.field.hf_repo" = "HuggingFace Repository";
+"model.field.chat_template_file" = "Chat Template (chat_template_file)";
+"model.field.ctx_size" = "Context Size (ctx_size)";
+"model.field.batch_size" = "Batch Size (batch_size)";
+"model.field.ubatch_size" = "Micro-batch Size (ubatch_size)";
+"model.field.ngl" = "GPU Layers (ngl)";
+"model.placeholder.same_as_batch" = "Same as batch";
+"model.cache_ram.note" = "RAM limit for the prompt cache (checkpoints). If checkpoints are evicted during long sessions and trigger a full re-prefill (TTFT spike), raise it according to your free memory.";
+"model.spec_draft.note" = "Setting spec_draft_n_max automatically adds --spec-type draft-mtp.";
+"model.spec_ngram.note" = "Setting any of the ngram_mod parameters adds --spec-type ngram-mod.";
+"model.logit_bias.note" = "One entry per line (e.g. \"1234+1.0\").";
+
+/* MARK: Add model sheet (SettingsFormView) */
+"model.add.title" = "Add Model";
