@@ -1,6 +1,7 @@
 import Combine
 import CryptoKit
 import Foundation
+import NaturalLanguage
 
 @MainActor
 class ChatService: ObservableObject {
@@ -448,13 +449,30 @@ class ChatService: ObservableObject {
         // If the input is too long the summarization cost balloons, so pass only
         // the beginning.
         let snippet = String(userMessage.prefix(800))
-        let systemPrompt = """
-        あなたはチャットセッションのタイトル生成器です。
-        ユーザーの最初の依頼内容から、最大20文字の簡潔な日本語タイトルを 1 行だけ返してください。
-        - 記号・絵文字・かぎ括弧・前置き・末尾の句読点は付けない
-        - 体言止めで、依頼の主題が分かるようにする
-        - 出力はタイトル本体のみ
-        """
+        // Generate the title in the same language the user wrote in, matching the
+        // chat reply-language policy. Detect from the request text; the Japanese
+        // branch keeps the prompt tuned on-device for the 4B title model, and
+        // anything else falls back to a concise English prompt.
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(snippet)
+        let systemPrompt: String
+        if recognizer.dominantLanguage == .japanese {
+            systemPrompt = """
+            あなたはチャットセッションのタイトル生成器です。
+            ユーザーの最初の依頼内容から、最大20文字の簡潔な日本語タイトルを 1 行だけ返してください。
+            - 記号・絵文字・かぎ括弧・前置き・末尾の句読点は付けない
+            - 体言止めで、依頼の主題が分かるようにする
+            - 出力はタイトル本体のみ
+            """
+        } else {
+            systemPrompt = """
+            You are a chat session title generator.
+            From the user's first request, return a single concise English title of at most 5 words on one line.
+            - No symbols, emoji, quotes, preamble, or trailing punctuation
+            - Use a short noun phrase that conveys the topic of the request
+            - Output only the title text
+            """
+        }
         let body: [String: Any] = [
             "max_tokens": 40,
             "messages": [
@@ -544,7 +562,10 @@ class ChatService: ObservableObject {
         // prefix match, or in multi-line output.
         let promptLeakageMarkers = [
             "タイトル生成器",
-            "簡潔な日本語タイトル"
+            "簡潔な日本語タイトル",
+            // English-prompt equivalents (the title prompt now has an English variant).
+            "title generator",
+            "concise English title"
         ]
         for marker in promptLeakageMarkers where trimmedRaw.contains(marker) {
             let isLeakage = trimmedRaw == marker
@@ -657,7 +678,11 @@ class ChatService: ObservableObject {
             )
         }
 
-        lines.append("Reply to the user concisely in Japanese.")
+        // Reply in whatever language the user writes in, instead of a fixed
+        // language. This is a static instruction (it doesn't depend on the actual
+        // message), so it stays identical across turns/sessions and never perturbs
+        // the prompt-cache prefix.
+        lines.append("Reply to the user concisely, in the same language the user writes in.")
 
         // The local LLM doesn't know the current date due to its training
         // cutoff, so put a date that updates every turn at the end. It's at the
