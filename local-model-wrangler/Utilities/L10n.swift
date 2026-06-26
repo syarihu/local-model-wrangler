@@ -694,6 +694,16 @@ enum L10n {
         string("common.pull")
     }
 
+    /// Button: copy to the pasteboard.
+    static var commonCopy: String {
+        string("common.copy")
+    }
+
+    /// Button label after copying succeeded.
+    static var commonCopied: String {
+        string("common.copied")
+    }
+
     // MARK: Chat — session list & empty state (ChatView)
 
     /// Button: start a new chat session.
@@ -1963,5 +1973,47 @@ enum L10n {
     /// Row label: global (~/.claude/).
     static var serverGlobalGlobalLabel: String {
         string("server.global.global_label")
+    }
+
+    // MARK: Log panel (LogPanelView)
+
+    /// Panel title: logs.
+    static var logTitle: String {
+        string("log.title")
+    }
+
+    /// Log source: agent.
+    static var logSourceAgent: String {
+        string("log.source.agent")
+    }
+
+    /// Log source: chat server.
+    static var logSourceChatServer: String {
+        string("log.source.chat_server")
+    }
+
+    /// Log source: embedding server.
+    static var logSourceEmbeddingServer: String {
+        string("log.source.embedding_server")
+    }
+
+    /// Log source: an MCP server. `%@` is the server name.
+    static func logSourceMCP(_ name: String) -> String {
+        string("log.source.mcp", name)
+    }
+
+    /// Tooltip: reveal agent.jsonl in Finder.
+    static var logShowAgentJSONLHelp: String {
+        string("log.show_agent_jsonl_help")
+    }
+
+    /// Summary: line count. `%lld` is the number of lines.
+    static func logLineCount(_ lines: Int) -> String {
+        string("log.line_count", Int64(lines))
+    }
+
+    /// Tooltip: copy the full log.
+    static var logCopyAllHelp: String {
+        string("log.copy_all_help")
     }
 }

@@ -22,6 +22,8 @@
 "common.download" = "ダウンロード";
 "common.clone" = "クローン";
 "common.pull" = "プル";
+"common.copy" = "コピー";
+"common.copied" = "コピー済";
 "common.browse" = "参照…";
 "common.path" = "パス";
 "common.placeholder.unset" = "未設定";
@@ -470,3 +472,13 @@
 "server.global.indexing" = "インデックス中…";
 "server.global.no_targets" = "プロジェクト対象が登録されていません (チャットタブから追加してください)";
 "server.global.global_label" = "グローバル (~/.claude/)";
+
+/* MARK: Log panel (LogPanelView) */
+"log.title" = "ログ";
+"log.source.agent" = "エージェント";
+"log.source.chat_server" = "サーバー (chat)";
+"log.source.embedding_server" = "埋め込みサーバー";
+"log.source.mcp" = "MCP: %@";
+"log.show_agent_jsonl_help" = "agent.jsonl を Finder で表示";
+"log.line_count" = "%lld 行";
+"log.copy_all_help" = "ログを全文コピー";

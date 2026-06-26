@@ -701,7 +701,7 @@ private struct CodeBlockView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        Text(copied ? "コピー済" : "コピー")
+                        Text(copied ? L10n.commonCopied : L10n.commonCopy)
                     }
                     .chatFont(.caption2)
                     .foregroundColor(.secondary)

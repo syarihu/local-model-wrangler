@@ -23,6 +23,8 @@
 "common.download" = "Download";
 "common.clone" = "Clone";
 "common.pull" = "Pull";
+"common.copy" = "Copy";
+"common.copied" = "Copied";
 "common.browse" = "Browse…";
 "common.path" = "Path";
 "common.placeholder.unset" = "Unset";
@@ -471,3 +473,13 @@
 "server.global.indexing" = "Indexing…";
 "server.global.no_targets" = "No project targets registered (add them from the Chat tab)";
 "server.global.global_label" = "Global (~/.claude/)";
+
+/* MARK: Log panel (LogPanelView) */
+"log.title" = "Logs";
+"log.source.agent" = "Agent";
+"log.source.chat_server" = "Server (chat)";
+"log.source.embedding_server" = "Embedding server";
+"log.source.mcp" = "MCP: %@";
+"log.show_agent_jsonl_help" = "Reveal agent.jsonl in Finder";
+"log.line_count" = "%lld lines";
+"log.copy_all_help" = "Copy the full log";

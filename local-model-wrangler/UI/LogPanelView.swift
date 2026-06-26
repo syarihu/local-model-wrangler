@@ -94,7 +94,7 @@ struct LogPanelView: View {
                 HStack(spacing: 4) {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.up")
                         .font(.caption2)
-                    Text("ログ")
+                    Text(L10n.logTitle)
                         .font(.caption.weight(.semibold))
                 }
                 .contentShape(Rectangle())
@@ -158,11 +158,11 @@ private struct LogSourcePicker: View {
 
     var body: some View {
         Picker("", selection: $selectedSource) {
-            Text("エージェント").tag(LogPanelView.LogSource.agent)
-            Text("サーバー (chat)").tag(LogPanelView.LogSource.chatServer)
-            Text("埋め込みサーバー").tag(LogPanelView.LogSource.embeddingServer)
+            Text(L10n.logSourceAgent).tag(LogPanelView.LogSource.agent)
+            Text(L10n.logSourceChatServer).tag(LogPanelView.LogSource.chatServer)
+            Text(L10n.logSourceEmbeddingServer).tag(LogPanelView.LogSource.embeddingServer)
             ForEach(mcpRepos, id: \.id) { repo in
-                Text("MCP: \(repo.name)").tag(LogPanelView.LogSource.mcp(repo.id))
+                Text(L10n.logSourceMCP(repo.name)).tag(LogPanelView.LogSource.mcp(repo.id))
             }
         }
         .pickerStyle(.menu)
@@ -218,7 +218,7 @@ private struct AgentLogSummary: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("agent.jsonl を Finder で表示")
+            .help(L10n.logShowAgentJSONLHelp)
         }
     }
 }
@@ -272,7 +272,7 @@ private struct LogSummaryRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("\(lines.count) 行")
+            Text(L10n.logLineCount(lines.count))
                 .font(.caption2)
                 .foregroundColor(.secondary)
             if !lines.isEmpty {
@@ -287,7 +287,7 @@ private struct LogSummaryRow: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("ログを全文コピー")
+                .help(L10n.logCopyAllHelp)
             }
         }
     }
