@@ -26,16 +26,38 @@
 - ターン全体のライブタイマーと完了時の合計表示
 - ツール呼び出しは折りたたみカードで一覧化、クリックで展開
 
-### Builtin Tools（チャットから LLM が呼べる）
-| ツール | 用途 |
-|---|---|
-| `list_directory` / `read_file` | ファイル探索 |
-| `search_files` / `search_files_regex` | glob / 正規表現でファイル名検索 |
-| `grep` | 内容検索 |
-| `git` | `log` / `diff` / `show` / `blame` 等の読み取り系のみ |
-| `gh` | `pr view/list/diff`, `issue view/list`, `search`, `run view/list` 等の読み取り系のみ |
+### セッションモード
 
-すべてアプリ内ネイティブ実装。HTTP ラウンドトリップなし、出力は 32KB ハードキャップ、再帰走査は `node_modules`/`Pods`/`build`/`dist`/`target`/`DerivedData`/`__pycache__`/`vendor` を自動スキップ、`grep` の長い行は 500 文字で切り詰め。
+各チャットセッションは 4 つの権限モードのいずれかで動作します。最初のメッセージ送信前に選び、**セッション中は固定**です（途中で露出ツールを変えるとプロンプト先頭が書き換わり、llama.cpp のプロンプトキャッシュが壊れるため）:
+
+| モード | 権限 |
+|---|---|
+| `explore` | 読み取り専用。ファイル / セマンティック探索と読み取り系 `git` / `gh` のみ。 |
+| `edit` | ローカル書き込みを追加: `Write` / `Edit` / `git_commit` / `git_create_branch`。 |
+| `command` | リモート・シェルを追加: `git_push` / `gh_pr_create` / `run_command` / `web_fetch`。 |
+| `auto_command` | `command` と同じだが `run_command` を自動実行。危険パターンとリモート push は承認を求めます。 |
+
+破壊的 / リモート / シェル操作はインライン承認パネル（`WriteApprovalService`）を経由します。
+
+### Builtin Tools（チャットから LLM が呼べる）
+| ツール | 用途 | 最小モード |
+|---|---|---|
+| `list_directory` / `read_file` | ファイル探索（`read_file` は `offset` / `limit` 対応） | explore |
+| `search_files` / `search_files_regex` | glob / 正規表現でファイル名検索 | explore |
+| `grep` | 内容検索 | explore |
+| `semantic_search` | 索引済み探索対象に対する埋め込みベースのセマンティックコード検索 | explore |
+| `git` | `log` / `diff` / `show` / `blame` 等の読み取り系のみ | explore |
+| `gh` | `pr view/list/diff`, `issue view/list`, `search`, `run view/list` 等の読み取り系のみ | explore |
+| `web_search` | 外部 API 経由の Web 検索 | explore |
+| `current_datetime` | 現在日時（常時利用可能） | explore |
+| `Write` / `Edit` | ファイルの作成 / 編集 | edit |
+| `git_commit` / `git_create_branch` | ローカルコミットとブランチ作成 | edit |
+| `git_push` / `gh_pr_create` | push と pull request 作成 | command |
+| `run_command` | 任意シェルコマンド実行（承認必須） | command |
+| `web_fetch` | 任意 URL の取得（承認必須） | command |
+| `read_command_log` | 直前の `run_command` の全ログを読む | command |
+
+すべてアプリ内ネイティブ実装。HTTP ラウンドトリップなし、出力は 16KB ハードキャップ、再帰走査は `node_modules`/`Pods`/`build`/`dist`/`target`/`DerivedData`/`__pycache__`/`vendor` を自動スキップ、`grep` の長い行は 500 文字で切り詰め。
 
 外部 MCP サーバーを追加登録すれば名前衝突しない範囲で併用可能（GitHub MCP・Notion MCP 等を後付け可能）。
 
@@ -43,6 +65,21 @@
 - 表示モード切替（アイコンのみ / アイコン + 状態ドット / アイコン + モデル名）— ノッチ右側で他アプリに押し出される問題対策
 - 状態色付き SF Symbol（`brain.head.profile`）で running / starting / stopped / error を表示
 - 「チャット」項目から直接チャットタブを開ける
+
+## コマンドラインクライアント（`lmw`)
+
+ビルドではアプリ用のシンクライアント `lmw` も生成されます（Docker Desktop 型: Mac アプリが LLM サーバー・エージェントループ・ツール・承認を持ち、`lmw` は `~/.local-model-wrangler/cli.sock` の Unix ドメインソケット越しに駆動するだけ）。アプリが起動している必要があります。カレントディレクトリが探索対象に登録されていれば、そのリポジトリがセッションのターゲットになります。
+
+```bash
+lmw                                  # ターミナルで対話チャット（Claude Code 風 UI）
+lmw --mode explore|edit|command|auto_command
+lmw -p "..."                         # ワンショット: プロンプトを1回送りターン完了を待って出力し終了（ベンチ / スクリプト用）
+lmw -p "..." --timeout 120           # ターンが N 秒を超えたらキャンセルして失敗終了
+lmw run claude [-- claude-args...]   # Claude Code をアプリ管理のローカルサーバーに向けて起動（ollama run 風）
+lmw run codex  [-- codex-args...]    # Codex も同様
+```
+
+`lmw run` は外部エージェントの接続先をアプリ管理のローカルサーバーに向けます。Claude Code 用の Anthropic 互換プロキシは必要に応じて自動起動します（モデル再ロード不要）。ワンショット（`-p`）は承認要求を自動で拒否します。セッション内コマンドは `/help` を参照してください。
 
 ## 要件
 
@@ -92,11 +129,13 @@
 
 ```
 local-model-wrangler/
-├── Package.swift                       # SPM マニフェスト (macOS 15, Yams 依存)
+├── Package.swift                       # SPM マニフェスト (macOS 15, Yams); products: local-model-wrangler (アプリ) + lmw (CLI)
 ├── build.sh                            # ビルド + .app パッケージ + 任意インストール
 ├── lint.sh / gen-xcode.sh
 ├── Info.plist
-└── local-model-wrangler/
+├── lmw-protocol/                       # LMWProtocol: 共有 Codable メッセージ型 + NDJSON フレーミング (アプリ <-> CLI)
+├── lmw-cli/                            # lmw: Unix ソケット越しのシンクライアント (REPL / ワンショット / run claude|codex)
+└── local-model-wrangler/               # メニューバーアプリ + デーモン
     ├── LocalModelWranglerApp.swift         # @main + AppDelegate
     ├── Models/
     │   ├── AppSettings.swift           # ~/.local-model-wrangler 設定 + 表示モード
