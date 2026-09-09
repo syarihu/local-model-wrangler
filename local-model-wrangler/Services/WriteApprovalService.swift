@@ -42,7 +42,7 @@ final class WriteApprovalService: ObservableObject {
     /// preserves the existing error pipeline (dedup invalidation, UI error
     /// styling, `clearReason` classification) while `[USER_DENIED]` lets the
     /// LLM and downstream tooling tell a deny apart from a tool failure.
-    nonisolated static let denialUserMessageMaxChars = 1000
+    nonisolated static let denialUserMessageMaxChars = ToolApprovalResult.denialUserMessageMaxChars
 
     /// Single source of truth for the prefix that marks a tool result as
     /// "user denied approval". `ChatService.didMutateState` / `clearReason`

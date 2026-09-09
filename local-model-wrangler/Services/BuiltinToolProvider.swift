@@ -16,8 +16,8 @@ enum BuiltinToolProvider {
     /// call doesn't fully eliminate the accumulation problem, but halving the cap on
     /// large calls (including `read_file`) steers toward narrowed reads via
     /// `offset`/`limit`.
-    private static let maxResultChars = 16 * 1024
-    private static let maxLineChars = 500
+    private static let maxResultChars = OutputCaps.defaultToolResultChars
+    private static let maxLineChars = OutputCaps.runCommandDisplayLineMaxChars
 
     /// Heavy build/dependency directories that we skip by default during
     /// recursive walks to avoid blowing up tool results with vendored noise.

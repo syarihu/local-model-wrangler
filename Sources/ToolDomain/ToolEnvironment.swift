@@ -17,6 +17,7 @@ public enum ToolApprovalResult: Sendable, Equatable {
     }
 
     public static let userDeniedPrefix = "Error: [USER_DENIED]"
+    public static let denialUserMessageMaxChars = 1000
 
     public static func isUserDeniedToolResult(_ text: String) -> Bool {
         text.hasPrefix(userDeniedPrefix)
@@ -33,13 +34,13 @@ public enum ToolApprovalResult: Sendable, Equatable {
             "Do not retry this call. Wait for the user's next instruction before taking any further action."
         ]
         if let userMessage, !userMessage.isEmpty {
-            let (capped, truncated) = capUserMessage(userMessage, maxChars: 1000)
+            let (capped, truncated) = capUserMessage(userMessage, maxChars: denialUserMessageMaxChars)
             lines.append("User's message (each line below prefixed with `> `):")
             for rawLine in capped.split(separator: "\n", omittingEmptySubsequences: false) {
                 lines.append("> \(rawLine)")
             }
             if truncated {
-                lines.append("(message truncated to 1000 chars)")
+                lines.append("(message truncated to \(denialUserMessageMaxChars) chars)")
             }
         } else {
             lines.append("User's message: (none)")

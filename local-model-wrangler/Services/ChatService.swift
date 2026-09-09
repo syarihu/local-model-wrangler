@@ -1228,7 +1228,7 @@ class ChatService: ObservableObject {
         // Advertising them in `.explore` / `.edit` would let the boundary
         // the mode promised be crossed via MCP. The mode gate also means we
         // don't spawn stdio servers for sessions that can't use them.
-        if sessionMode == .command {
+        if sessionMode >= .command {
             let client = MCPRegistry.shared
             if !client.isInitialized {
                 _ = await client.setup()
