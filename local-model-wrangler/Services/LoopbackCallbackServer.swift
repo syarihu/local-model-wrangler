@@ -115,10 +115,13 @@ final class LoopbackCallbackServer: @unchecked Sendable {
             let request = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let query = Self.parseQuery(fromRequestLine: request)
 
+            // Interpolated rather than inlined so the page follows the app's
+            // language like the rest of the UI. The values come from the catalog,
+            // never from the request, so there is nothing to HTML-escape.
             let body = """
-            <!doctype html><html><head><meta charset="utf-8"><title>認証完了</title></head>
+            <!doctype html><html><head><meta charset="utf-8"><title>\(L10n.oauthCallbackPageTitle)</title></head>
             <body style="font-family:-apple-system,sans-serif;text-align:center;padding-top:60px">
-            <h2>認証が完了しました</h2><p>このタブを閉じてアプリに戻ってください。</p></body></html>
+            <h2>\(L10n.oauthCallbackPageHeading)</h2><p>\(L10n.oauthCallbackPageBody)</p></body></html>
             """
             let response = """
             HTTP/1.1 200 OK\r

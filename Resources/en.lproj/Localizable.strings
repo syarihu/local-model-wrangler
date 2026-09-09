@@ -637,3 +637,8 @@
 "mcp.error.parse.sse_json" = "Failed to parse the JSON in the SSE response: %@";
 "mcp.error.no_connection" = "No MCP connection provides the tool '%@'";
 "mcp.error.invalid_server_url" = "Invalid MCP server URL: %@";
+
+/* MARK: OAuth callback page shown in the browser (LoopbackCallbackServer) */
+"oauth.callback.page.title" = "Authentication complete";
+"oauth.callback.page.heading" = "Authentication complete";
+"oauth.callback.page.body" = "You can close this tab and return to the app.";

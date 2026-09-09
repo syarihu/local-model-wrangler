@@ -636,3 +636,8 @@
 "mcp.error.parse.sse_json" = "SSE応答のJSONパース失敗: %@";
 "mcp.error.no_connection" = "ツール '%@' を提供する MCP 接続が見つかりません";
 "mcp.error.invalid_server_url" = "URL が不正です: %@";
+
+/* MARK: OAuth callback page shown in the browser (LoopbackCallbackServer) */
+"oauth.callback.page.title" = "認証完了";
+"oauth.callback.page.heading" = "認証が完了しました";
+"oauth.callback.page.body" = "このタブを閉じてアプリに戻ってください。";

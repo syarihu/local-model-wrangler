@@ -2638,4 +2638,21 @@ enum L10n {
     static func mcpErrorInvalidServerURL(_ url: String) -> String {
         string("mcp.error.invalid_server_url", url)
     }
+
+    // MARK: OAuth callback page shown in the browser (LoopbackCallbackServer)
+
+    /// `<title>` of the page the browser lands on after authorizing.
+    static var oauthCallbackPageTitle: String {
+        string("oauth.callback.page.title")
+    }
+
+    /// Headline on that page.
+    static var oauthCallbackPageHeading: String {
+        string("oauth.callback.page.heading")
+    }
+
+    /// Body text telling the user they can go back to the app.
+    static var oauthCallbackPageBody: String {
+        string("oauth.callback.page.body")
+    }
 }
