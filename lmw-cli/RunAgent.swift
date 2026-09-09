@@ -34,8 +34,8 @@ enum RunAgent {
             await client.send(.bye)
             client.close()
             fputs("""
-            サーバーが起動していません。
-            アプリのメニューからモデルを起動してから、もう一度 `lmw run \(agentName)` を実行してください。
+            The server is not running.
+            Start a model from the app's menu bar, then run `lmw run \(agentName)` again.
             """ + "\n", stderr)
             exit(1)
         }
@@ -51,16 +51,16 @@ enum RunAgent {
             // it's not up yet, ask the app to start one against the running
             // backend (lightweight sidecar, no model reload).
             if hello.anthropicBaseUrl == nil {
-                fputs("Anthropic プロキシを起動しています…（数秒かかります）\n", stderr)
+                fputs("Starting the Anthropic proxy… (this takes a few seconds)\n", stderr)
                 hello = await ensureProxy(client, &events)
             }
             guard let base = hello.anthropicBaseUrl else {
                 await client.send(.bye)
                 client.close()
                 fputs("""
-                Anthropic プロキシを起動できませんでした。
-                アプリのログ（llama-server.log）を確認してください。uv / プロキシのセットアップが
-                必要な場合があります。
+                Could not start the Anthropic proxy.
+                Check the app's log (llama-server.log); uv or the proxy may still
+                need to be set up.
                 """ + "\n", stderr)
                 exit(1)
             }
@@ -84,7 +84,7 @@ enum RunAgent {
             guard let base = hello.openaiBaseUrl else {
                 await client.send(.bye)
                 client.close()
-                fputs("OpenAI 互換エンドポイントが見つかりません（サーバーが起動しているか確認してください）\n", stderr)
+                fputs("No OpenAI-compatible endpoint found (check that the server is running)\n", stderr)
                 exit(1)
             }
             // Codex selects its upstream via a configured provider, not env. The
@@ -98,14 +98,14 @@ enum RunAgent {
         default:
             await client.send(.bye)
             client.close()
-            fputs("未対応の agent: \(agentName)（対応: claude, codex）\n", stderr)
+            fputs("Unsupported agent: \(agentName) (supported: claude, codex)\n", stderr)
             exit(2)
         }
 
         await client.send(.bye)
         client.close()
 
-        fputs("→ \(agentBinary) を lmw 管理サーバーに接続して起動します (endpoint=\(endpoint), model=\(hello.modelName))\n", stderr)
+        fputs("→ Launching \(agentBinary) against the managed server (endpoint=\(endpoint), model=\(hello.modelName))\n", stderr)
 
         for (key, value) in env {
             setenv(key, value, 1)
@@ -121,8 +121,8 @@ enum RunAgent {
             try await client.connect()
         } catch {
             fputs("""
-            local-model-wrangler に接続できません: \(error.localizedDescription)
-            Mac アプリが起動しているか確認してください (socket: \(LMWProtocol.socketURL.path))
+            Cannot connect to local-model-wrangler: \(error.localizedDescription)
+            Check that the Mac app is running (socket: \(LMWProtocol.socketURL.path))
             """ + "\n", stderr)
             exit(1)
         }
@@ -156,14 +156,14 @@ enum RunAgent {
             case let .helloOK(payload):
                 return payload
             case let .error(serverError):
-                fputs("サーバーエラー: \(serverError.message)\n", stderr)
+                fputs("Server error: \(serverError.message)\n", stderr)
                 client.close()
                 exit(1)
             default:
                 continue
             }
         }
-        fputs("ハンドシェイクに失敗しました（接続が切断された可能性があります）\n", stderr)
+        fputs("Handshake failed (the connection may have dropped)\n", stderr)
         exit(1)
     }
 
@@ -175,7 +175,7 @@ enum RunAgent {
         execvp(binary, &cArgs)
         // execvp only returns on failure.
         let reason = String(cString: strerror(errno))
-        fputs("\(binary) を起動できません（PATH に存在するか確認してください）: \(reason)\n", stderr)
+        fputs("Cannot launch \(binary) (check that it is on your PATH): \(reason)\n", stderr)
         exit(127)
     }
 }

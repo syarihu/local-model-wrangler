@@ -221,7 +221,7 @@ final class CLIBridgeConnection {
             return
         }
         guard let url = ChatBackendEndpoint.activeServerURL() else {
-            sendError(code: "server_not_running", message: "チャット用 LLM サーバーが起動していません（アプリのメニューから起動してください）", fatal: false)
+            sendError(code: "server_not_running", message: "The chat LLM server is not running (start it from the app's menu bar)", fatal: false)
             return
         }
         let session = forwarder.session
@@ -302,7 +302,7 @@ final class CLIBridgeConnection {
             return
         }
         guard let url = ChatBackendEndpoint.activeServerURL() else {
-            sendError(code: "server_not_running", message: "チャット用 LLM サーバーが起動していません", fatal: false)
+            sendError(code: "server_not_running", message: "The chat LLM server is not running", fatal: false)
             return
         }
         let session = forwarder.session
@@ -333,7 +333,7 @@ final class CLIBridgeConnection {
         guard !session.isLockedForSettingsChange else {
             sendError(
                 code: "mode_locked",
-                message: "最初のメッセージ送信後はモードを変更できません（/clear で新しいセッションを開始してください）",
+                message: "The mode cannot be changed after the first message (use /clear to start a new session)",
                 fatal: false
             )
             return

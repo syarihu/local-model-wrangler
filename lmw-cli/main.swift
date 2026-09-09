@@ -25,19 +25,19 @@ while let arg = iterator.next() {
     switch arg {
     case "--mode", "-m":
         guard let value = iterator.next() else {
-            fputs("--mode には値が必要です (explore|edit|command|auto_command)\n", stderr)
+            fputs("--mode requires a value (explore|edit|command|auto_command)\n", stderr)
             exit(2)
         }
         requestedMode = value
     case "--prompt", "-p":
         guard let value = iterator.next() else {
-            fputs("--prompt には値が必要です\n", stderr)
+            fputs("--prompt requires a value\n", stderr)
             exit(2)
         }
         oneShotPrompt = value
     case "--timeout":
         guard let value = iterator.next(), let secs = Int(value), secs > 0 else {
-            fputs("--timeout には正の秒数が必要です\n", stderr)
+            fputs("--timeout requires a positive number of seconds\n", stderr)
             exit(2)
         }
         oneShotTimeoutSeconds = secs
@@ -49,27 +49,28 @@ while let arg = iterator.next() {
         usage: lmw [--mode explore|edit|command|auto_command] [--prompt "..."] [--timeout SECS]
                lmw run <claude|codex> [-- agent-args...]
 
-        local-model-wrangler の Mac アプリに接続して、ターミナルからチャットします。
-        アプリが起動している必要があります。カレントディレクトリが探索対象に
-        登録されていれば、そのリポジトリがセッションのターゲットになります。
+        Connects to the local-model-wrangler Mac app and chats from the terminal.
+        The app has to be running. If the current directory is a registered
+        exploration target, that repository becomes the session's target.
 
-        run サブコマンド: Claude Code / Codex の接続先をアプリ管理のローカルサーバーに
-        向けて起動します（ollama run 風）。サーバーが起動していれば、Claude Code 用の
-        Anthropic プロキシは必要に応じて自動起動します（モデルの再ロードは不要）。
-        `--` 以降の引数はそのままエージェントへ渡します。
+        run subcommand: launches Claude Code / Codex pointed at the local server the
+        app manages (in the spirit of `ollama run`). While the server is up, the
+        Anthropic proxy Claude Code needs starts on demand, with no model reload.
+        Arguments after `--` are passed through to the agent untouched.
 
-        --prompt/-p "..." を渡すと非対話のワンショット実行になります: プロンプトを
-        1 回送り、ターン完了まで待って結果を出力し、終了します（ベンチ / スクリプト用）。
-        承認要求は自動で拒否されます。
+        --prompt/-p "..." runs one non-interactive shot: it sends the prompt once,
+        waits for the turn to finish, prints the result and exits (for benchmarks
+        and scripts). Approval requests are denied automatically.
 
-        --timeout SECS  ワンショット時のみ有効。ターンが SECS 秒を超えたらキャンセルを
-        送って失敗終了します（暴走 / ハング対策）。
+        --timeout SECS  Only meaningful with --prompt. If the turn runs longer than
+        SECS, sends a cancel and exits with a failure (guards against a runaway or
+        hung turn).
 
-        セッション内コマンドは /help を参照してください。
+        For the in-session commands, see /help.
         """)
         exit(0)
     default:
-        fputs("不明な引数: \(arg) (--help で使い方)\n", stderr)
+        fputs("Unknown argument: \(arg) (--help for usage)\n", stderr)
         exit(2)
     }
 }
@@ -79,8 +80,8 @@ do {
     try await client.connect()
 } catch {
     fputs("""
-    local-model-wrangler に接続できません: \(error.localizedDescription)
-    Mac アプリが起動しているか確認してください (socket: \(LMWProtocol.socketURL.path))
+    Cannot connect to local-model-wrangler: \(error.localizedDescription)
+    Check that the Mac app is running (socket: \(LMWProtocol.socketURL.path))
     """ + "\n", stderr)
     exit(1)
 }
@@ -118,7 +119,7 @@ func runREPL() async -> Int32 {
     while await !repl.hasSession {
         guard let event = await eventIterator.next() else {
             ui.shutdown()
-            fputs("\n接続が終了しました（アプリが終了した可能性があります）\n", stderr)
+            fputs("\nThe connection ended (the app may have quit)\n", stderr)
             return 1
         }
         await repl.handle(event)
@@ -146,7 +147,7 @@ func runREPL() async -> Int32 {
         guard await repl.didStartTurn else {
             // Empty prompt or a local-only slash command: no turn was started,
             // so no server events will arrive. Leave instead of hanging.
-            fputs("ワンショットモードにはターンを開始するプロンプトが必要です\n", stderr)
+            fputs("One-shot mode needs a prompt to start the turn\n", stderr)
             await client.send(.bye)
             client.close()
             ui.shutdown()
@@ -160,11 +161,11 @@ func runREPL() async -> Int32 {
             Task {
                 try? await Task.sleep(nanoseconds: UInt64(secs) * 1_000_000_000)
                 if Task.isCancelled { return }
-                fputs("ワンショットがタイムアウト（\(secs)秒）— ターンをキャンセルします\n", stderr)
+                fputs("One-shot timed out (\(secs)s) — cancelling the turn\n", stderr)
                 await repl.requestCancel()
                 try? await Task.sleep(nanoseconds: 15 * 1_000_000_000)
                 if Task.isCancelled { return }
-                fputs("キャンセルが時間内に反映されません — 切断します\n", stderr)
+                fputs("The cancel did not take effect in time — disconnecting\n", stderr)
                 client.close()
             }
         }
@@ -210,7 +211,7 @@ func runREPL() async -> Int32 {
     if await repl.quitting {
         return 0
     }
-    fputs("\n接続が終了しました（アプリが終了した可能性があります）\n", stderr)
+    fputs("\nThe connection ended (the app may have quit)\n", stderr)
     return 1
 }
 

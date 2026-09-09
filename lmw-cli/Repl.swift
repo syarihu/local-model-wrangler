@@ -85,12 +85,12 @@ actor Repl {
     private static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
     private static let builtinSuggestions: [TerminalUI.Suggestion] = [
-        .init(name: "help", argumentHint: "", description: "ヘルプを表示"),
-        .init(name: "clear", argumentHint: "", description: "新しいセッションを開始"),
-        .init(name: "mode", argumentHint: "<mode>", description: "モード変更（送信前のみ）"),
-        .init(name: "continue", argumentHint: "", description: "止まったターンの続行"),
-        .init(name: "cancel", argumentHint: "", description: "実行中ターンのキャンセル"),
-        .init(name: "quit", argumentHint: "", description: "終了")
+        .init(name: "help", argumentHint: "", description: "Show this help"),
+        .init(name: "clear", argumentHint: "", description: "Start a new session"),
+        .init(name: "mode", argumentHint: "<mode>", description: "Change the mode (before the first message)"),
+        .init(name: "continue", argumentHint: "", description: "Continue a turn that stopped"),
+        .init(name: "cancel", argumentHint: "", description: "Cancel the running turn"),
+        .init(name: "quit", argumentHint: "", description: "Quit")
     ]
     /// Set when the user asked to quit; the event loop ending then exits 0
     /// instead of reporting a lost connection.
@@ -165,7 +165,7 @@ actor Repl {
 
     /// Handshake + first session. Returns false on fatal failure.
     func start(cwd: String, requestedMode: String?) async -> Bool {
-        ui.setStatus("接続中…")
+        ui.setStatus("Connecting…")
         await client.send(.hello(.init(
             protocolVersion: LMWProtocol.version,
             cwd: cwd,
@@ -189,10 +189,10 @@ actor Repl {
         let shortModel = (modelName as NSString).lastPathComponent
         ui.emit(ANSI.bold(ANSI.cyan("◆ Local Model Wrangler")) + ANSI.dim("  \(shortModel)") + "\n")
         if !serverRunning {
-            ui.emit(ANSI.yellow("  LLM サーバーは停止中です。アプリのメニューから起動してください") + "\n")
+            ui.emit(ANSI.yellow("  The LLM server is stopped. Start it from the app's menu bar.") + "\n")
         }
         let targetText = targets.isEmpty
-            ? ANSI.yellow("なし（このディレクトリは探索対象に未登録）")
+            ? ANSI.yellow("none (this directory is not a registered target)")
             : targets.joined(separator: ", ")
         ui.emit(ANSI.dim("  mode: \(currentMode) · target: \(targetText)") + "\n")
         ui.emit("\n")
@@ -222,16 +222,16 @@ actor Repl {
                 parts.append(statsLabel)
             }
             parts.append("/help")
-            parts.append("Ctrl+C ×2 で終了")
+            parts.append("Ctrl+C ×2 to quit")
             ui.setStatus(parts.joined(separator: " · "))
         case .streaming:
             // The "generating…" indicator now lives above the input box; the
             // status line just carries the hints.
-            ui.setStatus("Ctrl+C で中断 · 入力は次のメッセージとして保持されます")
+            ui.setStatus("Ctrl+C to interrupt · your input is kept for the next message")
         case .awaitingApproval:
-            ui.setStatus("[y] 承認 · [n] 拒否 · [m] 理由を付けて拒否")
+            ui.setStatus("[y] approve · [n] deny · [m] deny with a reason")
         case .awaitingDenyMessage:
-            ui.setStatus("拒否理由を入力して Enter（空 Enter で理由なし拒否）")
+            ui.setStatus("Type a reason and press Enter (empty Enter denies without one)")
         }
     }
 
@@ -278,7 +278,7 @@ actor Repl {
         guard isStreaming(state), let start = turnStartUptime else { return }
         let spinner = Self.spinnerFrames[frame % Self.spinnerFrames.count]
         let elapsed = Self.formatElapsed(ProcessInfo.processInfo.systemUptime - start)
-        ui.setActivity(ANSI.cyan(spinner) + " " + ANSI.yellow("応答を生成中…") + ANSI.dim(" (\(elapsed))"))
+        ui.setActivity(ANSI.cyan(spinner) + " " + ANSI.yellow("Generating…") + ANSI.dim(" (\(elapsed))"))
     }
 
     private static func formatElapsed(_ interval: TimeInterval) -> String {
@@ -358,7 +358,7 @@ actor Repl {
         case let .approvalRequest(p):
             markdown.flush { ui.emit($0 + "\n") }
             if autoDenyApprovals {
-                ui.emit(ANSI.yellow("(非対話モード: 承認要求を自動で拒否しました)") + "\n")
+                ui.emit(ANSI.yellow("(non-interactive mode: denied the approval request automatically)") + "\n")
                 await client.send(.approvalResponse(.init(
                     approvalId: p.approvalId,
                     approved: false,
@@ -373,7 +373,7 @@ actor Repl {
             switch state {
             case let .awaitingApproval(id) where id == p.approvalId,
                  let .awaitingDenyMessage(id) where id == p.approvalId:
-                ui.emit(ANSI.dim("(アプリ側で応答されました)") + "\n")
+                ui.emit(ANSI.dim("(answered in the app)") + "\n")
                 transition(to: .streaming)
             default:
                 break
@@ -402,7 +402,7 @@ actor Repl {
             // against it.
             ui.emit("\n" + ANSI.dim(line) + "\n")
             if p.pendingContinuation {
-                ui.emit(ANSI.yellow("ツールラウンド上限に達しました。/continue で続行できます") + "\n")
+                ui.emit(ANSI.yellow("Reached the tool-round limit. Use /continue to keep going.") + "\n")
             }
             hasPriorTurn = true
             turnStartUptime = nil
@@ -417,7 +417,7 @@ actor Repl {
             // The turn never ran (another is in flight), so one-shot mode must
             // treat this as a failure rather than a clean completion.
             oneShotOutcome = .failed
-            ui.emit(ANSI.yellow("アプリ側で別のターンが実行中です。完了を待ってから送信してください") + "\n")
+            ui.emit(ANSI.yellow("Another turn is running in the app. Wait for it to finish before sending.") + "\n")
             transition(to: .idle)
 
         case .sessionClosed:
@@ -426,7 +426,7 @@ actor Repl {
             stopActivityIndicator()
             turnStartUptime = nil
             oneShotOutcome = .failed
-            ui.emit(ANSI.dim("サーバー側からセッションが閉じられました") + "\n")
+            ui.emit(ANSI.dim("The server closed the session") + "\n")
 
         case let .error(p):
             ui.emit(ANSI.red("error[\(p.code)]: \(p.message)") + "\n")
@@ -492,7 +492,7 @@ actor Repl {
         }
 
         guard let sessionID else {
-            ui.emit(ANSI.red("セッションが未開始です") + "\n")
+            ui.emit(ANSI.red("No session has been started") + "\n")
             return
         }
         // Blank line between the echoed prompt and the streamed reply.
@@ -514,7 +514,7 @@ actor Repl {
         case "m":
             transition(to: .awaitingDenyMessage(id: id))
         default:
-            ui.setStatus("y / n / m のいずれかを入力してください")
+            ui.setStatus("Enter y, n, or m")
         }
     }
 
@@ -536,7 +536,7 @@ actor Repl {
             )))
         case "mode":
             if arg.isEmpty {
-                ui.emit("現在のモード: \(currentMode)。/mode explore|edit|command|auto_command で変更（送信前のみ）\n")
+                ui.emit("Current mode: \(currentMode). Use /mode explore|edit|command|auto_command to change it (before the first message).\n")
             } else {
                 await client.send(.setMode(.init(mode: arg)))
             }
@@ -552,7 +552,7 @@ actor Repl {
                 transition(to: .streaming)
                 await client.send(.userMessage(.init(sessionId: sessionID, text: input)))
             } else {
-                ui.emit(ANSI.red("不明なコマンド: /\(command)（/help で一覧）") + "\n")
+                ui.emit(ANSI.red("Unknown command: /\(command) (/help lists them)") + "\n")
             }
         }
     }
@@ -561,7 +561,7 @@ actor Repl {
     func handleSigint() async {
         switch state {
         case .streaming:
-            ui.emit(ANSI.dim("(キャンセル中…)") + "\n")
+            ui.emit(ANSI.dim("(cancelling…)") + "\n")
             await client.send(.cancelTurn)
         case let .awaitingApproval(id), let .awaitingDenyMessage(id):
             // Treat as a deny — same as the app's cancel paths.
@@ -576,7 +576,7 @@ actor Repl {
                 exit(0)
             }
             lastSigint = now
-            ui.setStatus("もう一度 Ctrl+C で終了します（/quit でも終了できます）")
+            ui.setStatus("Press Ctrl+C again to quit (/quit also works)")
         }
     }
 
@@ -584,7 +584,7 @@ actor Repl {
 
     private func approvalBoxText(_ p: CLIServerMessage.ApprovalRequest) -> String {
         var lines: [String] = []
-        lines.append(ANSI.yellow("┌─ 承認リクエスト: \(p.toolName)"))
+        lines.append(ANSI.yellow("┌─ Approval request: \(p.toolName)"))
         if !p.title.isEmpty {
             lines.append(ANSI.yellow("│ ") + ANSI.bold(p.title))
         }
@@ -598,22 +598,22 @@ actor Repl {
                 lines.append(ANSI.yellow("│ ") + ANSI.cyan("$ \(l)"))
             }
         }
-        lines.append(ANSI.yellow("└─ 承認しますか？"))
+        lines.append(ANSI.yellow("└─ Approve?"))
         return lines.joined(separator: "\n") + "\n"
     }
 
     private func printHelp() {
         ui.emit("""
-        /help              このヘルプ
-        /quit              終了
-        /clear             新しいセッションを開始（履歴はアプリ側に残ります）
-        /mode <mode>       モード変更 (explore|edit|command|auto_command, 送信前のみ)
-        /cancel            実行中ターンのキャンセル
-        /continue          ツールラウンド上限で止まったターンの続行
-        Ctrl+C             ターン中: キャンセル / 待機中: 2回で終了
-        Esc                入力欄をクリア
-        改行               Shift+Enter（要キーマッピング設定）/ Ctrl+J / 行末 \\+Enter
-        送信               Enter
+        /help              Show this help
+        /quit              Quit
+        /clear             Start a new session (the history stays in the app)
+        /mode <mode>       Change the mode (explore|edit|command|auto_command, before the first message)
+        /cancel            Cancel the running turn
+        /continue          Continue a turn stopped at the tool-round limit
+        Ctrl+C             During a turn: cancel / idle: press twice to quit
+        Esc                Clear the input box
+        Newline            Shift+Enter (needs a key mapping) / Ctrl+J / \\+Enter at end of line
+        Send               Enter
 
         """)
     }
