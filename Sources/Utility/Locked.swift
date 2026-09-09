@@ -18,22 +18,22 @@ import Foundation
 ///
 /// `OSAllocatedUnfairLock<T>` is also available on Swift 5.10+, but for now we
 /// roll our own on top of NSLock to keep macOS 13 as the base support target.
-final class Locked<Value: Sendable>: @unchecked Sendable {
+public final class Locked<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var storedValue: Value
 
-    init(_ initial: Value) {
+    public init(_ initial: Value) {
         storedValue = initial
     }
 
     /// Returns the current value. Assumes `Value` is a value type / immutable reference.
-    var value: Value {
+    public var value: Value {
         lock.lock(); defer { lock.unlock() }
         return storedValue
     }
 
     /// Overwrites the value.
-    func set(_ newValue: Value) {
+    public func set(_ newValue: Value) {
         lock.lock(); defer { lock.unlock() }
         storedValue = newValue
     }
@@ -43,7 +43,7 @@ final class Locked<Value: Sendable>: @unchecked Sendable {
     /// lock acquisition. Returns the updated value. The lock is reliably
     /// released even if `transform` throws (via `defer`).
     @discardableResult
-    func mutate<Result>(_ transform: (inout Value) throws -> Result) rethrows -> Result {
+    public func mutate<Result>(_ transform: (inout Value) throws -> Result) rethrows -> Result {
         lock.lock(); defer { lock.unlock() }
         return try transform(&storedValue)
     }

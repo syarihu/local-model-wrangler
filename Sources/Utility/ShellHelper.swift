@@ -204,7 +204,7 @@ private final class ProcessLifecycle: @unchecked Sendable {
 /// `RepoService` / `SlashCommandService`) display `error.localizedDescription`,
 /// and without this it would degrade to the equivalent of "The operation
 /// couldn't be completed.", regressing UX.
-enum ShellHelperError: Error, LocalizedError {
+public enum ShellHelperError: Error, LocalizedError {
     /// Pre-launch setup failure (pipe creation / spawnattr setup / posix_spawn /
     /// fcntl failure etc.). errno is a POSIX value.
     case launchFailed(code: Int32)
@@ -212,7 +212,7 @@ enum ShellHelperError: Error, LocalizedError {
     /// errno is a POSIX value.
     case waitFailed(code: Int32)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case let .launchFailed(code):
             return "failed to launch shell process (errno \(code): "
@@ -225,17 +225,17 @@ enum ShellHelperError: Error, LocalizedError {
     }
 }
 
-enum ShellHelper {
-    struct ShellResult {
-        let exitCode: Int32
-        let output: String
+public enum ShellHelper {
+    public struct ShellResult: Sendable {
+        public let exitCode: Int32
+        public let output: String
         /// When `true`, indicates the process was force-killed by sending
         /// SIGTERM/SIGKILL after `timeoutSeconds` elapsed. `exitCode` becomes the
         /// value on SIGTERM receipt (= normally 143 = 128 + 15). False if it
         /// finished without a timeout.
-        let timedOut: Bool
+        public let timedOut: Bool
 
-        init(exitCode: Int32, output: String, timedOut: Bool = false) {
+        public init(exitCode: Int32, output: String, timedOut: Bool = false) {
             self.exitCode = exitCode
             self.output = output
             self.timedOut = timedOut
@@ -245,12 +245,12 @@ enum ShellHelper {
     /// Result type for `runRaw` that holds raw Data output. Used by callers like
     /// `web_fetch` that need to handle non-UTF-8 (Shift_JIS / EUC-JP) or HTTP
     /// wire format / binary accurately.
-    struct ShellRawResult {
-        let exitCode: Int32
-        let stdout: Data
-        let timedOut: Bool
+    public struct ShellRawResult: Sendable {
+        public let exitCode: Int32
+        public let stdout: Data
+        public let timedOut: Bool
 
-        init(exitCode: Int32, stdout: Data, timedOut: Bool = false) {
+        public init(exitCode: Int32, stdout: Data, timedOut: Bool = false) {
             self.exitCode = exitCode
             self.stdout = stdout
             self.timedOut = timedOut
@@ -274,7 +274,7 @@ enum ShellHelper {
     /// `Task.cancel` propagation also goes through the same TERM→KILL path. This
     /// avoids shell commands running on in the background after a turn is
     /// cancelled.
-    static func run(
+    public static func run(
         executable: String,
         arguments: [String],
         workingDirectory: URL? = nil,
@@ -341,7 +341,7 @@ enum ShellHelper {
     /// explicitly need longer (= cloning a large repository, etc.), the caller
     /// overrides `timeoutSeconds`. Passing `nil` makes it fully unbounded, but
     /// avoid it whenever possible.
-    static let runShellDefaultTimeoutSec = 1800
+    public static let runShellDefaultTimeoutSec = 1800
 
     /// Subprocess launcher supporting raw Data output + full environment-variable
     /// replacement. Built on `run()`'s logic but changing:
@@ -362,7 +362,7 @@ enum ShellHelper {
     /// intentional: the policy is to not break the existing impl, to avoid
     /// disturbing the delicate process group / lifecycle / cancellation / EINTR
     /// paths.
-    static func runRaw(
+    public static func runRaw(
         executable: String,
         arguments: [String],
         workingDirectory: URL? = nil,
@@ -679,7 +679,7 @@ enum ShellHelper {
         }
     }
 
-    static func runShell(
+    public static func runShell(
         command: String,
         workingDirectory: URL? = nil,
         environment: [String: String]? = nil,

@@ -12,14 +12,14 @@ import Foundation
 /// On the curl side, `--resolve <host>:<port>:<verified_ip>` passes the verified
 /// IP to close off DNS rebinding (= IP swap between verification time and
 /// connection time).
-enum SSRFGuard {
-    enum ResolveError: Error, LocalizedError {
+public enum SSRFGuard {
+    public enum ResolveError: Error, LocalizedError, Sendable {
         case invalidHost
         case dnsFailed(host: String, gaiCode: Int32)
         case noAddresses(host: String)
         case nonPublicAddress(host: String, ip: String)
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
             case .invalidHost:
                 return "host が空 or 不正"
@@ -34,14 +34,19 @@ enum SSRFGuard {
         }
     }
 
-    struct ResolvedAddress: Equatable {
-        let raw: String // string representation like "203.0.113.5" / "2001:db8::1"
-        let isIPv6: Bool
+    public struct ResolvedAddress: Equatable, Sendable {
+        public let raw: String // string representation like "203.0.113.5" / "2001:db8::1"
+        public let isIPv6: Bool
+
+        public init(raw: String, isIPv6: Bool) {
+            self.raw = raw
+            self.isIPv6 = isIPv6
+        }
     }
 
     /// Resolve `host` to all A/AAAA records. Uses `getaddrinfo(3)`, so /etc/hosts
     /// is honored too (= follows content the user intentionally overrode).
-    static func resolve(host: String, port: UInt16) throws -> [ResolvedAddress] {
+    public static func resolve(host: String, port: UInt16) throws -> [ResolvedAddress] {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHost.isEmpty else { throw ResolveError.invalidHost }
 
@@ -70,12 +75,14 @@ enum SSRFGuard {
                 let sin = info.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
                 var addr = sin.sin_addr
                 _ = inet_ntop(AF_INET, &addr, &buf, socklen_t(buf.count))
-                addresses.append(ResolvedAddress(raw: String(cString: buf), isIPv6: false))
+                let ipStr = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                addresses.append(ResolvedAddress(raw: ipStr, isIPv6: false))
             case AF_INET6:
                 let sin6 = info.ai_addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
                 var addr = sin6.sin6_addr
                 _ = inet_ntop(AF_INET6, &addr, &buf, socklen_t(buf.count))
-                addresses.append(ResolvedAddress(raw: String(cString: buf), isIPv6: true))
+                let ipStr = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                addresses.append(ResolvedAddress(raw: ipStr, isIPv6: true))
             default:
                 break
             }
@@ -87,7 +94,7 @@ enum SSRFGuard {
 
     /// Verify that all IPs are globally reachable. Throws if even one is
     /// non-public. Returns the addresses that passed (in getaddrinfo return order).
-    static func validateAllPublic(host: String, addresses: [ResolvedAddress]) throws -> [ResolvedAddress] {
+    public static func validateAllPublic(host: String, addresses: [ResolvedAddress]) throws -> [ResolvedAddress] {
         for addr in addresses {
             if !isGloballyReachable(addr) {
                 throw ResolveError.nonPublicAddress(host: host, ip: addr.raw)
@@ -96,7 +103,7 @@ enum SSRFGuard {
         return addresses
     }
 
-    static func isGloballyReachable(_ address: ResolvedAddress) -> Bool {
+    public static func isGloballyReachable(_ address: ResolvedAddress) -> Bool {
         if address.isIPv6 {
             return isPublicIPv6(address.raw)
         }
@@ -107,11 +114,9 @@ enum SSRFGuard {
 
     /// IANA IPv4 Special-Purpose Address Registry (based on RFC 6890). A block-list
     /// approach that blocks everything except "Globally Reachable: True".
-    private static func isPublicIPv4(_ str: String) -> Bool {
+    public static func isPublicIPv4(_ str: String) -> Bool {
         var addr = in_addr()
         guard inet_pton(AF_INET, str, &addr) == 1 else { return false }
-        // s_addr is network byte order, so convert to host order for prefix
-        // comparison.
         let ip = UInt32(bigEndian: addr.s_addr)
 
         // 0.0.0.0/8 "This network"
@@ -156,7 +161,7 @@ enum SSRFGuard {
     // MARK: - IPv6 RFC 6890 special-use prefixes
 
     /// IPv6 Special-Purpose Address Registry.
-    private static func isPublicIPv6(_ str: String) -> Bool {
+    public static func isPublicIPv6(_ str: String) -> Bool {
         var addr6 = in6_addr()
         guard inet_pton(AF_INET6, str, &addr6) == 1 else { return false }
         let bytes: [UInt8] = withUnsafeBytes(of: &addr6) { Array($0) }
@@ -181,6 +186,8 @@ enum SSRFGuard {
         // 2001::/23 IETF Protocol Assignments (covers: 2001:db8::/32 documentation,
         // 2001:2::/48 benchmarking, 2001:10::/28 ORCHID-deprecated, etc.)
         if matchPrefix(bytes, prefix: [0x20, 0x01, 0x00], bits: 23) { return false }
+        // 2001:db8::/32 Documentation (RFC 3849)
+        if matchPrefix(bytes, prefix: [0x20, 0x01, 0x0D, 0xB8], bits: 32) { return false }
         // 2001:20::/28 ORCHIDv2 (RFC 7343) — normally not treated as a public destination
         if matchPrefix(bytes, prefix: [0x20, 0x01, 0x00, 0x20], bits: 28) { return false }
         // 2002::/16 6to4 — could recursively verify whether the embedded IPv4 is
@@ -209,10 +216,6 @@ enum SSRFGuard {
     /// `assert` it would be stripped in release builds and fall into "doesn't match
     /// the block list = treated as public (fail-open)," which is fatal for an SSRF
     /// guard helper, so it's set up to always detect this in both debug/release.
-    /// A short `bytes` (e.g. in6_addr under 16 bytes) is an input-data-dependent
-    /// anomaly, so returning false stays on the safe side (= it falls into the
-    /// "don't block" path here, but is rejected separately by the resolve-side
-    /// validation).
     private static func matchPrefix(_ bytes: [UInt8], prefix: [UInt8], bits: Int) -> Bool {
         let fullBytes = bits / 8
         let remainBits = bits % 8

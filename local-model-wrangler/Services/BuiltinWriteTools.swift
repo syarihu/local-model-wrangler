@@ -1,5 +1,7 @@
 import AppKit
+import CommandSecurity
 import Foundation
+import Utility
 
 /// Write-side builtin tools (`Write`, `Edit`, `git_commit`,
 /// `git_create_branch`, `git_push`, `gh_pr_create`) that complement the
@@ -966,7 +968,7 @@ enum BuiltinWriteTools {
         }
     }
 
-    private static let maxDiffChars = 6000
+    private static let maxDiffChars = OutputCaps.maxDiffChars
 
     /// Attach a diff block to a tool result header. Truncates oversized diffs
     /// so a giant edit doesn't blow the chat / context window.
@@ -1000,15 +1002,15 @@ enum BuiltinWriteTools {
     private static let runCommandDefaultTimeoutSec = 300
     private static let runCommandMinTimeoutSec = 30
     private static let runCommandMaxTimeoutSec = 1800
-    private static let runCommandMaxResultChars = 16 * 1024
-    private static let runCommandHeadChars = 4 * 1024
-    private static let runCommandTailChars = 12 * 1024
+    private static let runCommandMaxResultChars = OutputCaps.runCommandMaxResultChars
+    private static let runCommandHeadChars = OutputCaps.runCommandHeadChars
+    private static let runCommandTailChars = OutputCaps.runCommandTailChars
     /// Upper bound for the whole labeled result (exit_code + error_lines + tail
     /// + marker). Kept comfortably below the outer
     /// `BuiltinToolProvider.truncateResult` (16KB) to guarantee the trailing
     /// drill-in marker isn't cut. Significantly reduced from the old 16KB
     /// head+tail blob to curb prompt bloat on local LLMs.
-    private static let runCommandLabeledMaxChars = 6 * 1024
+    private static let runCommandLabeledMaxChars = OutputCaps.runCommandLabeledMaxChars
     /// Output at or below this byte count skips the label scaffolding and is
     /// returned nearly raw with a single `exit_code` line (don't drown trivial
     /// commands in labels).
@@ -1019,9 +1021,9 @@ enum BuiltinWriteTools {
     private static let runCommandTailMaxBytes = 3 * 1024
     /// Max characters per displayed line (prevents a huge single line from
     /// blowing the budget). Matched with `BuiltinToolProvider.maxLineChars` (500).
-    private static let runCommandDisplayLineMaxChars = 500
+    private static let runCommandDisplayLineMaxChars = OutputCaps.runCommandDisplayLineMaxChars
     /// Per-call output cap for `read_command_log` (guaranteed below the outer 16KB cap).
-    private static let readCommandLogMaxChars = 8 * 1024
+    private static let readCommandLogMaxChars = OutputCaps.readCommandLogMaxChars
     /// Cap on the number of retained full logs (combined with day-based retention).
     private static let runCommandLogCountCap = 200
     /// Avoid concurrent-write races: never prune logs newer than this many seconds.
@@ -1061,405 +1063,7 @@ enum BuiltinWriteTools {
     private static let runCommandApprovalSingleLineMax = 400
     private static let runCommandApprovalDetailMax = 4 * 1024
 
-    // Set of command patterns that **always force the approval UI** even in
-    // `.autoCommand` mode. The last line of defense that overrides LLM judgment
-    // (`requires_approval`), guaranteeing the user that "even if the danger
-    // assessment is wrong, no catastrophic accident results".
-    //
-    // Detection categories:
-    // 1. **Privilege escalation** (`sudo` in command position)
-    // 2. **Remote code execution** (`curl|sh`, `bash <(curl)`, `wget|sh`, etc.)
-    // 3. **catastrophic recursive delete** (`rm -[rRfF...]` of root/home/wildcard)
-    // 4. **raw disk / filesystem destruction** (`dd`, `mkfs*`, `diskutil eraseDisk`)
-    // 5. **destructive permission change on a system path** (`chmod -R` / `chown -R` on / /System /usr /etc)
-    // 6. **fork bomb**
-    // 7. **inline interpreter execution** (`python -c`, `perl -e`, `ruby -e`,
-    //    `node -e`, `osascript -e`, etc.) — passes arbitrary code as a string,
-    //    so detection of inner sudo / rm -rf etc. doesn't work. In auto mode,
-    //    require approval uniformly.
-    // 8. **`env -S` / `env --split-string` argv injection** — macOS
-    //    `/usr/bin/env`'s `-S "str"` splits str shell-like and injects it as
-    //    **additional argv** (verified on a real machine that
-    //    `env -S '-i sudo ls'` works). Absorbing it via the env prefix
-    //    allowlist would completely bypass detection of `sudo` / inline
-    //    interpreters, so blanket-deny on sight of `-S` / `--split-string`.
-    //    Benign uses where `-S` itself carries a value
-    //    (`env -S 'PRINTF=hello' printf ...` etc.) are also funneled to approval.
-    //
-    // Residual risk (intentionally out of scope for the deny-list):
-    // - Persistent environment changes like `git config --global` are left to
-    //   LLM judgment (not immediately catastrophic).
-    // - Execution via a script file like `python script.py` can't be detected
-    //   because its contents are invisible.
-    //
-    // Expand scope cautiously and based on real harm: when in doubt about
-    // "should I add one more", the right move is to first defer to LLM judgment
-    // (`requires_approval`).
-
-    /// Expression for one token accepted by the `env` prefix (one directional
-    /// fragment of the regex). Shared by all three sites — top-level sudo /
-    /// inline interpreter / child shell wrapper — to prevent fixing only one
-    /// and missing the others.
-    /// Accepted forms:
-    /// - assignment: `NAME=val`, `"NAME=val"`, `'NAME=val'`
-    /// - value-taking short opt (allowlist): `-u NAME`, `-C dir`, `-P utilpath`.
-    ///   **Also allows the attached form (`-C/tmp`, `-P/bin`) and a value-taking
-    ///   opt mixed at the tail of a bundle (the trailing `C` in `-uvC /tmp`)**.
-    ///   `-P` is a utilpath option (PATH override) specific to macOS
-    ///   `/usr/bin/env`, so don't forget to include it.
-    /// - value-taking long opt: `--unset NAME` / `--unset=NAME` etc.
-    /// - general long opt: `--name` / `--name=value`
-    /// - short opt bundle: `-i`, `-0`, `-iv` etc. (value-less only; does **not**
-    ///   include `S`)
-    /// - terminator: `--`
-    ///
-    /// **`-S` / `--split-string` is intentionally excluded**: macOS
-    /// `/usr/bin/env`'s `-S "str"` splits str shell-like and injects it as
-    /// **additional argv** (`env -S '-i sudo ls'` can launch sudo). Including it
-    /// in the env prefix would create a bypass path, so it is kept out of the
-    /// `envPrefixToken` allowlist and instead `alwaysDangerousPatterns`
-    /// immediately denies on sight of `env -S` / `env --split-string`.
-    /// Result: even if a short opt bundle `-[A-Za-z0-9-]+` contains `S`, the
-    /// later `-S` deny rule fires from another part of the same command string,
-    /// so it isn't a bypass.
-    ///
-    /// When the body starts with a token that is not an assignment / option,
-    /// like `env A=1 echo sudo`, the env block stops just before it and the
-    /// later regex requiring `\s+sudo` yields a false negative (i.e. the safe
-    /// side).
-    /// Note: alternation order matters. Unless the value-taking short opt
-    /// (`-uvC /tmp` etc.) is tried first, the general short opt bundle
-    /// (`-[A-RT-Za-rt-z0-9-]+`) would greedily consume all of `-uvC` and fail
-    /// to consume the value (`/tmp`). The regex engine's backtracking is steered
-    /// so only `-uv` remains as the short-opt prefix and `C` matches as a
-    /// value-taking option.
-    ///
-    /// **`S` / `s` is intentionally excluded from the short opt bundle**
-    /// (`-[A-RT-Za-rt-z0-9-]+`): absorbing `-S` in the env block would prevent
-    /// `alwaysDangerousPatterns #8` (`env -S` blanket deny) from firing later
-    /// and allow a bypass. Any short opt bundle containing `S` (`-S`, `-vS`,
-    /// `-Sv`) is not accepted by the env block → the env block stops before `-S`
-    /// → it flows straight into the trigger part of the env -S rule and is
-    /// detected. Lowercase `s` is not a valid `/usr/bin/env` flag, but it's
-    /// excluded too for symmetry (to prevent case-distinction bugs).
-    private static let envPrefixToken: String = #"""
-    (?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*'|-[A-Za-z0-9]*[uCP](?:\s+\S+|\S+)|--(?:unset|chdir)(?:=\S+|\s+\S+)|--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-RT-Za-rt-z0-9][A-RT-Za-rt-z0-9-]*|--)
-    """#.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    /// Version of `envPrefixToken` with `--` (terminator) excluded. Exclusive to
-    /// the `env -S` rule: when `-S` appears after `--`, like `env -- -S 'sudo'`,
-    /// the shell treats everything after `--` as positional arguments (on a real
-    /// machine `/usr/bin/env -- -S printf ok` becomes
-    /// `env: -S: No such file or directory` and no argv injection occurs), so
-    /// rule #8 should **not match**. To stop the env-block scan before `--`,
-    /// this uses a variant with `--` removed from the token alternation
-    /// (addresses codex 10R finding L1).
-    /// The sudo / inline interpreter rules use the original `envPrefixToken`, so
-    /// they are unaffected (`env -- sudo` is still detected via the sudo rule's
-    /// env block).
-    private static let envPrefixTokenNoTerminator: String = #"""
-    (?:[_A-Za-z][_A-Za-z0-9]*=\S+|"[_A-Za-z][_A-Za-z0-9]*=[^"]*"|'[_A-Za-z][_A-Za-z0-9]*=[^']*'|-[A-Za-z0-9]*[uCP](?:\s+\S+|\S+)|--(?:unset|chdir)(?:=\S+|\s+\S+)|--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-RT-Za-rt-z0-9][A-RT-Za-rt-z0-9-]*)
-    """#.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    /// Repetition of `env(?:\s+token)*\s+`. 0..N env prefixes.
-    private static var envPrefixOptional: String {
-        #"(?:env(?:\s+\#(envPrefixToken))*\s+)*"#
-    }
-
-    private static let alwaysDangerousPatterns: [(NSRegularExpression, String)] = {
-        let raw: [(String, String)] = [
-            // 1. sudo / su / doas: privilege escalation is detected only when it
-            //    appears in command position (don't false-positive on a benign
-            //    literal like `echo sudo`). command position = start of the
-            //    string, right after `;` `&` `|` `&&` `||`, right after `(`
-            //    (subshell start), right after `\` (backslash escape).
-            //    The `env` prefix, via `envPrefixToken`, allows any combination
-            //    of assignment + option + value-taking option + terminator:
-            //    `env FOO=bar sudo` / `env -i sudo` / `env -u FOO sudo`
-            //    / `env --unset=FOO sudo` / `env --unset FOO sudo` are all caught.
-            //    `(sudo ls)` (subshell) and `\sudo ls` (PATH alias evasion) are
-            //    also treated as command position.
-            //
-            //    `[\"']` (right after a quote) is intentionally **not** included:
-            //    it has the side effect of false-positiving on a literal like
-            //    `echo "sudo ls"`, and the `bash -c "sudo ls"` path it should
-            //    cover is redundant because `childShellWrapperRegex` extracts the
-            //    quoted inside and re-checks recursively (where sudo is anchored
-            //    at `^`, so the command-position check applies).
-            (
-                #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\#(envPrefixOptional)(?:sudo|doas|pkexec|su)(\s|$)"#,
-                "Privilege escalation (`sudo` / `su` / `doas` / `pkexec`) — must be approved explicitly even in auto mode."
-            ),
-            // 2. Remote code execution: `curl ... | sh`, `wget ... | bash`,
-            //    `bash <(curl ...)`, `eval "$(curl ...)"`, `source <(curl ...)`,
-            //    `. <(curl ...)` etc. Dangerous when the pipe target is
-            //    sh/bash/zsh/python/ruby/node.
-            (
-                #"(?i)(?:curl|wget|fetch)\s+[^|]*\|\s*(?:sh|bash|zsh|python|ruby|node|perl)(\s|$)"#,
-                "Remote code execution (download piped into shell interpreter) — must be approved."
-            ),
-            (
-                #"(?i)(?:bash|sh|zsh)\s+<\s*\(\s*(?:curl|wget|fetch)"#,
-                "Remote code execution via process substitution (`<(curl ...)`) — must be approved."
-            ),
-            // Command substitution + eval combinations like
-            // `eval "$(curl ...)"`, `eval $(curl ...)`. `source <(curl ...)` /
-            // `. <(curl ...)` are the same kind (run arbitrary code in the
-            // current shell). Covers `eval` / `source` / `.` (dot command) all.
-            (
-                #"(?i)(?:^|[\s;&|])\s*(?:eval|source|\.)\s+[^;&|]*(?:\$\(\s*(?:curl|wget|fetch)|<\s*\(\s*(?:curl|wget|fetch))"#,
-                "Remote code execution via `eval`/`source`/`.` of `curl`/`wget` output — must be approved."
-            ),
-            // 3. Destructive rm -rf: detects, order-independently, patterns where
-            //    the flag bundle contains both `r` and `f` (`-rf` / `-fr` /
-            //    `-rfv` / `-Rfv` all match). Targets are root / home / wildcard.
-            //    `rm -rf path/under/repo` is not false-positived.
-            (
-                #"(?i)\brm\s+(?:-\S*r\S*f\S*|-\S*f\S*r\S*)\b[^|;&]*\s+(/|/\*|~|~/?\*?|\$HOME|\$\{HOME\})(\s|$)"#,
-                "Catastrophic recursive delete (`rm -rf` of /, ~, or $HOME) — must be approved."
-            ),
-            // 4. Raw disk / filesystem destruction. Even parsing `dd`'s `of=`
-            //    literal path can be circumvented via a symlink
-            //    (`ln -s /dev/disk0 ~/safe && dd of=~/safe`). In auto mode it's
-            //    safer to require approval for all of `dd` (i.e. file-copy uses
-            //    like `dd if=foo of=bar` also need approval, but auto mode is
-            //    designed to choose "safety over convenience").
-            (
-                #"(?i)\bdd\s+"#,
-                "Raw disk / file copy via `dd` — symlink bypass risk; must be approved in auto mode."
-            ),
-            (
-                #"(?i)\bmkfs(?:\.[a-z0-9]+)?\b"#,
-                "Filesystem creation (`mkfs`) — must be approved."
-            ),
-            (
-                #"(?i)\bdiskutil\s+(?:eraseDisk|eraseVolume|secureErase|partitionDisk|reformat)\b"#,
-                "Disk destruction via `diskutil eraseDisk` etc. — must be approved."
-            ),
-            // 5. Recursive permission change on a system path
-            (
-                #"(?i)\b(?:chmod|chown|chgrp)\s+(?:-\S*[rR]\S*\s+)+[^|;&]*?\s(/|/System|/usr|/etc|/Library|/bin|/sbin|/private)(?:\s|/|$)"#,
-                "Recursive permission/ownership change on a system path — must be approved."
-            ),
-            // 6. fork bomb: self-replicating function of the `:(){ :|:& };:`
-            //    kind. Simplified match.
-            (
-                #":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"#,
-                "Fork bomb pattern — must be approved."
-            ),
-            // 7. Inline interpreter execution: `python -c "..."` / `perl -e "..."` /
-            //    `ruby -e "..."` / `node -e "..."` / `osascript -e "..."` /
-            //    `php -r "..."` / `Rscript -e "..."` etc. The argument string is
-            //    an arbitrary program, so inner sudo / rm -rf / curl|sh can't be
-            //    tracked by static analysis (i.e. the deny-list is neutralized).
-            //    In auto mode, uniformly require approval for these launches
-            //    with -c / -e / -r flags. File-based invocations like
-            //    `python script.py` are a separate problem with invisible
-            //    contents, out of scope for the deny-list (i.e. LLM judgment +
-            //    user responsibility).
-            //
-            //    For bypass resistance:
-            //    - The executable name allows absolute / relative paths via
-            //      `(?:\S*/)?` (`/usr/bin/python3`, `/opt/homebrew/bin/python3.12` etc.)
-            //    - The version suffix `[23](?:\.\d+)?` allows `python3` /
-            //      `python3.12` etc.
-            //    - Leading options are absorbed by
-            //      `(?:(?!-[A-Za-z]*[cer][A-Za-z]*\b)-\S+(?:\s+(?:'[^']*'|"[^"]*"|[^-\s]\S*))?\s+)*`
-            //      which **absorbs unbounded repetitions** of both "`-opt` alone"
-            //      and "`-opt value`". The arbitrary cap (`{0,8}`) was removed
-            //      (codex 10R finding H3: real-machine bypass confirmed with
-            //      `python -W ignore ×9 -c '...'`).
-            //      **The leading negative lookahead
-            //      `(?!-[A-Za-z]*[cer][A-Za-z]*\b)` is required**: without it,
-            //      the real `-c` in `python -W "-c print" -c "real"` would be
-            //      greedily consumed as "the next leading option", never reaching
-            //      the trigger, and bypass. The lookahead guarantees "don't enter
-            //      the loop if the next token is the trigger". **The value part
-            //      allows a quoted form**: so that a value that is a `-`-starting
-            //      quoted string, like `python -W "-c print" -c "real"`, can be
-            //      absorbed (addresses codex 9R finding H4).
-            //
-            //      ReDoS safety: each iteration consumes at least `-X<space>` =
-            //      3 chars ⇒ total iterations are linearly bounded by
-            //      string_length / 3. The lookahead is O(token_length) evaluated
-            //      per iteration, but linear overall (each char is scanned only
-            //      once), so the whole thing is linear.
-            //    - The trailing flag `-[A-Za-z]*[cer][A-Za-z]*` detects **when the
-            //      flag bundle contains c/e/r** (also catches single flag bundles
-            //      like `python -uc "..."` / `perl -nle`)
-            //    - The env prefix shares `envPrefixOptional`
-            //      (`env A=1 python -uc "..."` / `env -i python -c "..."` /
-            //      `env --unset=FOO python -c "..."` etc.)
-            //    - Script-based invocations like `python script.py -c arg`
-            //      **can't be absorbed as a leading option because the value is a
-            //      bare token not starting with `-`** (`-\S+` requires a `-`
-            //      start) → 0 loop iterations → `script.py` also doesn't start
-            //      with `-[cer]` → no match, avoiding a false positive.
-            //
-            //    `[\"']` (right after a quote) is intentionally left out as in the
-            //    sudo rule: to not false-positive on a literal like
-            //    `echo "python -c print"`.
-            (
-                #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\#(envPrefixOptional)(?:\S*/)?(?:python(?:[23](?:\.\d+)?)?|perl(?:5)?|ruby|node|osascript|php|Rscript|deno|bun|tclsh|lua)\s+(?:(?!-[A-Za-z]*[cer][A-Za-z]*\b)-\S+(?:\s+(?:'[^']*'|"[^"]*"|[^-\s]\S*))?\s+)*-[A-Za-z]*[cer][A-Za-z]*\b"#,
-                "Inline interpreter execution (`python -c`, `perl -e`, `node -e`, etc.) — payload is opaque to deny-list, must be approved."
-            ),
-            // 8. `env -S` / `env --split-string` argv injection: macOS
-            //    `/usr/bin/env`'s `-S "str"` splits str shell-like and injects it
-            //    as additional argv. `env -S '-i sudo ls'` can launch `sudo`
-            //    (verified on a real machine that `/usr/bin/env -S '-i printf foo'`
-            //    works). Allowing it would completely bypass detection of sudo /
-            //    inline interpreters, so blanket-deny the moment `-S` /
-            //    `--split-string` appears after an `env`-family command.
-            //
-            //    Detection conditions:
-            //    - command position (`^` / `;` / `&` / `|` / `(` / `` ` ``
-            //      / `$(` / `\`) — fully aligned with the `sudo` rule. Bare `\s`
-            //      is intentionally excluded (to not false-positive on a mere
-            //      argument string like `echo env -S sudo`; addresses codex 9R
-            //      finding L1)
-            //    - `\benv` (word boundary avoids false-positiving on `genv` etc.)
-            //    - from there, scan the env block with **no upper bound** via
-            //      **0..N repetitions of `envPrefixTokenNoTerminator`**. An
-            //      arbitrary token cap like `(?:\S+\s+){0,16}` would let an
-            //      attacker bypass by simply padding with 17+ legal tokens
-            //      (`-u NAME`) (verified on a real machine, codex 9R finding H1).
-            //      Since the short opt bundle of `envPrefixToken` excludes `S` /
-            //      `s`, `-S` isn't absorbed by the env block and always reaches
-            //      the later trigger part.
-            //      **`--` (terminator) is excluded from the env block token**:
-            //      `env -- -S` treats `-S` as a utility name in the shell so no
-            //      argv injection occurs, hence not a false positive (codex 10R
-            //      finding L1)
-            //    - then `-S` (short opt bundle containing `S`) or
-            //      `--split-string` appears. **Allows `["']?` around the option
-            //      name**: with shell quote removal, `env "-S" "..."` produces the
-            //      same argv injection as `env -S ...`. Verified on a real machine
-            //      that `/usr/bin/env "-S" "printf ok"` works (addresses codex 10R
-            //      finding H1).
-            //    - a value is **required right after** `-S`/`--split-string`
-            //      (empty `-S` is meaningless, and this avoids a benign false
-            //      positive)
-            //
-            //    Benign uses (`env -S '-i printf hi'`) are also funneled to
-            //    approval: it's fundamentally dangerous as an argv-injection path,
-            //    so uniformly routing through the approval UI in auto mode is the
-            //    correct trade-off.
-            (
-                #"(?i)(?:^|[;&|(]|`|\$\(|\\)\s*\benv(?:\s+\#(envPrefixTokenNoTerminator))*\s+(?:["']?-[A-Za-z0-9]*S["']?(?:\s+\S+|\S+)|["']?--split-string["']?(?:["']?=["']?\S+|\s+\S+))"#,
-                "`env -S` / `env --split-string` injects argv tokens (e.g. `env -S '-i sudo'`) — must be approved."
-            )
-        ]
-        return raw.compactMap { pattern, reason in
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-            return (regex, reason)
-        }
-    }()
-
-    /// Simplified pattern detection to extract the quoted inside of
-    /// `bash -c "..."` / `sh -c "..."` / `zsh -c "..."` and apply the deny-list
-    /// recursively. Curbs bypass via a child shell launcher. A minimal defense
-    /// that does not fully implement a shell parser; with multiple quotes or
-    /// complex escapes it only picks up the first single/double-quote span.
-    /// Still, it blocks typical bypasses like `bash -c 'sudo ls'` /
-    /// `sh -c "rm -rf /"`.
-    ///
-    /// The env prefix shares the same `envPrefixToken` as the top-level sudo
-    /// regex: it allows any combination of assignment (un-quoted / DQ / SQ),
-    /// value-taking option (`-u NAME`, `-C dir`, `--unset NAME`, `--unset=NAME`
-    /// etc.), general long opt, short opt, and `--`. It also catches
-    /// env-prefixed wrappers like `env -i bash -c "rm -rf /"` /
-    /// `env --unset=FOO bash -c "rm -rf /"`.
-    ///
-    /// Shell launch options (`bash -l -c`, `bash --noprofile -c`, `zsh -f -c`,
-    /// `sh -euxc` etc.) are allowed in any number before requiring a short
-    /// option bundle containing `-c`.
-    ///
-    /// **Three quote forms**:
-    /// - single-quote: `'...'` (no escapes, shell standard)
-    /// - double-quote: `"..."` (`$VAR` expands, but this regex only extracts the
-    ///   string)
-    /// - **ANSI-C quoting**: `$'...'` (bash extension interpreting escapes like
-    ///   `\n` `\t`). Failing to capture forms that work on a real machine like
-    ///   `bash -c $'sudo ls'` would bypass outright due to dropping `[\"']` from
-    ///   the top-level sudo rule (addresses codex 9R finding H3). This regex
-    ///   does not interpret inner escapes and extracts the raw string, with the
-    ///   recursive deny-list applied so it also reacts to a literal string like
-    ///   `\\nsudo` (erring toward false positive over false negative).
-    ///
-    /// **Any number of env prefixes** (uses `envPrefixOptional`): so the wrapper
-    /// can be extracted even with multiple `env` wraps like
-    /// `env A=1 env B=2 bash -c $'sudo ls'` (addresses codex 10R finding H2;
-    /// verified on a real machine that multiple wraps work). The old
-    /// `envPrefixSingleOptional`, limited to one, was retired to match the same
-    /// scan strength as the top-level rules.
-    private static let childShellWrapperRegex: NSRegularExpression? = {
-        let pattern = #"(?i)\b\#(envPrefixOptional)(?:bash|sh|zsh|fish|ksh)(?:\s+(?:--[A-Za-z][A-Za-z0-9-]*(?:=\S+)?|-[A-Za-bd-z][A-Za-bd-z0-9-]*))*\s+-[A-Za-z]*c[A-Za-z]*\s+(?:'([^']*)'|"([^"]*)"|\$'([^']*)')"#
-        return try? NSRegularExpression(pattern: pattern)
-    }()
-
-    /// Returns a normalized version of the command string with Unicode
-    /// normalization applied and invisible/zero-width characters stripped.
-    /// Prevents bypasses like `s\u{200B}udo` / `s\u{FEFF}udo`. NFKC also
-    /// includes compatibility normalization like `sudo` ⇔ `ｓｕｄｏ` (full-width),
-    /// so the deny-list can be applied in a form closer to what the shell
-    /// interprets.
-    private static func normalizeForDangerCheck(_ command: String) -> String {
-        let nfkc = command.precomposedStringWithCompatibilityMapping
-        var result = ""
-        result.reserveCapacity(nfkc.count)
-        for scalar in nfkc.unicodeScalars {
-            // Strip all Cf (Format) category → removes BiDi controls / zero-width
-            if scalar.properties.generalCategory == .format { continue }
-            // Don't exclude NBSP etc. (the shell may handle them)
-            if scalar.value == 0xFEFF { continue } // BOM
-            result.unicodeScalars.append(scalar)
-        }
-        return result
-    }
-
-    /// Returns a reason if the command string matches any of
-    /// `alwaysDangerousPatterns`. The decision that force-triggers the approval
-    /// UI even in auto mode. It prioritizes the risk of a false negative (i.e.
-    /// letting something dangerous through) over false positives, so the
-    /// patterns are written somewhat strictly.
-    ///
-    /// - Step 1: normalize the string with NFKC + zero-width strip
-    /// - Step 2: apply the top-level deny-list
-    /// - Step 3: if a child shell wrapper (`bash -c '...'`) is detected, run the
-    ///   quoted inside recursively through the deny-list (blocks bypasses like
-    ///   `bash -c "sudo ls"`)
-    private static func alwaysDangerousReason(forCommand command: String) -> String? {
-        let normalized = normalizeForDangerCheck(command)
-        if let reason = matchTopLevelDangerPattern(normalized) {
-            return reason
-        }
-        // Recursively check the quoted inside of a child shell wrapper, one level deep.
-        if let wrapperRegex = childShellWrapperRegex {
-            let nsString = normalized as NSString
-            let range = NSRange(location: 0, length: nsString.length)
-            for match in wrapperRegex.matches(in: normalized, range: range) {
-                for groupIdx in 1 ..< match.numberOfRanges {
-                    let r = match.range(at: groupIdx)
-                    guard r.location != NSNotFound else { continue }
-                    let inner = nsString.substring(with: r)
-                    if let innerReason = matchTopLevelDangerPattern(inner) {
-                        return "(via child shell): \(innerReason)"
-                    }
-                }
-            }
-        }
-        return nil
-    }
-
-    private static func matchTopLevelDangerPattern(_ command: String) -> String? {
-        let range = NSRange(command.startIndex ..< command.endIndex, in: command)
-        for (regex, reason) in alwaysDangerousPatterns {
-            if regex.firstMatch(in: command, range: range) != nil {
-                return reason
-            }
-        }
-        return nil
-    }
+    // Dangerous command detection is encapsulated in CommandSecurityPolicy (Security module).
 
     private static func runRunCommand(arguments: [String: Any]) async -> String {
         guard let command = (arguments["command"] as? String)?
@@ -1514,7 +1118,7 @@ enum BuiltinWriteTools {
         //    follows LLM judgment
         // 3. **LLM judgment**: if the LLM specifies `requires_approval: true`,
         //    show the approval UI
-        let denyListReason = alwaysDangerousReason(forCommand: command)
+        let denyListReason = CommandSecurityPolicy.dangerousReason(forCommand: command)
         let mode = sessionMode(from: arguments)
         let llmRequestedApproval = (arguments["requires_approval"] as? Bool) ?? false
         let needsApproval: Bool

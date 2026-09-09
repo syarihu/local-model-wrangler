@@ -14,11 +14,34 @@ let package = Package(
         .package(url: "https://github.com/jpsim/Yams.git", from: "6.0.0")
     ],
     targets: [
+        .target(
+            name: "Utility",
+            dependencies: [
+                "Yams"
+            ],
+            path: "Sources/Utility"
+        ),
+        .target(
+            name: "CommandSecurity",
+            dependencies: [
+                "Utility"
+            ],
+            path: "Sources/CommandSecurity"
+        ),
+        .testTarget(
+            name: "CommandSecurityTests",
+            dependencies: [
+                "CommandSecurity"
+            ],
+            path: "Tests/CommandSecurityTests"
+        ),
         .executableTarget(
             name: "local-model-wrangler",
             dependencies: [
                 "Yams",
-                "LMWProtocol"
+                "LMWProtocol",
+                "Utility",
+                "CommandSecurity"
             ],
             path: "local-model-wrangler"
         ),
