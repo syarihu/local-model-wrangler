@@ -2412,7 +2412,7 @@ class ChatService: ObservableObject {
                 )
                 return ToolOutcome(callID: call.id, text: result, isError: false)
             } catch {
-                let msg = error.localizedDescription
+                let msg = Self.toolResultErrorText(error)
                 await AgentMetricsLogger.shared.logToolCall(
                     turnID: turnID,
                     toolName: call.name,
@@ -2645,6 +2645,22 @@ class ChatService: ObservableObject {
     /// [USER_DENIED]` prefix avoids an unnecessary dedup history clear. The
     /// `git_commit` side doesn't get this special case because `git add` may run
     /// before denial (the index may already be changed).
+    /// Renders a thrown error as the text of a failed tool result.
+    ///
+    /// Deliberately avoids `localizedDescription`: tool results go into the prompt,
+    /// and Foundation localizes system errors (`URLError` and friends) to the
+    /// system language, so a Japanese Mac would hand the model Japanese while an
+    /// English one gets English — the same failure producing different prompt bytes.
+    /// `MCPError` renders through its own English `llmDescription`; anything else
+    /// falls back to the domain/code pair, which no locale rewrites.
+    private nonisolated static func toolResultErrorText(_ error: Error) -> String {
+        if let mcpError = error as? MCPError {
+            return mcpError.llmDescription
+        }
+        let nsError = error as NSError
+        return "\(nsError.domain) error \(nsError.code)"
+    }
+
     private static func didMutateState(toolName: String?, isError: Bool, outputText: String) -> Bool {
         guard let toolName, mutatingToolNames.contains(toolName) else { return false }
         if !isError { return true }

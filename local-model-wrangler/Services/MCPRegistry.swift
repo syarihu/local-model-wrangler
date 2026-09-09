@@ -209,7 +209,7 @@ final class MCPRegistry: ObservableObject {
                 guard let url = URL(string: server.url),
                       let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
                 else {
-                    return FailingMCPTransport(message: "URL が不正です: \(server.url)")
+                    return FailingMCPTransport(error: .invalidServerURL(server.url))
                 }
                 switch server.authMode {
                 case .oauth:
@@ -285,7 +285,7 @@ final class MCPRegistry: ObservableObject {
 
     func callTool(name: String, arguments: [String: Any]) async throws -> String {
         guard let route = routes[name], let conn = connections[route.connectionID] else {
-            throw MCPError.rpcError(code: -1, message: "ツール '\(name)' を提供する MCP 接続が見つかりません")
+            throw MCPError.noConnection(toolName: name)
         }
         do {
             let result = try await conn.callTool(name: route.originalName, arguments: arguments)

@@ -622,3 +622,17 @@
 
 /* MARK: Chat session defaults (ChatService) */
 "chat.session.default_title" = "新しいチャット";
+
+/* MARK: MCP transport errors surfaced in the UI (MCPError.errorDescription) */
+"mcp.error.invalid_response" = "MCP応答の形式が不正です";
+"mcp.error.no_response" = "MCP応答が空です（タイムアウト）";
+"mcp.error.rpc" = "MCPエラー (%1$@): %2$@";
+"mcp.error.http" = "MCP HTTPエラー: %@";
+"mcp.error.auth_required" = "認証が必要です（OAuth ログインしてください）";
+"mcp.error.response_too_large" = "MCP応答が大きすぎます (4MB 超)";
+"mcp.error.parse.sse" = "SSE応答パース失敗: %@";
+"mcp.error.parse.json" = "JSON応答パース失敗: %@";
+"mcp.error.parse.sse_missing_data_line" = "SSE応答にdata行なし: %@";
+"mcp.error.parse.sse_json" = "SSE応答のJSONパース失敗: %@";
+"mcp.error.no_connection" = "ツール '%@' を提供する MCP 接続が見つかりません";
+"mcp.error.invalid_server_url" = "URL が不正です: %@";

@@ -623,3 +623,17 @@
 
 /* MARK: Chat session defaults (ChatService) */
 "chat.session.default_title" = "New chat";
+
+/* MARK: MCP transport errors surfaced in the UI (MCPError.errorDescription) */
+"mcp.error.invalid_response" = "Malformed MCP response";
+"mcp.error.no_response" = "Empty MCP response (timed out)";
+"mcp.error.rpc" = "MCP error (%1$@): %2$@";
+"mcp.error.http" = "MCP HTTP error: %@";
+"mcp.error.auth_required" = "Authentication required (log in with OAuth)";
+"mcp.error.response_too_large" = "The MCP response is too large (over 4MB)";
+"mcp.error.parse.sse" = "Failed to parse the SSE response: %@";
+"mcp.error.parse.json" = "Failed to parse the JSON response: %@";
+"mcp.error.parse.sse_missing_data_line" = "The SSE response had no data line: %@";
+"mcp.error.parse.sse_json" = "Failed to parse the JSON in the SSE response: %@";
+"mcp.error.no_connection" = "No MCP connection provides the tool '%@'";
+"mcp.error.invalid_server_url" = "Invalid MCP server URL: %@";

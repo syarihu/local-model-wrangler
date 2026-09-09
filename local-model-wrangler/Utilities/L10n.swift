@@ -2571,4 +2571,71 @@ enum L10n {
     static var chatSessionDefaultTitle: String {
         string("chat.session.default_title")
     }
+
+    // MARK: MCP transport errors surfaced in the UI (MCPError.errorDescription)
+
+    //
+    // The numeric ones take a pre-rendered `String`: `String(format:locale:)` groups
+    // integers by the locale's thousands separator, which would turn the JSON-RPC
+    // code -32700 into "-32,700".
+
+    /// Error: the response was not a well-formed JSON-RPC envelope.
+    static var mcpErrorInvalidResponse: String {
+        string("mcp.error.invalid_response")
+    }
+
+    /// Error: the server sent nothing before the deadline.
+    static var mcpErrorNoResponse: String {
+        string("mcp.error.no_response")
+    }
+
+    /// Error: an `error` envelope. `%1$@` is the code, `%2$@` the server's message.
+    static func mcpErrorRPC(_ code: String, _ message: String) -> String {
+        string("mcp.error.rpc", code, message)
+    }
+
+    /// Error: a non-2xx HTTP status. `%@` is the status.
+    static func mcpErrorHTTP(_ status: String) -> String {
+        string("mcp.error.http", status)
+    }
+
+    /// Error: the server wants an OAuth login first.
+    static var mcpErrorAuthRequired: String {
+        string("mcp.error.auth_required")
+    }
+
+    /// Error: the response exceeded the body cap.
+    static var mcpErrorResponseTooLarge: String {
+        string("mcp.error.response_too_large")
+    }
+
+    /// Error: the SSE body could not be parsed. `%@` is a snippet of it.
+    static func mcpErrorParseSSE(_ snippet: String) -> String {
+        string("mcp.error.parse.sse", snippet)
+    }
+
+    /// Error: the JSON body could not be parsed. `%@` is a snippet of it.
+    static func mcpErrorParseJSON(_ snippet: String) -> String {
+        string("mcp.error.parse.json", snippet)
+    }
+
+    /// Error: the SSE body carried no `data:` line. `%@` is a snippet of it.
+    static func mcpErrorParseSSEMissingDataLine(_ snippet: String) -> String {
+        string("mcp.error.parse.sse_missing_data_line", snippet)
+    }
+
+    /// Error: the SSE body's `data:` payload was not valid JSON. `%@` is a snippet.
+    static func mcpErrorParseSSEJSON(_ snippet: String) -> String {
+        string("mcp.error.parse.sse_json", snippet)
+    }
+
+    /// Error: no connected server advertises the tool. `%@` is the tool name.
+    static func mcpErrorNoConnection(_ toolName: String) -> String {
+        string("mcp.error.no_connection", toolName)
+    }
+
+    /// Error: the configured server URL is unusable. `%@` is the URL.
+    static func mcpErrorInvalidServerURL(_ url: String) -> String {
+        string("mcp.error.invalid_server_url", url)
+    }
 }

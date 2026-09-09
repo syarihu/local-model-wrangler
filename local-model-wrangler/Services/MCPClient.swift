@@ -7,19 +7,72 @@ struct MCPTool: @unchecked Sendable {
 }
 
 enum MCPError: Error, LocalizedError {
+    /// Which payload failed to parse. The cases exist separately from a plain
+    /// message so the failure can be rendered twice — see `llmDescription`.
+    enum ParseFailure {
+        case sse
+        case json
+        case sseMissingDataLine
+        case sseJSON
+    }
+
     case invalidResponse
     case noResponse
+    /// An `error` envelope from the server. `message` is the server's own text,
+    /// so it is passed through untranslated by both renderings.
     case rpcError(code: Int, message: String)
     case http(status: Int)
     case authRequired
+    case responseTooLarge
+    case parseFailure(ParseFailure, snippet: String)
+    case noConnection(toolName: String)
+    case invalidServerURL(String)
 
+    /// User-facing text, localized like any other UI string.
+    ///
+    /// Numbers go through `%@` rather than `%lld` because `String(format:locale:)`
+    /// groups integers by the locale's thousands separator, which would render the
+    /// JSON-RPC code -32700 as "-32,700".
     var errorDescription: String? {
         switch self {
-        case .invalidResponse: return "MCP応答の形式が不正です"
-        case .noResponse: return "MCP応答が空です（タイムアウト）"
-        case let .rpcError(code, message): return "MCPエラー (\(code)): \(message)"
-        case let .http(status): return "MCP HTTPエラー: \(status)"
-        case .authRequired: return "認証が必要です（OAuth ログインしてください）"
+        case .invalidResponse: return L10n.mcpErrorInvalidResponse
+        case .noResponse: return L10n.mcpErrorNoResponse
+        case let .rpcError(code, message): return L10n.mcpErrorRPC(String(code), message)
+        case let .http(status): return L10n.mcpErrorHTTP(String(status))
+        case .authRequired: return L10n.mcpErrorAuthRequired
+        case .responseTooLarge: return L10n.mcpErrorResponseTooLarge
+        case let .parseFailure(kind, snippet):
+            switch kind {
+            case .sse: return L10n.mcpErrorParseSSE(snippet)
+            case .json: return L10n.mcpErrorParseJSON(snippet)
+            case .sseMissingDataLine: return L10n.mcpErrorParseSSEMissingDataLine(snippet)
+            case .sseJSON: return L10n.mcpErrorParseSSEJSON(snippet)
+            }
+        case let .noConnection(toolName): return L10n.mcpErrorNoConnection(toolName)
+        case let .invalidServerURL(url): return L10n.mcpErrorInvalidServerURL(url)
+        }
+    }
+
+    /// Text for a failed tool call, which is handed to the model as the tool
+    /// result. Deliberately **not** localized: the prompt must not change with the
+    /// UI language (see CLAUDE.md on keeping prompt bytes stable).
+    var llmDescription: String {
+        switch self {
+        case .invalidResponse: return "Malformed MCP response"
+        case .noResponse: return "Empty MCP response (timed out)"
+        case let .rpcError(code, message): return "MCP error (\(code)): \(message)"
+        case let .http(status): return "MCP HTTP error: \(status)"
+        case .authRequired: return "Authentication required (log in with OAuth)"
+        case .responseTooLarge: return "The MCP response is too large (over 4MB)"
+        case let .parseFailure(kind, snippet):
+            switch kind {
+            case .sse: return "Failed to parse the SSE response: \(snippet)"
+            case .json: return "Failed to parse the JSON response: \(snippet)"
+            case .sseMissingDataLine: return "The SSE response had no data line: \(snippet)"
+            case .sseJSON: return "Failed to parse the JSON in the SSE response: \(snippet)"
+            }
+        case let .noConnection(toolName): return "No MCP connection provides the tool '\(toolName)'"
+        case let .invalidServerURL(url): return "Invalid MCP server URL: \(url)"
         }
     }
 }
@@ -59,22 +112,22 @@ protocol MCPTransport: AnyObject {
 /// clear error instead of silently dialing a wrong endpoint.
 @MainActor
 final class FailingMCPTransport: MCPTransport {
-    private let message: String
+    private let error: MCPError
 
-    init(message: String) {
-        self.message = message
+    init(error: MCPError) {
+        self.error = error
     }
 
     func initializeSession() async throws {
-        throw MCPError.rpcError(code: -1, message: message)
+        throw error
     }
 
     func listTools() async throws -> [MCPTool] {
-        throw MCPError.rpcError(code: -1, message: message)
+        throw error
     }
 
     func callTool(name _: String, arguments _: [String: Any]) async throws -> String {
-        throw MCPError.rpcError(code: -1, message: message)
+        throw error
     }
 
     func shutdown() {}
@@ -296,7 +349,7 @@ final class HTTPMCPTransport: MCPTransport {
             for try await byte in bytes {
                 data.append(byte)
                 if data.count > Self.maxBodyBytes {
-                    throw MCPError.rpcError(code: -1, message: "MCP応答が大きすぎます (4MB 超)")
+                    throw MCPError.responseTooLarge
                 }
                 if Date() >= deadline { throw MCPError.noResponse }
             }
@@ -380,13 +433,13 @@ final class HTTPMCPTransport: MCPTransport {
                     payload = json
                 } else {
                     let snippet = String(data: data, encoding: .utf8)?.prefix(200).description ?? "<binary>"
-                    throw MCPError.rpcError(code: -1, message: "SSE応答パース失敗: \(snippet)")
+                    throw MCPError.parseFailure(.sse, snippet: snippet)
                 }
             }
         } else {
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 let snippet = String(data: data, encoding: .utf8)?.prefix(200).description ?? "<binary>"
-                throw MCPError.rpcError(code: -1, message: "JSON応答パース失敗: \(snippet)")
+                throw MCPError.parseFailure(.json, snippet: snippet)
             }
             payload = json
         }
@@ -412,7 +465,7 @@ final class HTTPMCPTransport: MCPTransport {
 
         guard !dataLines.isEmpty else {
             let snippet = String(text.prefix(200))
-            throw MCPError.rpcError(code: -1, message: "SSE応答にdata行なし: \(snippet)")
+            throw MCPError.parseFailure(.sseMissingDataLine, snippet: snippet)
         }
 
         let combined = dataLines.joined(separator: "\n")
@@ -420,7 +473,7 @@ final class HTTPMCPTransport: MCPTransport {
               let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
         else {
             let snippet = String(combined.prefix(200))
-            throw MCPError.rpcError(code: -1, message: "SSE応答のJSONパース失敗: \(snippet)")
+            throw MCPError.parseFailure(.sseJSON, snippet: snippet)
         }
         return json
     }
