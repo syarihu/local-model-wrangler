@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    Localizable.stringsdict (Japanese)
+
+    Japanese has a single plural category, so every variable here defines only
+    `other`. The file still exists — rather than leaving these keys in
+    ja.lproj/Localizable.strings — so that both locales resolve a key from the
+    same kind of catalog: en's `%#@…@` format would otherwise have no ja
+    counterpart for ./scripts/check-i18n.sh to compare specifiers against.
+
+    Keep the variable names identical to en.lproj/Localizable.stringsdict.
+-->
+<plist version="1.0">
+<dict>
+    <!-- MARK: Chat — indexing banner (ChatView) -->
+    <key>chat.indexing.progress</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%2$#@files@ · %3$#@chunks@ (%4$lld%%)</string>
+        <key>files</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%1$lld/%2$lld ファイル</string>
+        </dict>
+        <key>chunks</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%3$lld チャンク</string>
+        </dict>
+    </dict>
+
+    <!-- MARK: Chat — tool call display (ChatView) -->
+    <key>chat.tool.show_result</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>結果を表示 (%1$#@lines@ / %2$#@chars@)</string>
+        <key>lines</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%1$lld 行</string>
+        </dict>
+        <key>chars</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%2$lld 文字</string>
+        </dict>
+    </dict>
+
+    <!-- MARK: Server management — external MCP card -->
+    <key>server.mcp.connected</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>接続中 · %#@tools@</string>
+        <key>tools</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%lld ツール</string>
+        </dict>
+    </dict>
+
+    <!-- MARK: Server management — index management sheet -->
+    <key>server.index.summary</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%1$#@chunks@ · %2$#@targets@</string>
+        <key>chunks</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%1$lld チャンク</string>
+        </dict>
+        <key>targets</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%2$lld 対象</string>
+        </dict>
+    </dict>
+
+    <key>server.index.chunks_count</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@chunks@</string>
+        <key>chunks</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%lld チャンク</string>
+        </dict>
+    </dict>
+
+    <key>server.index.files_count</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%2$#@files@</string>
+        <key>files</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%1$lld/%2$lld ファイル</string>
+        </dict>
+    </dict>
+
+    <key>server.index.last_diff</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>最終差分: %1$@ · %2$#@files@</string>
+        <key>files</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%2$lld ファイル</string>
+        </dict>
+    </dict>
+
+    <key>server.index.files_chunks</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%2$#@files@ · %3$#@chunks@</string>
+        <key>files</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%1$lld/%2$lld ファイル</string>
+        </dict>
+        <key>chunks</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%3$lld チャンク</string>
+        </dict>
+    </dict>
+
+    <!-- MARK: Log panel (LogPanelView) -->
+    <key>log.line_count</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@lines@</string>
+        <key>lines</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%lld 行</string>
+        </dict>
+    </dict>
+
+    <!-- MARK: Service-layer warnings surfaced in the UI (BenchRunnerService.lastWarning) -->
+    <key>bench.warning.run_mismatch</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>期待 %1$#@runs@ / 実 %2$lld run (一部 run が JSONL に書かれていない可能性)</string>
+        <key>runs</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>other</key>
+            <string>%1$lld run</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

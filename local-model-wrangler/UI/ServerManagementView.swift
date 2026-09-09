@@ -1411,7 +1411,7 @@ private struct ServerEditSheet: View {
                     .foregroundColor(.red)
             }
 
-            if error.contains("uv が見つかりません") {
+            if mcpServerManager.lastErrorKind == .uvNotFound {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(L10n.serverBuildUvNotInstalled, systemImage: "exclamationmark.triangle.fill")

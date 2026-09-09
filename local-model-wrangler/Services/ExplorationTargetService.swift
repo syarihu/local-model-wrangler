@@ -30,7 +30,7 @@ class ExplorationTargetService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "exploration_targets.yaml の読み込みに失敗: \(error.localizedDescription)"
+            lastError = L10n.targetErrorLoadFailed(error.localizedDescription)
             return false
         }
     }
@@ -46,7 +46,7 @@ class ExplorationTargetService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "exploration_targets.yaml の保存に失敗: \(error.localizedDescription)"
+            lastError = L10n.targetErrorSaveFailed(error.localizedDescription)
             return false
         }
     }

@@ -148,7 +148,7 @@ class SemanticIndexService: ObservableObject {
             totalChunks = chunks.count
             indexedTargetIDs = Set(store.chunks.map(\.targetID))
         } catch {
-            lastError = "インデックスの読み込みに失敗: \(error.localizedDescription)"
+            lastError = L10n.indexErrorLoadFailed(error.localizedDescription)
         }
     }
 
@@ -170,7 +170,7 @@ class SemanticIndexService: ObservableObject {
                 let data = try JSONEncoder().encode(store)
                 try data.write(to: url, options: .atomic)
             } catch {
-                let message = "インデックスの保存に失敗: \(error.localizedDescription)"
+                let message = L10n.indexErrorSaveFailed(error.localizedDescription)
                 await MainActor.run { [weak self] in
                     self?.lastError = message
                 }
@@ -186,11 +186,11 @@ class SemanticIndexService: ObservableObject {
         // warm, so avoid GPU contention from the embedding API. Rejecting here on the
         // service side provides defense-in-depth even if the UI fails to disable it.
         if BenchRunnerService.shared.isRunning {
-            lastError = "ベンチマーク実行中はインデックス処理を開始できません"
+            lastError = L10n.indexErrorBenchRunning
             return
         }
         guard EmbeddingServerService.shared.status == .running else {
-            lastError = "意味検索サーバーが起動していません"
+            lastError = L10n.indexErrorServerNotRunning
             return
         }
         isIndexing = true
@@ -732,7 +732,9 @@ class SemanticIndexService: ObservableObject {
             throw NSError(
                 domain: "SemanticIndexService",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "embeddings 応答パース失敗"]
+                // Reaches `lastError` through the per-file catch in the indexing
+                // loop, so keep the description localized.
+                userInfo: [NSLocalizedDescriptionKey: L10n.indexErrorEmbeddingsParseFailed]
             )
         }
         return embeddingArr.map { Float($0) }

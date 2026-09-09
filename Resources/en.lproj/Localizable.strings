@@ -224,7 +224,7 @@
 "chat.tool.running" = "Running…";
 "chat.tool.collapse" = "Collapse";
 "chat.tool.no_result" = "No result";
-"chat.tool.show_result" = "Show result (%1$lld lines / %2$lld chars)";
+/* "chat.tool.show_result" → Localizable.stringsdict (plural) */
 
 /* MARK: Chat — thinking indicator (ChatView) */
 "chat.thinking" = "Thinking…";
@@ -257,7 +257,7 @@
 /* MARK: Chat — indexing banner (ChatView) */
 "chat.indexing.named" = "Indexing “%@”. Chat is paused.";
 "chat.indexing.generic" = "Indexing. Chat is paused.";
-"chat.indexing.progress" = "%1$lld/%2$lld files · %3$lld chunks (%4$lld%%)";
+/* "chat.indexing.progress" → Localizable.stringsdict (plural) */
 
 /* MARK: Chat — inline approval panel (ChatView) */
 "chat.approval.deny" = "Deny";
@@ -385,7 +385,7 @@
 
 /* MARK: Server management — external MCP card */
 "server.mcp.disabled" = "Disabled";
-"server.mcp.connected" = "Connected · %lld tools";
+/* "server.mcp.connected" → Localizable.stringsdict (plural) */
 "server.mcp.connection_error" = "Connection error";
 "server.mcp.not_connected" = "Not connected";
 "server.mcp.delete_confirm_title" = "Delete this external MCP?";
@@ -461,18 +461,18 @@
 
 /* MARK: Server management — index management sheet */
 "server.index.title" = "Semantic Search Index";
-"server.index.summary" = "%1$lld chunks · %2$lld targets";
-"server.index.chunks_count" = "%lld chunks";
+/* "server.index.summary" → Localizable.stringsdict (plural) */
+/* "server.index.chunks_count" → Localizable.stringsdict (plural) */
 "server.index.reindexing" = "Incremental reindexing: %@";
-"server.index.files_count" = "%1$lld/%2$lld files";
-"server.index.last_diff" = "Last diff: %1$@ · %2$lld files";
+/* "server.index.files_count" → Localizable.stringsdict (plural) */
+/* "server.index.last_diff" → Localizable.stringsdict (plural) */
 "server.index.no_targets" = "No exploration targets registered";
 "server.index.add_from_chat" = "Add them from the target selector on the Chat tab";
 "server.action.reindex" = "Reindex";
 "server.action.create_index" = "Create index";
 "server.index.remove_help" = "Remove from index";
 "server.index.indexing_target" = "Indexing: %@";
-"server.index.files_chunks" = "%1$lld/%2$lld files · %3$lld chunks";
+/* "server.index.files_chunks" → Localizable.stringsdict (plural) */
 "server.index.embedding_note" = "EmbeddingGemma runs on the CPU, so large repos can take tens of minutes to a few hours";
 
 /* MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet */
@@ -489,7 +489,7 @@
 "log.source.embedding_server" = "Embedding server";
 "log.source.mcp" = "MCP: %@";
 "log.show_agent_jsonl_help" = "Reveal agent.jsonl in Finder";
-"log.line_count" = "%lld lines";
+/* "log.line_count" → Localizable.stringsdict (plural) */
 "log.copy_all_help" = "Copy the full log";
 
 /* MARK: Benchmark dialog (BenchDialogView) */
@@ -524,3 +524,57 @@
 "aux.variant.ud_q4_k_xl" = "Gemma 3 4B UD-Q4_K_XL (standard · recommended · 2.54GB)";
 "aux.variant.q5_k_m" = "Gemma 3 4B Q5_K_M (high quality · 2.83GB)";
 "aux.variant.1b_q4_k_m_experimental" = "Gemma 3 1B Q4_K_M (experimental · English-centric · 720MB)";
+
+/* MARK: Service-layer errors surfaced in the UI (RepoService.lastError) */
+"repo.error.load_failed" = "Failed to load repos.yaml: %@";
+"repo.error.save_failed" = "Failed to save repos.yaml: %@";
+"repo.error.clone_failed" = "Clone failed: %@";
+"repo.error.pull_failed" = "Pull failed: %@";
+"repo.error.build_failed_exit" = "Build failed (exit %lld)";
+"repo.error.build_failed" = "Build failed: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (ExternalMCPService.lastError) */
+"external_mcp.error.load_failed" = "Failed to load external_mcp.yaml: %@";
+"external_mcp.error.save_failed" = "Failed to save external_mcp.yaml: %@";
+"external_mcp.error.id_exists" = "External MCP with ID '%@' already exists";
+"external_mcp.error.id_reserved" = "ID '%@' is reserved";
+
+/* MARK: Service-layer errors surfaced in the UI (BenchRunnerService.lastError) */
+"bench.error.chat_running" = "Cannot start benchmark while chat is running";
+"bench.error.indexing" = "Cannot start benchmark while indexing";
+"bench.error.reindexing" = "Incremental indexing in progress (please wait a few seconds and retry)";
+"bench.error.failed" = "Benchmark failed: %@";
+/* "bench.warning.run_mismatch" → Localizable.stringsdict (plural) */
+"bench.error.settings_write_failed" = "Failed to save settings.yaml";
+
+/* MARK: Analyzer errors surfaced through BenchRunnerService.lastError (BenchAnalyzer) */
+"bench.error.no_runs_found" = "No matching runs found (slug=%@)";
+"bench.error.log_not_found" = "Log not found: %@";
+"bench.error.log_read_failed" = "Failed to read the log";
+
+/* MARK: Service-layer errors surfaced in the UI (GlobalContextIndexService.lastError) */
+"global_context.error.load_failed" = "Failed to load global index: %@";
+"global_context.error.save_failed" = "Failed to save global index: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (SemanticIndexService.lastError) */
+"index.error.load_failed" = "Failed to load index: %@";
+"index.error.save_failed" = "Failed to save index: %@";
+"index.error.embeddings_parse_failed" = "Failed to parse the embeddings response";
+"index.error.bench_running" = "Cannot start indexing while benchmark is running";
+"index.error.server_not_running" = "Semantic search server is not running";
+
+/* MARK: Service-layer errors surfaced in the UI (ExplorationTargetService.lastError) */
+"target.error.load_failed" = "Failed to load exploration_targets.yaml: %@";
+"target.error.save_failed" = "Failed to save exploration_targets.yaml: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (MCPServerManager.lastError) */
+"mcp.error.cannot_start" = "Cannot start server (repository not cloned or no configuration)";
+"mcp.error.uv_not_found" = "uv not found (path: %@)";
+"mcp.error.start_failed" = "Failed to start %1$@: %2$@";
+
+/* MARK: External MCP server model display names & summaries (ExternalMCPServer) */
+"external_mcp.transport.stdio" = "stdio (command)";
+"external_mcp.auth.none" = "None";
+"external_mcp.auth.static_headers" = "Static Headers";
+"external_mcp.endpoint.url_unset" = "(URL not set)";
+"external_mcp.endpoint.command_unset" = "(Command not set)";

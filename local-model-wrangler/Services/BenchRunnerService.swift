@@ -55,21 +55,21 @@ final class BenchRunnerService: ObservableObject {
         guard !isRunning else { return }
         let chat = ChatService.shared
         guard !chat.isStreaming else {
-            lastError = "チャット実行中はベンチを開始できません"
+            lastError = L10n.benchErrorChatRunning
             return
         }
         guard !SemanticIndexService.shared.isIndexing else {
             // During full indexing the embedding server holds the GPU and
             // llama-server is stopped. Keep this consistent with the normal chat
             // send guard.
-            lastError = "インデックス処理中はベンチを開始できません"
+            lastError = L10n.benchErrorIndexing
             return
         }
         guard !SemanticIndexService.shared.isReindexingIncremental else {
             // During incremental reindex (via the FSEvents janitor), embedding
             // calls are also running and contend for the GPU. It finishes quickly,
             // so block on the assumption the user can retry shortly.
-            lastError = "差分インデックス処理中です (数秒待って再実行してください)"
+            lastError = L10n.benchErrorReindexing
             return
         }
         cancelRequested = false
@@ -174,12 +174,12 @@ final class BenchRunnerService: ObservableObject {
                     // too. But since completion itself succeeded, surface it via the
                     // `lastWarning` path rather than `lastError` (failure) so it
                     // doesn't conflict with the completion alert.
-                    self.lastWarning = "期待 \(config.iterations) run / 実 \(result.observedRuns) run (一部 run が JSONL に書かれていない可能性)"
+                    self.lastWarning = L10n.benchWarningRunMismatch(config.iterations, result.observedRuns)
                 }
             } catch is CancellationError {
                 try? await self.setBenchSlug(nil)
             } catch {
-                self.lastError = "ベンチ失敗: \(error.localizedDescription)"
+                self.lastError = L10n.benchErrorFailed(error.localizedDescription)
                 try? await self.setBenchSlug(nil)
             }
         }
@@ -263,7 +263,9 @@ final class BenchRunnerService: ObservableObject {
             throw NSError(
                 domain: "BenchRunner",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "settings.yaml への保存に失敗"]
+                // Surfaced to the user via `lastError` (wrapped in
+                // `bench.error.failed`), so keep the description localized.
+                userInfo: [NSLocalizedDescriptionKey: L10n.benchErrorSettingsWriteFailed]
             )
         }
         // AgentMetricsLogger reloads from disk just before logStreamRound, but

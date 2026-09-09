@@ -9,8 +9,8 @@ enum ExternalMCPTransportKind: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .http: return "HTTP / SSE"
-        case .stdio: return "stdio (コマンド)"
+        case .http: return "HTTP / SSE" // Protocol name; not localized.
+        case .stdio: return L10n.externalMcpTransportStdio
         }
     }
 }
@@ -28,9 +28,9 @@ enum ExternalMCPAuthMode: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .none: return "なし"
-        case .staticHeaders: return "静的ヘッダ"
-        case .oauth: return "OAuth"
+        case .none: return L10n.externalMcpAuthNone
+        case .staticHeaders: return L10n.externalMcpAuthStaticHeaders
+        case .oauth: return "OAuth" // Protocol name; not localized.
         }
     }
 }
@@ -182,10 +182,10 @@ struct ExternalMCPServer: Codable, Identifiable, Equatable {
     var endpointSummary: String {
         switch transportKind {
         case .http:
-            return url.isEmpty ? "(URL 未設定)" : url
+            return url.isEmpty ? L10n.externalMcpEndpointUrlUnset : url
         case .stdio:
             let joined = ([command] + args).joined(separator: " ")
-            return joined.isEmpty ? "(コマンド未設定)" : joined
+            return joined.isEmpty ? L10n.externalMcpEndpointCommandUnset : joined
         }
     }
 }

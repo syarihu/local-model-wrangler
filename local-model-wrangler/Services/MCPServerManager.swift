@@ -4,8 +4,20 @@ import Foundation
 class MCPServerManager: ObservableObject {
     static let shared = MCPServerManager()
 
+    /// Machine-readable reason for `lastError`, so the UI can offer a targeted
+    /// remedy (the uv install hint) without string-matching localized text.
+    enum StartFailureKind {
+        case uvNotFound
+    }
+
     @Published var serverStatuses: [String: ServerStatus] = [:]
     @Published var lastError: String?
+    @Published var lastErrorKind: StartFailureKind?
+
+    private func setError(_ message: String, kind: StartFailureKind? = nil) {
+        lastError = message
+        lastErrorKind = kind
+    }
 
     /// Per-repoID logs are published via `logStorage`, so the
     /// `ServerManagementView` parent only needs to subscribe to
@@ -24,7 +36,7 @@ class MCPServerManager: ObservableObject {
               let serverConfig = repo.serverConfig,
               repo.cloneStatus == .cloned
         else {
-            lastError = "サーバーを起動できません（リポジトリ未クローンまたは設定なし）"
+            setError(L10n.mcpErrorCannotStart)
             return
         }
 
@@ -52,7 +64,7 @@ class MCPServerManager: ObservableObject {
         if components.first == "uv" {
             guard FileManager.default.fileExists(atPath: uvPath) else {
                 serverStatuses[repoID] = .error
-                lastError = "uv が見つかりません（パス: \(uvPath)）"
+                setError(L10n.mcpErrorUvNotFound(uvPath), kind: .uvNotFound)
                 appendLog(repoID: repoID, text: "[mcp] uv が見つかりません: \(uvPath)")
                 return
             }
@@ -135,7 +147,7 @@ class MCPServerManager: ObservableObject {
             }
         } catch {
             serverStatuses[repoID] = .error
-            lastError = "\(repo.name) の起動に失敗: \(error.localizedDescription)"
+            setError(L10n.mcpErrorStartFailed(repo.name, error.localizedDescription))
         }
     }
 

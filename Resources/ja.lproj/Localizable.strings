@@ -223,7 +223,7 @@
 "chat.tool.running" = "実行中…";
 "chat.tool.collapse" = "折りたたむ";
 "chat.tool.no_result" = "結果なし";
-"chat.tool.show_result" = "結果を表示 (%1$lld 行 / %2$lld 文字)";
+/* "chat.tool.show_result" → Localizable.stringsdict (plural) */
 
 /* MARK: Chat — thinking indicator (ChatView) */
 "chat.thinking" = "考え中…";
@@ -256,7 +256,7 @@
 /* MARK: Chat — indexing banner (ChatView) */
 "chat.indexing.named" = "「%@」をインデックス中。チャットは一時停止しています";
 "chat.indexing.generic" = "インデックス処理中。チャットは一時停止しています";
-"chat.indexing.progress" = "%1$lld/%2$lld ファイル · %3$lld チャンク (%4$lld%%)";
+/* "chat.indexing.progress" → Localizable.stringsdict (plural) */
 
 /* MARK: Chat — inline approval panel (ChatView) */
 "chat.approval.deny" = "却下";
@@ -384,7 +384,7 @@
 
 /* MARK: Server management — external MCP card */
 "server.mcp.disabled" = "無効";
-"server.mcp.connected" = "接続中 · %lld ツール";
+/* "server.mcp.connected" → Localizable.stringsdict (plural) */
 "server.mcp.connection_error" = "接続エラー";
 "server.mcp.not_connected" = "未接続";
 "server.mcp.delete_confirm_title" = "外部 MCP を削除しますか？";
@@ -460,18 +460,18 @@
 
 /* MARK: Server management — index management sheet */
 "server.index.title" = "意味検索インデックス";
-"server.index.summary" = "%1$lld チャンク · %2$lld 対象";
-"server.index.chunks_count" = "%lld チャンク";
+/* "server.index.summary" → Localizable.stringsdict (plural) */
+/* "server.index.chunks_count" → Localizable.stringsdict (plural) */
 "server.index.reindexing" = "差分再インデックス中: %@";
-"server.index.files_count" = "%1$lld/%2$lld ファイル";
-"server.index.last_diff" = "最終差分: %1$@ · %2$lld ファイル";
+/* "server.index.files_count" → Localizable.stringsdict (plural) */
+/* "server.index.last_diff" → Localizable.stringsdict (plural) */
 "server.index.no_targets" = "探索対象が登録されていません";
 "server.index.add_from_chat" = "チャットタブの対象セレクタから追加してください";
 "server.action.reindex" = "再インデックス";
 "server.action.create_index" = "インデックス作成";
 "server.index.remove_help" = "インデックスから削除";
 "server.index.indexing_target" = "インデックス中: %@";
-"server.index.files_chunks" = "%1$lld/%2$lld ファイル · %3$lld チャンク";
+/* "server.index.files_chunks" → Localizable.stringsdict (plural) */
 "server.index.embedding_note" = "EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります";
 
 /* MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet */
@@ -488,7 +488,7 @@
 "log.source.embedding_server" = "埋め込みサーバー";
 "log.source.mcp" = "MCP: %@";
 "log.show_agent_jsonl_help" = "agent.jsonl を Finder で表示";
-"log.line_count" = "%lld 行";
+/* "log.line_count" → Localizable.stringsdict (plural) */
 "log.copy_all_help" = "ログを全文コピー";
 
 /* MARK: Benchmark dialog (BenchDialogView) */
@@ -523,3 +523,57 @@
 "aux.variant.ud_q4_k_xl" = "Gemma 3 4B UD-Q4_K_XL（標準・推奨・2.54GB）";
 "aux.variant.q5_k_m" = "Gemma 3 4B Q5_K_M（高品質・2.83GB）";
 "aux.variant.1b_q4_k_m_experimental" = "Gemma 3 1B Q4_K_M（実験・英語中心・720MB）";
+
+/* MARK: Service-layer errors surfaced in the UI (RepoService.lastError) */
+"repo.error.load_failed" = "repos.yaml の読み込みに失敗: %@";
+"repo.error.save_failed" = "repos.yaml の保存に失敗: %@";
+"repo.error.clone_failed" = "クローンに失敗: %@";
+"repo.error.pull_failed" = "Pull に失敗: %@";
+"repo.error.build_failed_exit" = "ビルドに失敗 (exit %lld)";
+"repo.error.build_failed" = "ビルドに失敗: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (ExternalMCPService.lastError) */
+"external_mcp.error.load_failed" = "external_mcp.yaml の読み込みに失敗: %@";
+"external_mcp.error.save_failed" = "external_mcp.yaml の保存に失敗: %@";
+"external_mcp.error.id_exists" = "ID '%@' の外部 MCP は既に存在します";
+"external_mcp.error.id_reserved" = "ID '%@' は予約されています";
+
+/* MARK: Service-layer errors surfaced in the UI (BenchRunnerService.lastError) */
+"bench.error.chat_running" = "チャット実行中はベンチを開始できません";
+"bench.error.indexing" = "インデックス処理中はベンチを開始できません";
+"bench.error.reindexing" = "差分インデックス処理中です (数秒待って再実行してください)";
+"bench.error.failed" = "ベンチ失敗: %@";
+/* "bench.warning.run_mismatch" → Localizable.stringsdict (plural) */
+"bench.error.settings_write_failed" = "settings.yaml への保存に失敗";
+
+/* MARK: Analyzer errors surfaced through BenchRunnerService.lastError (BenchAnalyzer) */
+"bench.error.no_runs_found" = "対象 run が見つからない (slug=%@)";
+"bench.error.log_not_found" = "ログが見つからない: %@";
+"bench.error.log_read_failed" = "ログ読み込み失敗";
+
+/* MARK: Service-layer errors surfaced in the UI (GlobalContextIndexService.lastError) */
+"global_context.error.load_failed" = "グローバルインデックスの読み込みに失敗: %@";
+"global_context.error.save_failed" = "グローバルインデックスの保存に失敗: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (SemanticIndexService.lastError) */
+"index.error.load_failed" = "インデックスの読み込みに失敗: %@";
+"index.error.save_failed" = "インデックスの保存に失敗: %@";
+"index.error.embeddings_parse_failed" = "embeddings 応答パース失敗";
+"index.error.bench_running" = "ベンチマーク実行中はインデックス処理を開始できません";
+"index.error.server_not_running" = "意味検索サーバーが起動していません";
+
+/* MARK: Service-layer errors surfaced in the UI (ExplorationTargetService.lastError) */
+"target.error.load_failed" = "exploration_targets.yaml の読み込みに失敗: %@";
+"target.error.save_failed" = "exploration_targets.yaml の保存に失敗: %@";
+
+/* MARK: Service-layer errors surfaced in the UI (MCPServerManager.lastError) */
+"mcp.error.cannot_start" = "サーバーを起動できません（リポジトリ未クローンまたは設定なし）";
+"mcp.error.uv_not_found" = "uv が見つかりません（パス: %@）";
+"mcp.error.start_failed" = "%1$@ の起動に失敗: %2$@";
+
+/* MARK: External MCP server model display names & summaries (ExternalMCPServer) */
+"external_mcp.transport.stdio" = "stdio (コマンド)";
+"external_mcp.auth.none" = "なし";
+"external_mcp.auth.static_headers" = "静的ヘッダ";
+"external_mcp.endpoint.url_unset" = "(URL 未設定)";
+"external_mcp.endpoint.command_unset" = "(コマンド未設定)";

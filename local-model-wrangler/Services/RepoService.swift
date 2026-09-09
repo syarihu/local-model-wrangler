@@ -60,7 +60,7 @@ class RepoService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "repos.yaml の読み込みに失敗: \(error.localizedDescription)"
+            lastError = L10n.repoErrorLoadFailed(error.localizedDescription)
             return false
         }
     }
@@ -76,7 +76,7 @@ class RepoService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "repos.yaml の保存に失敗: \(error.localizedDescription)"
+            lastError = L10n.repoErrorSaveFailed(error.localizedDescription)
             return false
         }
     }
@@ -191,11 +191,11 @@ class RepoService: ObservableObject {
                 reposConfig.repos[id]?.cloneStatus = .cloned
             } else {
                 reposConfig.repos[id]?.cloneStatus = .error
-                lastError = "クローンに失敗: \(result.output)"
+                lastError = L10n.repoErrorCloneFailed(result.output)
             }
         } catch {
             reposConfig.repos[id]?.cloneStatus = .error
-            lastError = "クローンに失敗: \(error.localizedDescription)"
+            lastError = L10n.repoErrorCloneFailed(error.localizedDescription)
         }
 
         _ = save()
@@ -226,10 +226,10 @@ class RepoService: ObservableObject {
             }
 
             if result.exitCode != 0 {
-                lastError = "Pull に失敗: \(result.output)"
+                lastError = L10n.repoErrorPullFailed(result.output)
             }
         } catch {
-            lastError = "Pull に失敗: \(error.localizedDescription)"
+            lastError = L10n.repoErrorPullFailed(error.localizedDescription)
         }
     }
 
@@ -257,10 +257,10 @@ class RepoService: ObservableObject {
             }
 
             if result.exitCode != 0 {
-                lastError = "ビルドに失敗 (exit \(result.exitCode))"
+                lastError = L10n.repoErrorBuildFailedExit(result.exitCode)
             }
         } catch {
-            lastError = "ビルドに失敗: \(error.localizedDescription)"
+            lastError = L10n.repoErrorBuildFailed(error.localizedDescription)
         }
     }
 

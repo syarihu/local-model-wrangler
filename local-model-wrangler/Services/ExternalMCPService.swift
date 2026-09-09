@@ -39,7 +39,7 @@ class ExternalMCPService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "external_mcp.yaml の読み込みに失敗: \(error.localizedDescription)"
+            lastError = L10n.externalMcpErrorLoadFailed(error.localizedDescription)
             return false
         }
     }
@@ -53,7 +53,7 @@ class ExternalMCPService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = "external_mcp.yaml の保存に失敗: \(error.localizedDescription)"
+            lastError = L10n.externalMcpErrorSaveFailed(error.localizedDescription)
             return false
         }
     }
@@ -64,11 +64,11 @@ class ExternalMCPService: ObservableObject {
         // IDs key the registry connection, tool routes, and the OAuth Keychain
         // account; a duplicate would silently shadow the existing entry.
         guard !config.servers.contains(where: { $0.id == server.id }) else {
-            lastError = "ID '\(server.id)' の外部 MCP は既に存在します"
+            lastError = L10n.externalMcpErrorIDExists(server.id)
             return
         }
         guard server.id != MCPRegistry.localHTTPID else {
-            lastError = "ID '\(server.id)' は予約されています"
+            lastError = L10n.externalMcpErrorIDReserved(server.id)
             return
         }
         config.servers.append(server)

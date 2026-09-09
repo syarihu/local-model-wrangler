@@ -70,7 +70,7 @@ enum BenchAnalyzer {
             throw NSError(
                 domain: "BenchAnalyzer",
                 code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "対象 run が見つからない (slug=\(slug))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.benchErrorNoRunsFound(slug)]
             )
         }
         let report = formatReport(
@@ -97,7 +97,7 @@ enum BenchAnalyzer {
             throw NSError(
                 domain: "BenchAnalyzer",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "ログが見つからない: \(logURL.path)"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.benchErrorLogNotFound(logURL.path)]
             )
         }
         let data = try Data(contentsOf: logURL)
@@ -105,7 +105,7 @@ enum BenchAnalyzer {
             throw NSError(
                 domain: "BenchAnalyzer",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "ログ読み込み失敗"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.benchErrorLogReadFailed]
             )
         }
         let events = parseEvents(text, slug: slug, benchRunID: benchRunID)
@@ -208,7 +208,7 @@ enum BenchAnalyzer {
             // A dropped run causes a "silently skewed aggregate" accident, so
             // leave a prominent warning at the top of the report. The UI also
             // signals it via a separate path (lastError).
-            lines.append("WARNING: expected \(expected) runs, observed \(runs.count) (一部 run が JSONL に書かれていない可能性)")
+            lines.append("WARNING: expected \(expected) runs, observed \(runs.count) (some runs may not have been written to the JSONL)")
         }
         lines.append("")
         for run in runs {

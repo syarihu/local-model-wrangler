@@ -60,7 +60,7 @@ final class GlobalContextIndexService: ObservableObject {
             chunks = store.chunks
             recomputeAggregates()
         } catch {
-            lastError = "グローバルインデックスの読み込みに失敗: \(error.localizedDescription)"
+            lastError = L10n.globalContextErrorLoadFailed(error.localizedDescription)
         }
     }
 
@@ -81,7 +81,7 @@ final class GlobalContextIndexService: ObservableObject {
                 let data = try JSONEncoder().encode(store)
                 try data.write(to: url, options: .atomic)
             } catch {
-                let message = "グローバルインデックスの保存に失敗: \(error.localizedDescription)"
+                let message = L10n.globalContextErrorSaveFailed(error.localizedDescription)
                 await MainActor.run { [weak self] in
                     self?.lastError = message
                 }
@@ -105,7 +105,7 @@ final class GlobalContextIndexService: ObservableObject {
     func indexGlobal() async {
         guard !isIndexing else { return }
         guard EmbeddingServerService.shared.status == .running else {
-            lastError = "意味検索サーバーが起動していません"
+            lastError = L10n.indexErrorServerNotRunning
             return
         }
         isIndexing = true
@@ -137,7 +137,7 @@ final class GlobalContextIndexService: ObservableObject {
     func indexTarget(_ target: ExplorationTarget) async {
         guard !isIndexing else { return }
         guard EmbeddingServerService.shared.status == .running else {
-            lastError = "意味検索サーバーが起動していません"
+            lastError = L10n.indexErrorServerNotRunning
             return
         }
         isIndexing = true
@@ -280,7 +280,7 @@ final class GlobalContextIndexService: ObservableObject {
             throw NSError(
                 domain: "GlobalContextIndexService",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "embeddings 応答パース失敗"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.indexErrorEmbeddingsParseFailed]
             )
         }
         return embeddingArr.map { Float($0) }

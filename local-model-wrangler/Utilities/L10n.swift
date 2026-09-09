@@ -16,8 +16,24 @@ import Foundation
 ///
 /// Convention: add a typed accessor per key, grouped by feature, with an English
 /// doc comment so the call site stays readable even though the literal text lives
-/// in `Localizable.strings`.
+/// in `Localizable.strings` (or `Localizable.stringsdict` for plural-aware keys).
 enum L10n {
+    /// Locale used to expand format strings, derived from the localization the
+    /// bundle actually resolved rather than from `Locale.current`.
+    ///
+    /// Why not `Locale.current`: it follows the system *region*, so on a Japanese
+    /// Mac it stays `ja_JP` even when the user picks English in settings (which
+    /// only rewrites `AppleLanguages`). Japanese has a single plural category, so
+    /// the English `.stringsdict` entries would resolve to `other` for every count
+    /// and render "1 lines". The region is kept for number formatting.
+    private static let formattingLocale: Locale = {
+        guard let language = Bundle.main.preferredLocalizations.first else { return .current }
+        guard let region = Locale.current.region?.identifier else {
+            return Locale(identifier: language)
+        }
+        return Locale(identifier: "\(language)_\(region)")
+    }()
+
     /// Look up a localized string for a semantic key from the main bundle.
     /// Returns the key itself if missing (Foundation's default), which surfaces
     /// untranslated keys loudly during development.
@@ -27,10 +43,11 @@ enum L10n {
 
     /// Look up a localized format string and apply arguments.
     /// Use for interpolated text (e.g. counts); the format string lives in the
-    /// catalog so positional specifiers can be reordered per language.
+    /// catalog so positional specifiers can be reordered per language, and plural
+    /// keys in `Localizable.stringsdict` expand their `%#@…@` variables here.
     static func string(_ key: String, _ arguments: CVarArg...) -> String {
         let format = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
-        return String(format: format, locale: .current, arguments: arguments)
+        return String(format: format, locale: formattingLocale, arguments: arguments)
     }
 
     // MARK: - Keys
@@ -2190,5 +2207,207 @@ enum L10n {
     /// Auxiliary variant: Gemma 3 1B Q4_K_M (experimental).
     static var auxVariant1BQ4KMExperimental: String {
         string("aux.variant.1b_q4_k_m_experimental")
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (RepoService.lastError)
+
+    /// Error: loading repos.yaml failed. `%@` is the system error detail.
+    static func repoErrorLoadFailed(_ detail: String) -> String {
+        string("repo.error.load_failed", detail)
+    }
+
+    /// Error: saving repos.yaml failed. `%@` is the system error detail.
+    static func repoErrorSaveFailed(_ detail: String) -> String {
+        string("repo.error.save_failed", detail)
+    }
+
+    /// Error: git clone failed. `%@` is the error output or system detail.
+    static func repoErrorCloneFailed(_ detail: String) -> String {
+        string("repo.error.clone_failed", detail)
+    }
+
+    /// Error: git pull failed. `%@` is the error output or system detail.
+    static func repoErrorPullFailed(_ detail: String) -> String {
+        string("repo.error.pull_failed", detail)
+    }
+
+    /// Error: repo build failed with non-zero exit code. `%lld` is the exit code.
+    static func repoErrorBuildFailedExit(_ exitCode: Int32) -> String {
+        string("repo.error.build_failed_exit", Int64(exitCode))
+    }
+
+    /// Error: repo build failed. `%@` is the system error detail.
+    static func repoErrorBuildFailed(_ detail: String) -> String {
+        string("repo.error.build_failed", detail)
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (ExternalMCPService.lastError)
+
+    /// Error: loading external_mcp.yaml failed. `%@` is the system error detail.
+    static func externalMcpErrorLoadFailed(_ detail: String) -> String {
+        string("external_mcp.error.load_failed", detail)
+    }
+
+    /// Error: saving external_mcp.yaml failed. `%@` is the system error detail.
+    static func externalMcpErrorSaveFailed(_ detail: String) -> String {
+        string("external_mcp.error.save_failed", detail)
+    }
+
+    /// Error: external MCP ID already exists. `%@` is the duplicate ID.
+    static func externalMcpErrorIDExists(_ id: String) -> String {
+        string("external_mcp.error.id_exists", id)
+    }
+
+    /// Error: external MCP ID is reserved. `%@` is the reserved ID.
+    static func externalMcpErrorIDReserved(_ id: String) -> String {
+        string("external_mcp.error.id_reserved", id)
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (BenchRunnerService.lastError)
+
+    /// Error: cannot start benchmark while chat is running.
+    static var benchErrorChatRunning: String {
+        string("bench.error.chat_running")
+    }
+
+    /// Error: cannot start benchmark while indexing.
+    static var benchErrorIndexing: String {
+        string("bench.error.indexing")
+    }
+
+    /// Error: incremental indexing in progress, retry shortly.
+    static var benchErrorReindexing: String {
+        string("bench.error.reindexing")
+    }
+
+    /// Error: benchmark run failed. `%@` is the system error detail.
+    static func benchErrorFailed(_ detail: String) -> String {
+        string("bench.error.failed", detail)
+    }
+
+    /// Warning: fewer runs landed in the JSONL than requested.
+    /// `%1$lld` is the expected run count, `%2$lld` the observed one.
+    static func benchWarningRunMismatch(_ expected: Int, _ observed: Int) -> String {
+        string("bench.warning.run_mismatch", Int64(expected), Int64(observed))
+    }
+
+    /// Error: writing bench_slug to settings.yaml failed. Used as an `NSError`
+    /// description that ends up inside `bench.error.failed`.
+    static var benchErrorSettingsWriteFailed: String {
+        string("bench.error.settings_write_failed")
+    }
+
+    // MARK: Analyzer errors surfaced through BenchRunnerService.lastError (BenchAnalyzer)
+
+    /// Error: no runs matched the bench slug. `%@` is the slug.
+    static func benchErrorNoRunsFound(_ slug: String) -> String {
+        string("bench.error.no_runs_found", slug)
+    }
+
+    /// Error: the metrics log file is missing. `%@` is the log path.
+    static func benchErrorLogNotFound(_ path: String) -> String {
+        string("bench.error.log_not_found", path)
+    }
+
+    /// Error: the metrics log could not be decoded as UTF-8.
+    static var benchErrorLogReadFailed: String {
+        string("bench.error.log_read_failed")
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (GlobalContextIndexService.lastError)
+
+    /// Error: loading global context index failed. `%@` is the system error detail.
+    static func globalContextErrorLoadFailed(_ detail: String) -> String {
+        string("global_context.error.load_failed", detail)
+    }
+
+    /// Error: saving global context index failed. `%@` is the system error detail.
+    static func globalContextErrorSaveFailed(_ detail: String) -> String {
+        string("global_context.error.save_failed", detail)
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (SemanticIndexService.lastError)
+
+    /// Error: loading semantic index failed. `%@` is the system error detail.
+    static func indexErrorLoadFailed(_ detail: String) -> String {
+        string("index.error.load_failed", detail)
+    }
+
+    /// Error: saving semantic index failed. `%@` is the system error detail.
+    static func indexErrorSaveFailed(_ detail: String) -> String {
+        string("index.error.save_failed", detail)
+    }
+
+    /// Error: the embedding server's response could not be parsed. Used as an
+    /// `NSError` description that surfaces through the per-file indexing catch.
+    /// Shared by `SemanticIndexService` and `GlobalContextIndexService`.
+    static var indexErrorEmbeddingsParseFailed: String {
+        string("index.error.embeddings_parse_failed")
+    }
+
+    /// Error: cannot start indexing while benchmark is running.
+    static var indexErrorBenchRunning: String {
+        string("index.error.bench_running")
+    }
+
+    /// Error: semantic search (embedding) server is not running.
+    static var indexErrorServerNotRunning: String {
+        string("index.error.server_not_running")
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (ExplorationTargetService.lastError)
+
+    /// Error: loading exploration_targets.yaml failed. `%@` is the system error detail.
+    static func targetErrorLoadFailed(_ detail: String) -> String {
+        string("target.error.load_failed", detail)
+    }
+
+    /// Error: saving exploration_targets.yaml failed. `%@` is the system error detail.
+    static func targetErrorSaveFailed(_ detail: String) -> String {
+        string("target.error.save_failed", detail)
+    }
+
+    // MARK: Service-layer errors surfaced in the UI (MCPServerManager.lastError)
+
+    /// Error: server cannot be started because repository is uncloned or missing config.
+    static var mcpErrorCannotStart: String {
+        string("mcp.error.cannot_start")
+    }
+
+    /// Error: uv executable was not found. `%@` is the resolved uv path.
+    static func mcpErrorUvNotFound(_ path: String) -> String {
+        string("mcp.error.uv_not_found", path)
+    }
+
+    /// Error: MCP server process failed to start. `%1$@` is the repo/server name, `%2$@` is the error detail.
+    static func mcpErrorStartFailed(_ name: String, _ detail: String) -> String {
+        string("mcp.error.start_failed", name, detail)
+    }
+
+    // MARK: External MCP server model display names & summaries (ExternalMCPServer)
+
+    /// Transport display name: stdio (command).
+    static var externalMcpTransportStdio: String {
+        string("external_mcp.transport.stdio")
+    }
+
+    /// Auth mode display name: None.
+    static var externalMcpAuthNone: String {
+        string("external_mcp.auth.none")
+    }
+
+    /// Auth mode display name: Static Headers.
+    static var externalMcpAuthStaticHeaders: String {
+        string("external_mcp.auth.static_headers")
+    }
+
+    /// Summary placeholder: URL not set.
+    static var externalMcpEndpointUrlUnset: String {
+        string("external_mcp.endpoint.url_unset")
+    }
+
+    /// Summary placeholder: command not set.
+    static var externalMcpEndpointCommandUnset: String {
+        string("external_mcp.endpoint.command_unset")
     }
 }
