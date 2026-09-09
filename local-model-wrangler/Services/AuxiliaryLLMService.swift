@@ -285,7 +285,7 @@ class AuxiliaryLLMService: ObservableObject {
 
         let serverURL = CommandLineBuilder.llamaServerPath
         guard FileManager.default.fileExists(atPath: serverURL.path) else {
-            recordStartFailure(reason: "llama-server バイナリが見つかりません。サーバー管理から llama.cpp をビルドしてください")
+            recordStartFailure(reason: L10n.serverStartErrorBinaryMissing)
             return
         }
 
@@ -297,7 +297,10 @@ class AuxiliaryLLMService: ObservableObject {
         var triedPorts: Set<Int> = []
         for _ in 0 ..< Self.portRaceRetryLimit {
             guard let port = Self.findFreePort(in: Self.portProbeRange, excluding: triedPorts) else {
-                let msg = "ポート \(Self.portProbeRange.lowerBound)-\(Self.portProbeRange.upperBound) に空きがありません"
+                let msg = L10n.serverStartErrorNoFreePort(
+                    Self.portProbeRange.lowerBound,
+                    Self.portProbeRange.upperBound
+                )
                 recordStartFailure(reason: msg)
                 return
             }
@@ -315,7 +318,7 @@ class AuxiliaryLLMService: ObservableObject {
         }
         // Reaching here means losing the port race 3 times in a row. That's a configuration
         // anomaly, so add to backoff and report it.
-        recordStartFailure(reason: "ポート確保のレースが \(Self.portRaceRetryLimit) 回連続で失敗しました")
+        recordStartFailure(reason: L10n.serverStartErrorPortRaceLost(Self.portRaceRetryLimit))
     }
 
     /// Result of one local attempt within `startServer()`. Instant death from a port race
@@ -373,7 +376,7 @@ class AuxiliaryLLMService: ObservableObject {
         do {
             try proc.run()
         } catch {
-            recordStartFailure(reason: "起動に失敗しました: \(error.localizedDescription)")
+            recordStartFailure(reason: L10n.serverStartErrorStartFailed(error.localizedDescription))
             return .hardFailure
         }
 
@@ -464,7 +467,7 @@ class AuxiliaryLLMService: ObservableObject {
         } else {
             detail = "no stderr (exit=\(terminationStatus))"
         }
-        return "起動直後に終了しました (経過: \(String(format: "%.2f", elapsed))s, 詳細: \(detail))"
+        return L10n.serverStartErrorExitedImmediatelyDetail(elapsed, detail)
     }
 
     /// Same "read fileHandle on a background queue" pattern as `observePipe`, but dedicated
@@ -523,7 +526,7 @@ class AuxiliaryLLMService: ObservableObject {
                 process = nil
                 processPort = nil
                 currentStartGeneration = nil
-                recordStartFailure(reason: "起動直後にプロセスが終了しました (経過: \(String(format: "%.2f", elapsed))s)")
+                recordStartFailure(reason: L10n.serverStartErrorExitedImmediatelyElapsed(elapsed))
                 return
             }
         }
@@ -540,7 +543,7 @@ class AuxiliaryLLMService: ObservableObject {
         process = nil
         processPort = nil
         currentStartGeneration = nil
-        recordStartFailure(reason: "起動から 30 秒経ってもヘルスチェックが通りませんでした")
+        recordStartFailure(reason: L10n.serverStartErrorHealthcheckTimeout(30))
     }
 
     func stopServer() {
@@ -818,8 +821,8 @@ enum AuxiliaryDownloadFailure: Error {
 
     var description: String {
         switch self {
-        case let .moveFailed(msg): "ファイル移動に失敗: \(msg)"
-        case let .networkError(msg): "ネットワークエラー: \(msg)"
+        case let .moveFailed(msg): L10n.auxDownloadErrorMoveFailed(msg)
+        case let .networkError(msg): L10n.auxDownloadErrorNetwork(msg)
         }
     }
 }

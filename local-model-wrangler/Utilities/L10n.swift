@@ -2519,4 +2519,56 @@ enum L10n {
     static func chatErrorNetwork(_ detail: String) -> String {
         string("chat.error.network", detail)
     }
+
+    // MARK: Managed llama-server start failures, auxiliary-only variants (AuxiliaryLLMService)
+
+    /// Error: no free port in the probe range. `%1$@`/`%2$@` are the bounds.
+    ///
+    /// The bounds go through as strings, not `%lld`: `String(format:locale:)` would
+    /// group an integer by the locale's thousands separator and print port 8090 as
+    /// "8,090".
+    static func serverStartErrorNoFreePort(_ lowerBound: Int, _ upperBound: Int) -> String {
+        string("server.start_error.no_free_port", String(lowerBound), String(upperBound))
+    }
+
+    /// Error: another process kept winning the bind race. `%lld` is the retry limit.
+    static func serverStartErrorPortRaceLost(_ attempts: Int) -> String {
+        string("server.start_error.port_race_lost", Int64(attempts))
+    }
+
+    /// Error: exited right after launch, with stderr. `%1$.2f` seconds, `%2$@` detail.
+    static func serverStartErrorExitedImmediatelyDetail(_ elapsed: Double, _ detail: String) -> String {
+        string("server.start_error.exited_immediately_detail", elapsed, detail)
+    }
+
+    /// Error: exited right after launch. `%.2f` is the elapsed seconds.
+    static func serverStartErrorExitedImmediatelyElapsed(_ elapsed: Double) -> String {
+        string("server.start_error.exited_immediately_elapsed", elapsed)
+    }
+
+    // MARK: Auxiliary model download failures (AuxiliaryDownloadFailure)
+
+    /// Error: moving the downloaded file into place failed. `%@` is the detail.
+    static func auxDownloadErrorMoveFailed(_ detail: String) -> String {
+        string("aux.download_error.move_failed", detail)
+    }
+
+    /// Error: the download itself failed. `%@` is the detail.
+    static func auxDownloadErrorNetwork(_ detail: String) -> String {
+        string("aux.download_error.network", detail)
+    }
+
+    // MARK: Model duplication (ConfigService)
+
+    /// Name given to a duplicated model. `%@` is the original name.
+    static func modelDuplicateNameFormat(_ originalName: String) -> String {
+        string("model.duplicate.name_format", originalName)
+    }
+
+    // MARK: Chat session defaults (ChatService)
+
+    /// Title a new session carries until the auxiliary LLM generates one.
+    static var chatSessionDefaultTitle: String {
+        string("chat.session.default_title")
+    }
 }

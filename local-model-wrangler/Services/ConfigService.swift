@@ -241,7 +241,7 @@ class ConfigService: ObservableObject {
     func duplicateModel(id: String) -> String? {
         guard let original = config.models[id] else { return nil }
         var newModel = original
-        newModel.name = "\(original.name) (コピー)"
+        newModel.name = L10n.modelDuplicateNameFormat(original.name)
         let newID = "\(id)_copy_\(Int(Date().timeIntervalSince1970))"
         // Invariant: the dict key and ModelConfig.id must always match.
         newModel.id = newID

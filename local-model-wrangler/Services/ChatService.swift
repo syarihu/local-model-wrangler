@@ -73,7 +73,7 @@ class ChatService: ObservableObject {
         let resolvedMode = mode ?? AppSettingsService.shared.settings.defaultSessionMode
         let session = ChatSession(
             id: UUID(),
-            title: "新しいチャット",
+            title: L10n.chatSessionDefaultTitle,
             createdAt: Date(),
             messages: [],
             targetIDs: [],

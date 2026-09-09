@@ -606,3 +606,19 @@
 "chat.error.request_build_failed" = "リクエスト構築に失敗しました";
 "chat.error.http" = "HTTPエラー: %lld";
 "chat.error.network" = "通信エラー: %@";
+
+/* MARK: Managed llama-server start failures, auxiliary-only variants (AuxiliaryLLMService) */
+"server.start_error.no_free_port" = "ポート %1$@-%2$@ に空きがありません";
+"server.start_error.port_race_lost" = "ポート確保のレースが %lld 回連続で失敗しました";
+"server.start_error.exited_immediately_detail" = "起動直後に終了しました (経過: %1$.2fs, 詳細: %2$@)";
+"server.start_error.exited_immediately_elapsed" = "起動直後にプロセスが終了しました (経過: %.2fs)";
+
+/* MARK: Auxiliary model download failures (AuxiliaryDownloadFailure) */
+"aux.download_error.move_failed" = "ファイル移動に失敗: %@";
+"aux.download_error.network" = "ネットワークエラー: %@";
+
+/* MARK: Model duplication (ConfigService) */
+"model.duplicate.name_format" = "%@ (コピー)";
+
+/* MARK: Chat session defaults (ChatService) */
+"chat.session.default_title" = "新しいチャット";

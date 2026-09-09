@@ -607,3 +607,19 @@
 "chat.error.request_build_failed" = "Failed to build the request";
 "chat.error.http" = "HTTP error: %lld";
 "chat.error.network" = "Network error: %@";
+
+/* MARK: Managed llama-server start failures, auxiliary-only variants (AuxiliaryLLMService) */
+"server.start_error.no_free_port" = "No free port in the range %1$@-%2$@";
+"server.start_error.port_race_lost" = "Lost the port allocation race %lld times in a row";
+"server.start_error.exited_immediately_detail" = "Exited right after starting (elapsed: %1$.2fs, detail: %2$@)";
+"server.start_error.exited_immediately_elapsed" = "The process exited immediately after starting (elapsed: %.2fs)";
+
+/* MARK: Auxiliary model download failures (AuxiliaryDownloadFailure) */
+"aux.download_error.move_failed" = "Failed to move the file: %@";
+"aux.download_error.network" = "Network error: %@";
+
+/* MARK: Model duplication (ConfigService) */
+"model.duplicate.name_format" = "%@ (copy)";
+
+/* MARK: Chat session defaults (ChatService) */
+"chat.session.default_title" = "New chat";
