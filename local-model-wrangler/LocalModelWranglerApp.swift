@@ -26,6 +26,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // next launch when settings.yaml was edited out-of-band.
         appSettings.applyAppLanguageToUserDefaults()
         appSettings.ensureDirectoryStructure()
+        BuiltinToolProvider.setupEnvironment()
 
         // If repos.yaml is missing, the default repositories are auto-registered.
         _ = RepoService.shared

@@ -2527,98 +2527,24 @@ class ChatService: ObservableObject {
         toolCallHistory[turnID] = historyForTurn
     }
 
-    /// OptionSet of tool-specific attributes. Each trait represents an
-    /// **orthogonal** axis. The old implementation expressed this with three
-    /// approximate sets `mutatingToolNames` / `serializedToolNames` /
-    /// `approvalToolNames`, but adding a new tool required re-figuring "which of
-    /// the 3 sets to put what in" each time, and the inclusion relationships
-    /// weren't documented. Making it an OptionSet lets you declare from a single
-    /// source "`.mutating` disables dedup, `.serial` forbids parallel execution,
-    /// `.requiresApproval` injects the approval slot". A new tool just adds one
-    /// line to `toolTraits`.
-    struct ToolTrait: OptionSet {
-        let rawValue: Int
-        /// Can change filesystem / git state. Target of dedup history
-        /// invalidation (read via the `didMutateState` path).
-        static let mutating = ToolTrait(rawValue: 1 << 0)
-        /// Parallel execution forbidden. Needs to go to the serial lane due to
-        /// either order-dependent side effects or approval slot contention.
-        static let serial = ToolTrait(rawValue: 1 << 1)
-        /// Shows an inline approval UI before launch (via
-        /// `WriteApprovalService`). Target of `_session_id` auto-injection.
-        static let requiresApproval = ToolTrait(rawValue: 1 << 2)
-    }
-
-    /// Enumeration of builtin tool names that carry traits. **When adding a new
-    /// tool, add one case here** + one line to the `traits` switch below. Using
-    /// an enum makes string-literal typos (e.g. `"Wirte"`) get rejected as
-    /// compile errors. `rawValue` must match the tool name coming from the LLM.
-    enum BuiltinToolName: String, CaseIterable {
-        case write = "Write"
-        case edit = "Edit"
-        case gitCommit = "git_commit"
-        case gitCreateBranch = "git_create_branch"
-        case gitPush = "git_push"
-        case ghPRCreate = "gh_pr_create"
-        case runCommand = "run_command"
-        case webFetch = "web_fetch"
-
-        var traits: ToolTrait {
-            // `mutating` is also `serial` (mutation can't be parallelized due to
-            // order dependence + approval slot contention), but write both
-            // explicitly to favor readability. The OptionSet naturally expresses
-            // that `web_fetch` is `serial + requiresApproval` but not `mutating`
-            // (it reads externally, so it doesn't change local state).
-            switch self {
-            case .write, .edit:
-                return [.mutating, .serial]
-            case .gitCommit, .gitCreateBranch, .gitPush, .ghPRCreate:
-                return [.mutating, .serial, .requiresApproval]
-            case .runCommand:
-                // Can change anything depending on the content (rm, mv, build
-                // artifact generation, CI trigger, etc.). Err conservative on
-                // dedup history invalidation.
-                return [.mutating, .serial, .requiresApproval]
-            case .webFetch:
-                // Only reads an external URL, so not mutating. But it requires
-                // approval, so it's serial to avoid single-slot contention on
-                // `WriteApprovalService.pending`.
-                return [.serial, .requiresApproval]
-            }
-        }
-    }
-
-    /// Tool name → trait. Auto-generated from `BuiltinToolName`'s `CaseIterable`,
-    /// preserving single-source-ness: forget to add a case to the enum and it
-    /// won't be in the set; add it and it's automatically reflected in all
-    /// derived sets.
-    private nonisolated static let toolTraits: [String: ToolTrait] = {
-        var map: [String: ToolTrait] = [:]
-        for tool in BuiltinToolName.allCases {
-            map[tool.rawValue] = tool.traits
-        }
-        return map
-    }()
-
     /// Set of tool names targeted by `dedup history invalidation` (= those with
-    /// `.mutating`). Referenced from `didMutateState`.
+    /// `isMutating`). Referenced from `didMutateState`.
     private nonisolated static let mutatingToolNames: Set<String> = Set(
-        toolTraits.compactMap { $0.value.contains(.mutating) ? $0.key : nil }
+        BuiltinToolProvider.tools.map(\.name).filter { BuiltinToolProvider.isMutating(name: $0) }
     )
 
-    /// Set of tool names that forbid parallel execution (= those with `.serial`).
+    /// Set of tool names that forbid parallel execution (= those with `isSerial`).
     /// Referenced in `executeToolCalls`'s parallel / serial split.
     private nonisolated static let serializedToolNames: Set<String> = Set(
-        toolTraits.compactMap { $0.value.contains(.serial) ? $0.key : nil }
+        BuiltinToolProvider.tools.map(\.name).filter { BuiltinToolProvider.isSerial(name: $0) }
     )
 
     /// Set of tool names that show an approval UI (= those with
-    /// `.requiresApproval`). Referenced in the `_session_id` auto-injection path.
-    /// `nonisolated` because
-    /// `executeToolCalls` reads it from an `@Sendable` task closure that runs
-    /// off the MainActor.
+    /// `needsApproval`). Referenced in the `_session_id` auto-injection path.
+    /// `nonisolated` because `executeToolCalls` reads it from an `@Sendable` task closure
+    /// that runs off the MainActor.
     private nonisolated static let approvalToolNames: Set<String> = Set(
-        toolTraits.compactMap { $0.value.contains(.requiresApproval) ? $0.key : nil }
+        BuiltinToolProvider.tools.map(\.name).filter { BuiltinToolProvider.needsApproval(name: $0) }
     )
 
     /// Determines whether a tool call "actually changed disk / git state". A

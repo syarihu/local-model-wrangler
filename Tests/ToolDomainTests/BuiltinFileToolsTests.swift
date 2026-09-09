@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ToolDomain
+import Utility
 
 @Suite("BuiltinFileTools Tests", .serialized)
 struct BuiltinFileToolsTests {
@@ -227,5 +228,13 @@ struct BuiltinFileToolsTests {
         #expect(singleReplace.contains("Edited \(targetFile.path) (1 replacement)"))
         let finalContent = try String(contentsOf: targetFile, encoding: .utf8)
         #expect(finalContent == "qux BAR qux baz\n")
+    }
+
+    @Test("PathResolver expands bare and prefixed tilde")
+    func pathResolverTilde() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        #expect(PathResolver.expandTilde("~") == home)
+        #expect(PathResolver.expandTilde("~/foo/bar") == "\(home)/foo/bar")
+        #expect(PathResolver.expandTilde("/var/log") == "/var/log")
     }
 }

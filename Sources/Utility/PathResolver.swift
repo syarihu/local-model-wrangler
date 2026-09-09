@@ -2,6 +2,9 @@ import Foundation
 
 public enum PathResolver {
     public static func expandTilde(_ path: String) -> String {
+        if path == "~" {
+            return FileManager.default.homeDirectoryForCurrentUser.path
+        }
         if path.hasPrefix("~/") {
             return FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(String(path.dropFirst(2)))

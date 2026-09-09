@@ -95,6 +95,33 @@ struct BuiltinGitToolsTests {
         // git init to test git operations in a real repository
         _ = await ToolHelpers.runGit(args: ["init"], cwd: tempDir.path)
 
+        // Option injection attempt (branch name starting with -)
+        let injectionBranch = await BuiltinGitTools.callTool(
+            name: "git_create_branch",
+            arguments: [
+                "cwd": tempDir.path,
+                "branch_name": "-D",
+                "_session_mode": SessionMode.edit.rawValue,
+                "_session_id": UUID().uuidString,
+                "_turn_id": UUID().uuidString
+            ]
+        )
+        #expect(injectionBranch.contains("cannot start with '-'"))
+
+        // Option injection attempt (base ref starting with -)
+        let injectionBase = await BuiltinGitTools.callTool(
+            name: "git_create_branch",
+            arguments: [
+                "cwd": tempDir.path,
+                "branch_name": "safe-branch",
+                "base": "--orphan",
+                "_session_mode": SessionMode.edit.rawValue,
+                "_session_id": UUID().uuidString,
+                "_turn_id": UUID().uuidString
+            ]
+        )
+        #expect(injectionBase.contains("cannot start with '-'"))
+
         // Invalid branch name in git repo
         let invalidBranch = await BuiltinGitTools.callTool(
             name: "git_create_branch",

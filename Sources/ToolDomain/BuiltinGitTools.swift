@@ -225,8 +225,14 @@ public enum BuiltinGitTools: BuiltinTool {
         else {
             return "Error: missing required argument 'branch_name'"
         }
+        guard !branchName.hasPrefix("-") else {
+            return "Error: invalid branch name '\(branchName)' (cannot start with '-')"
+        }
         let base = (arguments["base"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !base.isEmpty, base.hasPrefix("-") {
+            return "Error: invalid base ref '\(base)' (cannot start with '-')"
+        }
         let scopedTargetIDs = ToolHelpers.parseTargetIDs(arguments["_target_ids"])
         let cwdURL = ToolHelpers.resolveURL(cwd)
         if let scopeError = await ToolHelpers.ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {

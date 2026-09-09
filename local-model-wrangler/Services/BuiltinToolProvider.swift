@@ -275,6 +275,10 @@ enum BuiltinToolProvider {
         BuiltinWebFetchTool.self
     ]
 
+    static func setupEnvironment() {
+        _ = _setupEnvironment
+    }
+
     private static let _setupEnvironment: Void = {
         ToolContext.current = ToolEnvironment(
             scopeChecker: { url, scopedTargetIDs in

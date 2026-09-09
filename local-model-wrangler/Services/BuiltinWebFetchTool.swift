@@ -94,6 +94,9 @@ enum BuiltinWebFetchTool: BuiltinTool {
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
         guard handles(name) else { return "Error: unsupported tool '\(name)'" }
+        if let modeError = ToolHelpers.enforceSessionMode(toolName: name, arguments: arguments, minimum: .command) {
+            return modeError
+        }
         return await callTool(arguments: arguments)
     }
 
@@ -113,7 +116,7 @@ enum BuiltinWebFetchTool: BuiltinTool {
     /// accepts `K` / `M` suffixes but this implementation does not use them.
     private static let curlMaxFilesize = maxBodyBytes
     /// Max character count of the body returned to the LLM. ~8KB ASCII.
-    private static let maxOutputBodyChars = 8 * 1024
+    private static let maxOutputBodyChars = OutputCaps.webFetchBodyChars
     /// MIME allowlist — the set of Content-Type prefixes we attempt to fetch.
     private static let allowedMimePrefixes: [String] = [
         "text/html",

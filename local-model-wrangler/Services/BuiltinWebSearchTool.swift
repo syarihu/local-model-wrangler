@@ -255,7 +255,7 @@ enum BuiltinWebSearchTool: BuiltinTool {
     /// `BuiltinToolProvider` already truncates to 16KB, but trimming earlier
     /// here keeps `tool_result_bytes_total` low without relying on the outer
     /// safety net.
-    private static let maxResultChars = 6 * 1024
+    private static let maxResultChars = OutputCaps.webSearchChars
 
     private static func runSearch(apiKey: String, endpoint: URL, query: String, maxResults: Int) async -> String {
         let body: [String: Any] = [
