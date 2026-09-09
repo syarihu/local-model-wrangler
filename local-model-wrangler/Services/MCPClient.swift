@@ -1,11 +1,5 @@
 import Foundation
 
-struct MCPTool: @unchecked Sendable {
-    let name: String
-    let description: String?
-    let inputSchema: [String: Any]
-}
-
 enum MCPError: Error, LocalizedError {
     /// Which payload failed to parse. The cases exist separately from a plain
     /// message so the failure can be rendered twice — see `llmDescription`.

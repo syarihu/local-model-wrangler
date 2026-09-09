@@ -35,13 +35,29 @@ let package = Package(
             ],
             path: "Tests/CommandSecurityTests"
         ),
+        .target(
+            name: "ToolDomain",
+            dependencies: [
+                "Utility",
+                "CommandSecurity"
+            ],
+            path: "Sources/ToolDomain"
+        ),
+        .testTarget(
+            name: "ToolDomainTests",
+            dependencies: [
+                "ToolDomain"
+            ],
+            path: "Tests/ToolDomainTests"
+        ),
         .executableTarget(
             name: "local-model-wrangler",
             dependencies: [
                 "Yams",
                 "LMWProtocol",
                 "Utility",
-                "CommandSecurity"
+                "CommandSecurity",
+                "ToolDomain"
             ],
             path: "local-model-wrangler"
         ),

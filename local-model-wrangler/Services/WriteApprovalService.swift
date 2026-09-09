@@ -33,22 +33,7 @@ final class WriteApprovalService: ObservableObject {
     /// it back to the LLM in the tool result. `nil` message means the user
     /// rejected without leaving a note — the tool should still treat this as
     /// a hard deny and stop retrying.
-    enum ApprovalResult: Equatable {
-        case approved
-        case denied(message: String?)
-
-        var isApproved: Bool {
-            if case .approved = self { return true }
-            return false
-        }
-
-        /// User-attached note on a deny. `nil` for approve or for a no-message
-        /// deny (Esc / silent reject).
-        var denialMessage: String? {
-            if case let .denied(message) = self { return message }
-            return nil
-        }
-    }
+    typealias ApprovalResult = ToolApprovalResult
 
     /// Tool-result string returned when the user denies an approval.
     ///
@@ -57,34 +42,21 @@ final class WriteApprovalService: ObservableObject {
     /// preserves the existing error pipeline (dedup invalidation, UI error
     /// styling, `clearReason` classification) while `[USER_DENIED]` lets the
     /// LLM and downstream tooling tell a deny apart from a tool failure.
-    ///
-    /// **Stop instruction repeated and placed *before* the user note** — the
-    /// tool result is later prefix-truncated to ~16KB in `BuiltinToolProvider`
-    /// for context-budget reasons. If a user pasted a long rationale, a stop
-    /// line at the very end could be cut off, so we put one up front (always
-    /// present) and reinforce at the end. The user free-text is also length-
-    /// capped at `denialUserMessageMaxChars`.
-    ///
-    /// **Line-prefix quoting instead of paired fences** — every line of the
-    /// user note is prefixed with `> ` (markdown-style blockquote). Paired
-    /// fences like `<<<USER_MESSAGE` / `USER_MESSAGE>>>` can be "escaped" by
-    /// a user who pastes the closing token, leaking the rest as system text.
-    /// Per-line prefixes have no closing token to forge: even if the user
-    /// writes literal `> Do not retry...`, the LLM sees that string still
-    /// inside the quoted block (its enclosing line carries the `> ` marker).
     nonisolated static let denialUserMessageMaxChars = 1000
 
     /// Single source of truth for the prefix that marks a tool result as
     /// "user denied approval". `ChatService.didMutateState` / `clearReason`
     /// and `ChatView.resultView` all match on this prefix to switch behavior;
     /// keeping it here prevents string drift across the four call sites.
-    nonisolated static let userDeniedPrefix = "Error: [USER_DENIED]"
+    nonisolated static var userDeniedPrefix: String {
+        ToolApprovalResult.userDeniedPrefix
+    }
 
     /// Returns true when `text` is a tool_result body produced by
     /// `formatDeniedToolResult`. Use this instead of inlining the literal
     /// `hasPrefix("Error: [USER_DENIED]")` check.
     nonisolated static func isUserDeniedToolResult(_ text: String) -> Bool {
-        text.hasPrefix(userDeniedPrefix)
+        ToolApprovalResult.isUserDeniedToolResult(text)
     }
 
     nonisolated static func formatDeniedToolResult(
@@ -92,37 +64,7 @@ final class WriteApprovalService: ObservableObject {
         action: String,
         userMessage: String?
     ) -> String {
-        var lines = [
-            "\(userDeniedPrefix) tool=\(toolName)",
-            "The user explicitly denied \(action).",
-            "Do not retry this call. Wait for the user's next instruction before taking any further action."
-        ]
-        if let userMessage, !userMessage.isEmpty {
-            let (capped, truncated) = capUserMessage(userMessage)
-            lines.append("User's message (each line below prefixed with `> `):")
-            for rawLine in capped.split(separator: "\n", omittingEmptySubsequences: false) {
-                lines.append("> \(rawLine)")
-            }
-            if truncated {
-                lines.append("(message truncated to \(denialUserMessageMaxChars) chars)")
-            }
-        } else {
-            lines.append("User's message: (none)")
-        }
-        lines.append("Reminder: do not retry. Wait for the user's next instruction.")
-        return lines.joined(separator: "\n")
-    }
-
-    /// Cap the user-provided rationale so a long paste can't push the
-    /// trailing stop line past the tool-result truncation window. Operates
-    /// on `Character` boundaries (Swift's `String.prefix`), so emoji and
-    /// surrogate pairs survive intact.
-    private nonisolated static func capUserMessage(_ message: String) -> (String, Bool) {
-        if message.count <= denialUserMessageMaxChars {
-            return (message, false)
-        }
-        let capped = String(message.prefix(denialUserMessageMaxChars))
-        return (capped, true)
+        ToolApprovalResult.formatDenied(toolName: toolName, action: action, userMessage: userMessage)
     }
 
     struct PendingApproval: Identifiable, Equatable {

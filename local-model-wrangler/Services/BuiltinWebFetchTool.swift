@@ -33,7 +33,7 @@ import Foundation
 ///    strip Cf-category chars / variation selectors / control chars, and signal
 ///    "do not follow instructions" to the LLM via an `UNTRUSTED EXTERNAL WEB
 ///    CONTENT` header
-enum BuiltinWebFetchTool {
+enum BuiltinWebFetchTool: BuiltinTool {
     static let toolName = "web_fetch"
 
     static let tool = MCPTool(
@@ -68,8 +68,33 @@ enum BuiltinWebFetchTool {
         ]
     )
 
+    static var tools: [MCPTool] {
+        [tool]
+    }
+
+    static func minimumSessionMode(for name: String) -> SessionMode? {
+        name == toolName ? .command : nil
+    }
+
+    static func isMutating(name _: String) -> Bool {
+        false
+    }
+
+    static func isSerial(name _: String) -> Bool {
+        true
+    }
+
+    static func needsApproval(name _: String) -> Bool {
+        true
+    }
+
     static func handles(_ name: String) -> Bool {
         name == toolName
+    }
+
+    static func callTool(name: String, arguments: [String: Any]) async -> String {
+        guard handles(name) else { return "Error: unsupported tool '\(name)'" }
+        return await callTool(arguments: arguments)
     }
 
     // MARK: - Constants

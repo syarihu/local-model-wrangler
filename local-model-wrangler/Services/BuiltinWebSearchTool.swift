@@ -23,7 +23,7 @@ import Foundation
 ///   `.zshrc` env on macOS; env stays as an escape hatch for headless / dev
 ///   workflows. Neither path lets the secret leak into `settings.yaml`,
 ///   which users routinely sync via dotfiles repos.
-enum BuiltinWebSearchTool {
+enum BuiltinWebSearchTool: BuiltinTool {
     static let toolName = "web_search"
 
     static let tool = MCPTool(
@@ -64,8 +64,33 @@ enum BuiltinWebSearchTool {
         ]
     )
 
+    static var tools: [MCPTool] {
+        [tool]
+    }
+
+    static func minimumSessionMode(for name: String) -> SessionMode? {
+        name == toolName ? .explore : nil
+    }
+
+    static func isMutating(name _: String) -> Bool {
+        false
+    }
+
+    static func isSerial(name _: String) -> Bool {
+        false
+    }
+
+    static func needsApproval(name _: String) -> Bool {
+        false
+    }
+
     static func handles(_ name: String) -> Bool {
         name == toolName
+    }
+
+    static func callTool(name: String, arguments: [String: Any]) async -> String {
+        guard handles(name) else { return "Error: unsupported tool '\(name)'" }
+        return await callTool(arguments: arguments)
     }
 
     static func callTool(arguments: [String: Any]) async -> String {

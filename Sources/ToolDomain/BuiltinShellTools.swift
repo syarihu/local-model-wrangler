@@ -1,13 +1,10 @@
 import Foundation
+import Utility
 
 /// Read-only `gh` and `git` shell wrappers exposed as builtin tools.
-///
-/// Both delegate to the user's login shell (`zsh -l -c`) so the host's PATH
-/// (Homebrew installs of `gh`, etc.) is honored without us hardcoding paths.
-/// Subcommand allowlists block any destructive operation up front.
-enum BuiltinShellTools {
-    /// gh families → allowed actions. Empty set = "any action allowed under
-    /// this family"; we only use that for things that are read-only by design.
+/// Both delegate to the user's login shell (`zsh -l -c`) so the host's PATH is honored.
+/// Subcommand allowlists block any destructive operation.
+public enum BuiltinShellTools: BuiltinTool {
     private static let ghAllowedSubcommands: [String: Set<String>] = [
         "pr": ["view", "list", "diff", "checks", "status"],
         "issue": ["view", "list", "status"],
@@ -24,76 +21,89 @@ enum BuiltinShellTools {
         "describe", "shortlog", "remote"
     ]
 
-    static let tools: [MCPTool] = [
-        MCPTool(
-            name: "gh",
-            description: """
-            Run a read-only GitHub CLI command. Allowed:
-            - pr: view, list, diff, checks, status
-            - issue: view, list, status
-            - search: prs, issues, code, commits, repos
-            - run: view, list
-            - repo: view
-            - release: view, list
-            - label: list
+    public static let ghTool = MCPTool(
+        name: "gh",
+        description: """
+        Run a read-only GitHub CLI command. Allowed:
+        - pr: view, list, diff, checks, status
+        - issue: view, list, status
+        - search: prs, issues, code, commits, repos
+        - run: view, list
+        - repo: view
+        - release: view, list
+        - label: list
 
-            Examples: ["pr","view","123"], ["pr","diff","123","--patch"], \
-            ["issue","list","--state","open","--limit","20"], \
-            ["search","code","--repo","owner/repo","query"].
+        Examples: ["pr","view","123"], ["pr","diff","123","--patch"], \
+        ["issue","list","--state","open","--limit","20"], \
+        ["search","code","--repo","owner/repo","query"].
 
-            Pass `cwd` to auto-detect the repo, or use `--repo owner/repo` in args.
-            """,
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "args": [
-                        "type": "array",
-                        "items": ["type": "string"],
-                        "description": "Arguments passed to gh, e.g. [\"pr\",\"view\",\"123\"]"
-                    ],
-                    "cwd": [
-                        "type": "string",
-                        "description": "Optional working directory (absolute path) so gh auto-detects the repo"
-                    ]
+        Pass `cwd` to auto-detect the repo, or use `--repo owner/repo` in args.
+        """,
+        inputSchema: [
+            "type": "object",
+            "properties": [
+                "args": [
+                    "type": "array",
+                    "items": ["type": "string"],
+                    "description": "Arguments passed to gh, e.g. [\"pr\",\"view\",\"123\"]"
                 ],
-                "required": ["args"]
-            ]
-        ),
-        MCPTool(
-            name: "git",
-            description: """
-            Run a read-only git subcommand inside `cwd`. Allowed: \
-            log, diff, show, blame, status, branch, tag, ls-files, rev-parse, \
-            describe, shortlog, remote.
+                "cwd": [
+                    "type": "string",
+                    "description": "Optional working directory (absolute path) so gh auto-detects the repo"
+                ]
+            ],
+            "required": ["args"]
+        ]
+    )
 
-            Examples: ["log","--oneline","-20"], ["diff","main..HEAD","--","src/"], \
-            ["blame","-L","100,150","src/foo.swift"], ["show","HEAD"].
-            """,
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "args": [
-                        "type": "array",
-                        "items": ["type": "string"],
-                        "description": "Arguments passed to git, e.g. [\"log\",\"--oneline\",\"-20\"]"
-                    ],
-                    "cwd": [
-                        "type": "string",
-                        "description": "Absolute path to the git repo to operate in"
-                    ]
+    public static let gitTool = MCPTool(
+        name: "git",
+        description: """
+        Run a read-only git subcommand inside `cwd`. Allowed: \
+        log, diff, show, blame, status, branch, tag, ls-files, rev-parse, \
+        describe, shortlog, remote.
+
+        Examples: ["log","--oneline","-20"], ["diff","main..HEAD","--","src/"], \
+        ["blame","-L","100,150","src/foo.swift"], ["show","HEAD"].
+        """,
+        inputSchema: [
+            "type": "object",
+            "properties": [
+                "args": [
+                    "type": "array",
+                    "items": ["type": "string"],
+                    "description": "Arguments passed to git, e.g. [\"log\",\"--oneline\",\"-20\"]"
                 ],
-                "required": ["args", "cwd"]
-            ]
-        )
-    ]
+                "cwd": [
+                    "type": "string",
+                    "description": "Absolute path to the git repo to operate in"
+                ]
+            ],
+            "required": ["args", "cwd"]
+        ]
+    )
 
-    private static let toolNames: Set<String> = Set(tools.map(\.name))
-
-    static func handles(_ name: String) -> Bool {
-        toolNames.contains(name)
+    public static var tools: [MCPTool] {
+        [ghTool, gitTool]
     }
 
-    static func callTool(name: String, arguments: [String: Any]) async -> String {
+    public static func minimumSessionMode(for name: String) -> SessionMode? {
+        handles(name) ? .explore : nil
+    }
+
+    public static func isMutating(name _: String) -> Bool {
+        false
+    }
+
+    public static func isSerial(name _: String) -> Bool {
+        false
+    }
+
+    public static func needsApproval(name _: String) -> Bool {
+        false
+    }
+
+    public static func callTool(name: String, arguments: [String: Any]) async -> String {
         switch name {
         case "gh":
             guard let args = arguments["args"] as? [String] else {
@@ -110,11 +120,9 @@ enum BuiltinShellTools {
             }
             return await runGit(args: args, cwd: cwd)
         default:
-            return "Error: unknown shell tool '\(name)'"
+            return "Error: unsupported tool '\(name)'"
         }
     }
-
-    // MARK: - gh
 
     private static func runGH(args: [String], cwd: String?) async -> String {
         guard let subcommand = args.first, !subcommand.isEmpty else {
@@ -143,8 +151,6 @@ enum BuiltinShellTools {
         )
     }
 
-    // MARK: - git
-
     private static func runGit(args: [String], cwd: String) async -> String {
         guard let subcommand = args.first, !subcommand.isEmpty else {
             return "Error: git requires at least one argument (subcommand)"
@@ -154,8 +160,6 @@ enum BuiltinShellTools {
             return "Error: git subcommand '\(subcommand)' is not allowed. Allowed: \(list)"
         }
 
-        // Reject `-c <key>=<value>` overrides since they can re-enable destructive
-        // hooks (e.g. core.hooksPath). The named subcommands above don't need it.
         for arg in args where arg == "-c" || arg.hasPrefix("--config=") {
             return "Error: git -c/--config overrides are not permitted"
         }
@@ -168,8 +172,6 @@ enum BuiltinShellTools {
         )
     }
 
-    // MARK: - shell
-
     private static func execShell(
         executable: String,
         args: [String],
@@ -180,7 +182,7 @@ enum BuiltinShellTools {
             value.isEmpty ? nil : URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
         }
 
-        let command = buildShellCommand(executable: executable, args: args)
+        let command = ([executable] + args).map(ToolHelpers.shellEscape).joined(separator: " ")
         do {
             let result = try await ShellHelper.runShell(
                 command: command,
@@ -195,18 +197,5 @@ enum BuiltinShellTools {
         } catch {
             return "Error: failed to run \(commandDescription): \(error.localizedDescription)"
         }
-    }
-
-    private static func buildShellCommand(executable: String, args: [String]) -> String {
-        ([executable] + args).map(shellEscape).joined(separator: " ")
-    }
-
-    private static func shellEscape(_ value: String) -> String {
-        if value.isEmpty { return "''" }
-        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./=:-+@")
-        if value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
-            return value
-        }
-        return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

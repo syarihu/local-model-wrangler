@@ -25,50 +25,7 @@ enum TitleGenerationState: String {
 /// breaking llama.cpp's prompt cache prefix from position 0 and forcing the entire history to
 /// be re-evaluated (measured spikes of ~200s). Locking per session keeps "the effective tool
 /// set at the time this session started" invariant across turns.
-enum SessionMode: String, Codable, CaseIterable, Comparable {
-    /// Read-only. File exploration, semantic_search, and read-only gh/git subcommands only.
-    /// No file edits, no commit/push, no command execution.
-    case explore
-    /// Read + write. Allows up to `Write` / `Edit` / `git_commit` / `git_create_branch`.
-    /// No `git_push` / `gh_pr_create` / arbitrary command execution.
-    case edit
-    /// All of the above + `git_push` / `gh_pr_create` / `run_command`. Destructive operations
-    /// always go through inline approval (`WriteApprovalService`).
-    case command
-    /// Same permissions as `.command`, but **auto-execution of `run_command`** by default.
-    /// Cases that still show the approval UI as exceptions:
-    /// - Calls where the LLM specified `requires_approval: true` on `run_command`
-    /// - The code-side deny-list (`sudo` / destructive `rm -rf` / RCE like `curl|sh` /
-    ///   `dd of=/dev/...` / `mkfs` / `chmod -R` on a system path / fork bomb, etc.)
-    ///   always shows the approval UI regardless of the LLM's judgment
-    /// - `git_commit` / `git_create_branch`: hooks (`pre-commit` / `commit-msg` /
-    ///   `post-checkout`) can trigger arbitrary code execution, so approval continues even
-    ///   in auto mode
-    /// - `git_push` / `gh_pr_create`: approval always continues for both reasons of remote
-    ///   publication and the `pre-push` hook
-    ///
-    /// `Write` / `Edit` require no approval, same as other modes (= in-scope file writes need
-    /// no approval to begin with).
-    case autoCommand = "auto_command"
-
-    /// Permission strength rank. `.explore < .edit < .command < .autoCommand`.
-    /// Used in a `<=` comparison against the result of `minimumSessionMode(for:)` to decide
-    /// "is it at or above the minimum permitted mode". Making `.autoCommand` rank 3 means
-    /// tools already exposed in `.command` (including run_command) are automatically exposed
-    /// in `.autoCommand` too.
-    private var rank: Int {
-        switch self {
-        case .explore: 0
-        case .edit: 1
-        case .command: 2
-        case .autoCommand: 3
-        }
-    }
-
-    static func < (lhs: SessionMode, rhs: SessionMode) -> Bool {
-        lhs.rank < rhs.rank
-    }
-
+extension SessionMode {
     var label: String {
         switch self {
         case .explore: L10n.sessionModeExplore

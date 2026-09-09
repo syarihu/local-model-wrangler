@@ -35,32 +35,31 @@ enum BuiltinToolProvider {
     ]
 
     /// Static tool list. `semanticSearchTool` is toggled in/out conditionally via
+    /// Static tool list. `semanticSearchTool` is toggled in/out conditionally via
     /// `dynamicTools(...)`.
     static var tools: [MCPTool] {
-        fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools + [BuiltinWebFetchTool.tool]
+        dynamicTools(includingSemanticSearch: false)
     }
 
     /// Whether to include `semantic_search` is toggled based on the enabled state
-    /// seen from ChatService. `web_fetch` is only usable in `.command` /
-    /// `.autoCommand`, but toggling it in/out of tools[] is left to ChatService's
-    /// mode filter (`allowedBuiltinNames`).
+    /// seen from ChatService.
     static func dynamicTools(includingSemanticSearch: Bool) -> [MCPTool] {
-        var result = fileTools + BuiltinShellTools.tools + BuiltinWriteTools.tools
-        result.append(BuiltinWebFetchTool.tool)
+        var result = BuiltinExplorationTools.tools
+            + BuiltinShellTools.tools
+            + BuiltinFileTools.tools
+            + BuiltinGitTools.tools
+            + BuiltinGitHubTools.tools
+            + BuiltinCommandTools.tools
+            + BuiltinWebFetchTool.tools
         if includingSemanticSearch {
             result.append(semanticSearchTool)
         }
         return result
     }
 
-    /// Tools always provided even without an exploration target. Place here tools
-    /// that must be callable even in a chat with no target selected, to compensate
-    /// for the local LLM's knowledge cutoff — i.e. "external information sources not
-    /// dependent on a local path".
-    /// - `current_datetime`: current date/time (training-data-lag correction)
-    /// - `web_search`: live web search (via Gemini grounding / no target needed)
+    /// Tools always provided even without an exploration target.
     static var alwaysOnTools: [MCPTool] {
-        [currentDatetimeTool, BuiltinWebSearchTool.tool]
+        [BuiltinDatetimeTool.tool, BuiltinWebSearchTool.tool]
     }
 
     static func alwaysOnToolDefinitions() -> [[String: Any]] {
@@ -74,20 +73,9 @@ enum BuiltinToolProvider {
         }
     }
 
-    static let currentDatetimeTool = MCPTool(
-        name: "current_datetime",
-        description: """
-        Return the current local date, time, day-of-week, and timezone. \
-        Local LLM training data lags by months or years, so DO NOT guess \
-        the date — always call this tool when the user asks about today, \
-        the current week, "this year", or anything time-relative. No \
-        arguments required.
-        """,
-        inputSchema: [
-            "type": "object",
-            "properties": [:]
-        ]
-    )
+    static var currentDatetimeTool: MCPTool {
+        BuiltinDatetimeTool.tool
+    }
 
     static let semanticSearchTool = MCPTool(
         name: "semantic_search",
@@ -249,64 +237,142 @@ enum BuiltinToolProvider {
 
     private static let fileToolNames: Set<String> = Set(fileTools.map(\.name))
 
-    /// Single source of each builtin tool's "minimum required SessionMode" (limited
-    /// to advertising and permission control). Both `allowedBuiltinNames(in:)`
-    /// (publish side) and `BuiltinWriteTools.enforceSessionMode(...)` (runtime
-    /// enforcement) reference this map, preventing drift accidents when adding a new
-    /// tool — "advertised but rejected by enforcement" or, conversely, "not rejected".
-    /// A `nil` return means a tool not recognized as builtin (= rejected at runtime).
-    ///
-    /// Note: when adding a new mutating tool (e.g. `run_command`), you must not only
-    /// add it here but also keep `ChatService.mutatingToolNames` (per-turn dedup
-    /// invalidation decision) and, if needed, `ChatService.approvalToolNames`
-    /// (`_session_id` injection path) in sync. Those belong to "execution semantics"
-    /// rather than "advertising/permission", so they're kept managed separately.
+    enum BuiltinExplorationTools: BuiltinTool {
+        static var tools: [MCPTool] {
+            BuiltinToolProvider.fileTools
+        }
+
+        static func minimumSessionMode(for name: String) -> SessionMode? {
+            BuiltinToolProvider.fileToolNames.contains(name) ? .explore : nil
+        }
+
+        static func isMutating(name _: String) -> Bool {
+            false
+        }
+
+        static func isSerial(name _: String) -> Bool {
+            false
+        }
+
+        static func needsApproval(name _: String) -> Bool {
+            false
+        }
+
+        static func callTool(name: String, arguments: [String: Any]) async -> String {
+            BuiltinToolProvider.dispatchTool(name: name, arguments: arguments)
+        }
+    }
+
+    static let toolTypes: [any BuiltinTool.Type] = [
+        BuiltinDatetimeTool.self,
+        BuiltinExplorationTools.self,
+        BuiltinShellTools.self,
+        BuiltinFileTools.self,
+        BuiltinGitTools.self,
+        BuiltinGitHubTools.self,
+        BuiltinCommandTools.self,
+        BuiltinWebSearchTool.self,
+        BuiltinWebFetchTool.self
+    ]
+
+    private static let _setupEnvironment: Void = {
+        ToolContext.current = ToolEnvironment(
+            scopeChecker: { url, scopedTargetIDs in
+                await ensurePathInScope(url, scopedTargetIDs: scopedTargetIDs)
+            },
+            approvalHandler: { sessionID, turnID, toolName, title, summary, detail, resolvedCommand in
+                let res = await WriteApprovalService.shared.requestApproval(
+                    sessionID: sessionID,
+                    turnID: turnID,
+                    toolName: toolName,
+                    title: title,
+                    summary: summary,
+                    detail: detail,
+                    resolvedCommand: resolvedCommand
+                )
+                return res.isApproved ? .approved : .denied(message: res.denialMessage)
+            },
+            commandLogConfig: {
+                await commandLogConfig()
+            },
+            commandLogURL: { logID in
+                await commandLogURL(forLogID: logID)
+            }
+        )
+    }()
+
+    @MainActor
+    private static func commandLogConfig()
+        -> (logsDir: URL, tailLines: Int, errorLineCap: Int, retentionDays: Int) {
+        AppSettingsService.shared.reloadRunCommandCapsFromDisk()
+        let s = AppSettingsService.shared.settings
+        return (
+            PathResolver.commandLogsDirectoryURL(for: s),
+            s.runCommandTailLines,
+            s.runCommandErrorLineCap,
+            s.runCommandLogRetentionDays
+        )
+    }
+
+    @MainActor
+    private static func commandLogURL(forLogID logID: String) -> URL {
+        PathResolver.commandLogURL(for: AppSettingsService.shared.settings, logID: logID)
+    }
+
+    @MainActor
+    private static func ensurePathInScope(_ url: URL, scopedTargetIDs: [UUID]) -> String? {
+        let service = ExplorationTargetService.shared
+        let candidates: [ExplorationTarget]
+        if scopedTargetIDs.isEmpty {
+            candidates = []
+        } else {
+            let idSet = Set(scopedTargetIDs)
+            candidates = service.targets.filter { idSet.contains($0.id) }
+        }
+        if candidates.isEmpty {
+            return "Error: no exploration targets selected for this session. Pick targets in the chat header before using write tools."
+        }
+        let target = url.standardizedFileURL.path
+        for candidate in candidates {
+            let basePath = URL(fileURLWithPath: PathResolver.expandTilde(candidate.path))
+                .standardizedFileURL.path
+            let withSlash = basePath.hasSuffix("/") ? basePath : basePath + "/"
+            if target == basePath || target.hasPrefix(withSlash) {
+                return nil
+            }
+        }
+        let allowed = candidates.map { PathResolver.expandTilde($0.path) }.joined(separator: ", ")
+        return "Error: path '\(url.path)' is outside the session's selected targets. Allowed roots: \(allowed)"
+    }
+
+    /// Single source of each builtin tool's "minimum required SessionMode".
     static func minimumSessionMode(for toolName: String) -> SessionMode? {
-        // always-on / exploration tools are read-only and usable from `.explore`.
-        if toolName == currentDatetimeTool.name { return .explore }
         if toolName == semanticSearchTool.name { return .explore }
-        if fileToolNames.contains(toolName) { return .explore }
-        // gh / git have a subcommand allowlist on the `BuiltinShellTools` side that rejects destructive ops.
-        if toolName == "gh" || toolName == "git" { return .explore }
-        // web_search calls an external API but has no local side effects, so allow
-        // it from explore. Cost runaway prevention is split into the path that caps
-        // per-session calls via `web_search_max_calls_per_session`.
-        if toolName == BuiltinWebSearchTool.toolName { return .explore }
-        // Local writes: allowed at `.edit` or higher.
-        if ["Write", "Edit", "git_commit", "git_create_branch"].contains(toolName) {
-            return .edit
-        }
-        // Operations involving external publishing / arbitrary shell execution /
-        // arbitrary URL fetching: `.command` only. `web_fetch` has no side effects
-        // but needs external network egress + an approval UI, so it sits one step
-        // stronger than the explore tier.
-        if ["git_push", "gh_pr_create", "run_command", BuiltinWebFetchTool.toolName].contains(toolName) {
-            return .command
-        }
-        // `read_command_log` is a read-only tool that reads run_command's full log.
-        // Keep it `.command`-only like run_command; no approval / mutating
-        // registration needed (no side effects).
-        if toolName == "read_command_log" {
-            return .command
+        for toolType in toolTypes {
+            if let mode = toolType.minimumSessionMode(for: toolName) {
+                return mode
+            }
         }
         return nil
     }
 
-    /// Set of builtin tool names allowed per `SessionMode`. `always-on` tools
-    /// (`current_datetime`) are usable regardless of mode, so they're not included
-    /// here (unioned at a higher level). MCP-origin tools are outside the builtin
-    /// set, so ChatService separately decides to "pass only `.command`" (exposing an
-    /// MCP of unknown origin at `.explore` / `.edit` can't guarantee the
-    /// read-only / write-only boundary).
+    static func isMutating(name: String) -> Bool {
+        toolTypes.first { $0.handles(name) }?.isMutating(name: name) ?? false
+    }
+
+    static func isSerial(name: String) -> Bool {
+        toolTypes.first { $0.handles(name) }?.isSerial(name: name) ?? false
+    }
+
+    static func needsApproval(name: String) -> Bool {
+        toolTypes.first { $0.handles(name) }?.needsApproval(name: name) ?? false
+    }
+
+    /// Set of builtin tool names allowed per `SessionMode`.
     static func allowedBuiltinNames(in mode: SessionMode, semanticSearchEnabled: Bool) -> Set<String> {
-        // Enumerate all builtin tools that dynamicTools(...) might expose and pass
-        // only those satisfying `minimumSessionMode(for:) <= mode`. `current_datetime`
-        // is always-on via a separate path, but here too it's always allowed at
-        // `.explore` or higher (= matches the consumer-side union), so including it
-        // is harmless.
         var candidates: [String] = dynamicTools(includingSemanticSearch: semanticSearchEnabled)
             .map(\.name)
-        candidates.append(currentDatetimeTool.name)
+        candidates.append(BuiltinDatetimeTool.tool.name)
         var allowed: Set<String> = []
         for name in candidates {
             guard let minimum = minimumSessionMode(for: name) else { continue }
@@ -318,13 +384,7 @@ enum BuiltinToolProvider {
     }
 
     static func handles(_ name: String) -> Bool {
-        fileToolNames.contains(name)
-            || BuiltinShellTools.handles(name)
-            || BuiltinWriteTools.handles(name)
-            || BuiltinWebSearchTool.handles(name)
-            || BuiltinWebFetchTool.handles(name)
-            || name == semanticSearchTool.name
-            || name == currentDatetimeTool.name
+        name == semanticSearchTool.name || toolTypes.contains { $0.handles(name) }
     }
 
     static func openAIToolDefinitions(includingSemanticSearch: Bool = false) -> [[String: Any]] {
@@ -342,27 +402,17 @@ enum BuiltinToolProvider {
     }
 
     static func callTool(name: String, arguments: [String: Any]) async -> String {
+        _ = _setupEnvironment
+
         let start = Date()
         let turnID = (arguments["_turn_id"] as? String).flatMap(UUID.init(uuidString:))
         let inputBytes = sanitizedInputBytes(arguments)
 
         let raw: String
-        if name == currentDatetimeTool.name {
-            raw = currentDatetimeOutput()
-        } else if BuiltinShellTools.handles(name) {
-            raw = await BuiltinShellTools.callTool(name: name, arguments: arguments)
-        } else if BuiltinWriteTools.handles(name) {
-            raw = await BuiltinWriteTools.callTool(name: name, arguments: arguments)
-        } else if BuiltinWebSearchTool.handles(name) {
-            raw = await BuiltinWebSearchTool.callTool(arguments: arguments)
-        } else if BuiltinWebFetchTool.handles(name) {
-            raw = await BuiltinWebFetchTool.callTool(arguments: arguments)
+        if let toolType = toolTypes.first(where: { $0.handles(name) }) {
+            raw = await toolType.callTool(name: name, arguments: arguments)
         } else if name == semanticSearchTool.name {
             let query = (arguments["query"] as? String) ?? ""
-            // Default 8 → 5: observation (`tool_call` JSONL aggregation) showed
-            // semantic_search was 29% of cumulative tool output, reaching 9-11KB per
-            // call. k=5 shrinks it to ~5-6KB per call, curbing prompt accumulation.
-            // The LLM can usually decide well enough from the ranked top-k.
             let k = (arguments["k"] as? Int) ?? 5
             let targetIDStrings = (arguments["_target_ids"] as? [String]) ?? []
             let targetHint = arguments["target_hint"] as? String
@@ -373,7 +423,7 @@ enum BuiltinToolProvider {
                 targetHint: targetHint
             )
         } else {
-            raw = dispatchTool(name: name, arguments: arguments)
+            raw = "Error: unsupported tool '\(name)'"
         }
 
         let truncated = raw.count > maxResultChars
@@ -538,26 +588,6 @@ enum BuiltinToolProvider {
             return nil
         }
         return "Error: relative path '\(path)' is not allowed — pass an absolute path (e.g. /Users/.../repo) under one of the listed exploration targets"
-    }
-
-    /// Output for `current_datetime`. Returns ISO 8601 + day-of-week + local
-    /// timezone name packed on one line. Balances a form easy for the LLM to parse
-    /// and one easy for a human to read.
-    private static func currentDatetimeOutput() -> String {
-        let now = Date()
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        iso.timeZone = TimeZone.current
-        let isoString = iso.string(from: now)
-
-        let dayFormatter = DateFormatter()
-        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dayFormatter.dateFormat = "EEEE"
-        let dayOfWeek = dayFormatter.string(from: now)
-
-        let tz = TimeZone.current
-        let tzLabel = tz.localizedName(for: .shortStandard, locale: Locale(identifier: "en_US_POSIX")) ?? tz.identifier
-        return "\(isoString)  \(dayOfWeek)  \(tz.identifier) (\(tzLabel))"
     }
 
     /// Cap any tool's serialized output so a single call can never blow the

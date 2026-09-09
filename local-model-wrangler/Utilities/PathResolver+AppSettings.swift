@@ -1,5 +1,6 @@
 @_exported import CommandSecurity
 import Foundation
+@_exported import ToolDomain
 @_exported import Utility
 
 extension PathResolver {
