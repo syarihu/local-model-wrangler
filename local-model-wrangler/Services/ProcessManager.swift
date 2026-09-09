@@ -131,7 +131,6 @@ class ProcessManager: ObservableObject {
     static let shared = ProcessManager()
 
     @Published var status: ServerStatus = .stopped
-    @Published var errorMessage: String?
     @Published var sandboxEnabled: Bool = UserDefaults.standard.object(forKey: "sandboxEnabled") as? Bool ?? true
     @Published var useMLXProxy: Bool = UserDefaults.standard.object(forKey: "useMLXProxy") as? Bool ?? false
     @Published var toolMode: String = UserDefaults.standard.string(forKey: "toolMode") ?? "slim"
@@ -229,8 +228,8 @@ class ProcessManager: ObservableObject {
 
     /// Builds and launches the chat backend (llama-server or mlx_lm.server) on
     /// the backend port. Retries on a transient mlx port conflict (EADDRINUSE).
-    /// Returns the running Process, or nil after setting `status`/`errorMessage`
-    /// on failure. Does not set up health monitoring — the caller wires that up.
+    /// Returns the running Process, or nil after setting `status` on failure.
+    /// Does not set up health monitoring — the caller wires that up.
     private func launchBackendProcess(model: ModelConfig, queue: DispatchQueue) -> Process? {
         let proc = Process()
         let serverURL = CommandLineBuilder.serverPath(for: model)
@@ -264,7 +263,7 @@ class ProcessManager: ObservableObject {
         }
 
         status = .error
-        errorMessage = "サーバーの起動に失敗しました: \(runError?.localizedDescription ?? "unknown")"
+        appendLog("[server] failed to start: \(runError?.localizedDescription ?? "unknown")")
         return nil
     }
 
@@ -305,7 +304,7 @@ class ProcessManager: ObservableObject {
             appendLog("[proxy] proxy started on port \(CommandLineBuilder.mlxProxyPort)")
         } catch {
             status = .error
-            errorMessage = "プロキシの起動に失敗しました: \(error.localizedDescription)"
+            appendLog("[proxy] failed to start: \(error.localizedDescription)")
             terminateInBackground(backend)
             backendProcess = nil
             return
@@ -661,7 +660,7 @@ class ProcessManager: ObservableObject {
         } else {
             startedAt = nil
             status = .error
-            errorMessage = "サーバーが応答を停止しました"
+            appendLog("[server] stopped responding")
         }
     }
 }

@@ -195,7 +195,7 @@ class EmbeddingServerService: ObservableObject {
 
         let serverURL = CommandLineBuilder.llamaServerPath
         guard FileManager.default.fileExists(atPath: serverURL.path) else {
-            status = .error("llama-server バイナリが見つかりません。サーバー管理から llama.cpp をビルドしてください")
+            status = .error(L10n.serverStartErrorBinaryMissing)
             return
         }
 
@@ -244,15 +244,15 @@ class EmbeddingServerService: ObservableObject {
                         return
                     }
                     if proc.isRunning == false {
-                        self.status = .error("起動直後にプロセスが終了しました")
+                        self.status = .error(L10n.serverStartErrorExitedImmediately)
                         self.process = nil
                         return
                     }
                 }
-                self.status = .error("起動から 15 秒経ってもヘルスチェックが通りませんでした")
+                self.status = .error(L10n.serverStartErrorHealthcheckTimeout(15))
             }
         } catch {
-            status = .error("起動に失敗しました: \(error.localizedDescription)")
+            status = .error(L10n.serverStartErrorStartFailed(error.localizedDescription))
             process = nil
         }
     }

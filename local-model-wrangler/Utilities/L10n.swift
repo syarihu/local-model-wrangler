@@ -2410,4 +2410,113 @@ enum L10n {
     static var externalMcpEndpointCommandUnset: String {
         string("external_mcp.endpoint.command_unset")
     }
+
+    // MARK: Managed llama-server start failures (EmbeddingServerService.status)
+
+    //
+    // Shared rather than namespaced per service: every managed llama-server
+    // subprocess fails to start the same handful of ways.
+
+    /// Error: the llama-server binary is missing.
+    static var serverStartErrorBinaryMissing: String {
+        string("server.start_error.binary_missing")
+    }
+
+    /// Error: the process exited right after launch.
+    static var serverStartErrorExitedImmediately: String {
+        string("server.start_error.exited_immediately")
+    }
+
+    /// Error: no successful health check within the timeout. `%lld` is the seconds waited.
+    static func serverStartErrorHealthcheckTimeout(_ seconds: Int) -> String {
+        string("server.start_error.healthcheck_timeout", Int64(seconds))
+    }
+
+    /// Error: launching failed. `%@` is the system error detail.
+    static func serverStartErrorStartFailed(_ detail: String) -> String {
+        string("server.start_error.start_failed", detail)
+    }
+
+    // MARK: OAuth errors surfaced in the UI (MCPOAuthService.OAuthError)
+
+    /// Error: the authorization server metadata could not be fetched.
+    static var oauthErrorDiscoveryFailed: String {
+        string("oauth.error.discovery_failed")
+    }
+
+    /// Error: dynamic client registration failed. `%@` is the detail.
+    static func oauthErrorRegistrationFailed(_ detail: String) -> String {
+        string("oauth.error.registration_failed", detail)
+    }
+
+    /// Error: the returned state did not match the one we sent (CSRF guard).
+    static var oauthErrorStateMismatch: String {
+        string("oauth.error.state_mismatch")
+    }
+
+    /// Error: the user or server denied authorization. `%@` is the detail.
+    static func oauthErrorAuthorizationDenied(_ detail: String) -> String {
+        string("oauth.error.authorization_denied", detail)
+    }
+
+    /// Error: the token exchange failed. `%@` is the detail.
+    static func oauthErrorTokenExchangeFailed(_ detail: String) -> String {
+        string("oauth.error.token_exchange_failed", detail)
+    }
+
+    /// Error: no token is stored for this server.
+    static var oauthErrorNoToken: String {
+        string("oauth.error.no_token")
+    }
+
+    // MARK: OAuth error details (the `%@` payloads of the errors above)
+
+    /// Detail: neither a configured client_id nor a registration endpoint.
+    static var oauthDetailNoRegistrationEndpoint: String {
+        string("oauth.detail.no_registration_endpoint")
+    }
+
+    /// Detail: the callback query had no `code`.
+    static var oauthDetailMissingCode: String {
+        string("oauth.detail.missing_code")
+    }
+
+    /// Detail: the advertised registration_endpoint is not a usable URL.
+    static var oauthDetailInvalidRegistrationEndpoint: String {
+        string("oauth.detail.invalid_registration_endpoint")
+    }
+
+    /// Detail: the advertised token_endpoint is not a usable URL.
+    static var oauthDetailInvalidTokenEndpoint: String {
+        string("oauth.detail.invalid_token_endpoint")
+    }
+
+    // MARK: OAuth loopback callback (LoopbackCallbackServer.CallbackError)
+
+    /// Error: no callback arrived before the deadline.
+    static var oauthCallbackErrorTimedOut: String {
+        string("oauth.callback.error.timed_out")
+    }
+
+    /// Error: the loopback listener could not start. `%@` is the detail.
+    static func oauthCallbackErrorListenerFailed(_ detail: String) -> String {
+        string("oauth.callback.error.listener_failed", detail)
+    }
+
+    // MARK: Chat streaming errors surfaced in the UI (ChatService.lastError)
+
+    /// Error: the request body could not be encoded.
+    static var chatErrorRequestBuildFailed: String {
+        string("chat.error.request_build_failed")
+    }
+
+    /// Error: the server answered with a non-200 status. `%lld` is the status code.
+    static func chatErrorHTTP(_ statusCode: Int) -> String {
+        string("chat.error.http", Int64(statusCode))
+    }
+
+    /// Error: the connection failed. `%@` is the system error detail.
+    static func chatErrorNetwork(_ detail: String) -> String {
+        string("chat.error.network", detail)
+    }
 }

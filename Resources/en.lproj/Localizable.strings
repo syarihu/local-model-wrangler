@@ -578,3 +578,32 @@
 "external_mcp.auth.static_headers" = "Static Headers";
 "external_mcp.endpoint.url_unset" = "(URL not set)";
 "external_mcp.endpoint.command_unset" = "(Command not set)";
+
+/* MARK: Managed llama-server start failures (EmbeddingServerService.status) */
+"server.start_error.binary_missing" = "llama-server binary not found. Build llama.cpp from Server Management.";
+"server.start_error.exited_immediately" = "The process exited immediately after starting";
+"server.start_error.healthcheck_timeout" = "The health check did not pass within %lld seconds of starting";
+"server.start_error.start_failed" = "Failed to start: %@";
+
+/* MARK: OAuth errors surfaced in the UI (MCPOAuthService.OAuthError) */
+"oauth.error.discovery_failed" = "Could not fetch the authorization server metadata";
+"oauth.error.registration_failed" = "Client registration failed: %@";
+"oauth.error.state_mismatch" = "The state does not match (CSRF protection)";
+"oauth.error.authorization_denied" = "Authorization was denied: %@";
+"oauth.error.token_exchange_failed" = "Failed to obtain a token: %@";
+"oauth.error.no_token" = "No token available";
+
+/* MARK: OAuth error details (the %@ payloads of the errors above) */
+"oauth.detail.no_registration_endpoint" = "No client_id is set and the server has no registration_endpoint";
+"oauth.detail.missing_code" = "The callback carried no code";
+"oauth.detail.invalid_registration_endpoint" = "Invalid registration_endpoint";
+"oauth.detail.invalid_token_endpoint" = "Invalid token_endpoint";
+
+/* MARK: OAuth loopback callback (LoopbackCallbackServer.CallbackError) */
+"oauth.callback.error.timed_out" = "The OAuth callback timed out";
+"oauth.callback.error.listener_failed" = "Failed to start the callback server: %@";
+
+/* MARK: Chat streaming errors surfaced in the UI (ChatService.lastError) */
+"chat.error.request_build_failed" = "Failed to build the request";
+"chat.error.http" = "HTTP error: %lld";
+"chat.error.network" = "Network error: %@";

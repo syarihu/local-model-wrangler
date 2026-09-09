@@ -26,8 +26,8 @@ final class LoopbackCallbackServer: @unchecked Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .timedOut: return "OAuth コールバックがタイムアウトしました"
-            case let .listenerFailed(msg): return "コールバックサーバーの起動に失敗: \(msg)"
+            case .timedOut: return L10n.oauthCallbackErrorTimedOut
+            case let .listenerFailed(msg): return L10n.oauthCallbackErrorListenerFailed(msg)
             }
         }
     }

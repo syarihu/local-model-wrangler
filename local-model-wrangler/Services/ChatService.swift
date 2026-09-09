@@ -1877,7 +1877,7 @@ class ChatService: ObservableObject {
             withJSONObject: body,
             options: [.sortedKeys]
         ) else {
-            output.error = "リクエスト構築に失敗しました"
+            output.error = L10n.chatErrorRequestBuildFailed
             return output
         }
 
@@ -2143,7 +2143,7 @@ class ChatService: ObservableObject {
                 do {
                     let (bytes, response) = try await sseSession.bytes(for: request)
                     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                        continuation.yield(.error("HTTPエラー: \(http.statusCode)"))
+                        continuation.yield(.error(L10n.chatErrorHTTP(http.statusCode)))
                         continuation.finish()
                         return
                     }
@@ -2181,7 +2181,7 @@ class ChatService: ObservableObject {
                 } catch is CancellationError {
                     continuation.finish()
                 } catch {
-                    continuation.yield(.error("通信エラー: \(error.localizedDescription)"))
+                    continuation.yield(.error(L10n.chatErrorNetwork(error.localizedDescription)))
                     continuation.finish()
                 }
             }

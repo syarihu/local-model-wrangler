@@ -577,3 +577,32 @@
 "external_mcp.auth.static_headers" = "静的ヘッダ";
 "external_mcp.endpoint.url_unset" = "(URL 未設定)";
 "external_mcp.endpoint.command_unset" = "(コマンド未設定)";
+
+/* MARK: Managed llama-server start failures (EmbeddingServerService.status) */
+"server.start_error.binary_missing" = "llama-server バイナリが見つかりません。サーバー管理から llama.cpp をビルドしてください";
+"server.start_error.exited_immediately" = "起動直後にプロセスが終了しました";
+"server.start_error.healthcheck_timeout" = "起動から %lld 秒経ってもヘルスチェックが通りませんでした";
+"server.start_error.start_failed" = "起動に失敗しました: %@";
+
+/* MARK: OAuth errors surfaced in the UI (MCPOAuthService.OAuthError) */
+"oauth.error.discovery_failed" = "認可サーバーのメタデータを取得できませんでした";
+"oauth.error.registration_failed" = "クライアント登録に失敗: %@";
+"oauth.error.state_mismatch" = "state が一致しません（CSRF 防止）";
+"oauth.error.authorization_denied" = "認可が拒否されました: %@";
+"oauth.error.token_exchange_failed" = "トークン取得に失敗: %@";
+"oauth.error.no_token" = "トークンがありません";
+
+/* MARK: OAuth error details (the %@ payloads of the errors above) */
+"oauth.detail.no_registration_endpoint" = "client_id 未設定かつ registration_endpoint がありません";
+"oauth.detail.missing_code" = "コールバックに code がありません";
+"oauth.detail.invalid_registration_endpoint" = "registration_endpoint が不正";
+"oauth.detail.invalid_token_endpoint" = "token_endpoint が不正";
+
+/* MARK: OAuth loopback callback (LoopbackCallbackServer.CallbackError) */
+"oauth.callback.error.timed_out" = "OAuth コールバックがタイムアウトしました";
+"oauth.callback.error.listener_failed" = "コールバックサーバーの起動に失敗: %@";
+
+/* MARK: Chat streaming errors surfaced in the UI (ChatService.lastError) */
+"chat.error.request_build_failed" = "リクエスト構築に失敗しました";
+"chat.error.http" = "HTTPエラー: %lld";
+"chat.error.network" = "通信エラー: %@";

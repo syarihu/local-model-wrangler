@@ -63,12 +63,12 @@ final class MCPOAuthService: ObservableObject {
 
         var errorDescription: String? {
             switch self {
-            case .discoveryFailed: return "認可サーバーのメタデータを取得できませんでした"
-            case let .registrationFailed(m): return "クライアント登録に失敗: \(m)"
-            case .stateMismatch: return "state が一致しません（CSRF 防止）"
-            case let .authorizationDenied(m): return "認可が拒否されました: \(m)"
-            case let .tokenExchangeFailed(m): return "トークン取得に失敗: \(m)"
-            case .noToken: return "トークンがありません"
+            case .discoveryFailed: return L10n.oauthErrorDiscoveryFailed
+            case let .registrationFailed(m): return L10n.oauthErrorRegistrationFailed(m)
+            case .stateMismatch: return L10n.oauthErrorStateMismatch
+            case let .authorizationDenied(m): return L10n.oauthErrorAuthorizationDenied(m)
+            case let .tokenExchangeFailed(m): return L10n.oauthErrorTokenExchangeFailed(m)
+            case .noToken: return L10n.oauthErrorNoToken
             }
         }
     }
@@ -220,7 +220,7 @@ final class MCPOAuthService: ObservableObject {
         var clientSecret: String?
         if clientID.isEmpty {
             guard let registrationEndpoint = endpoints.registrationEndpoint else {
-                throw OAuthError.registrationFailed("client_id 未設定かつ registration_endpoint がありません")
+                throw OAuthError.registrationFailed(L10n.oauthDetailNoRegistrationEndpoint)
             }
             let reg = try await registerClient(registrationEndpoint: registrationEndpoint, redirectURI: redirectURI)
             clientID = reg.clientID
@@ -264,7 +264,7 @@ final class MCPOAuthService: ObservableObject {
             throw OAuthError.authorizationDenied(params["error_description"] ?? err)
         }
         guard params["state"] == state else { throw OAuthError.stateMismatch }
-        guard let code = params["code"] else { throw OAuthError.authorizationDenied("code がありません") }
+        guard let code = params["code"] else { throw OAuthError.authorizationDenied(L10n.oauthDetailMissingCode) }
 
         var tokens = try await exchangeCode(
             code: code,
@@ -345,7 +345,7 @@ final class MCPOAuthService: ObservableObject {
 
     private func registerClient(registrationEndpoint: String, redirectURI: String) async throws -> (clientID: String, clientSecret: String?) {
         guard let url = URL(string: registrationEndpoint) else {
-            throw OAuthError.registrationFailed("registration_endpoint が不正")
+            throw OAuthError.registrationFailed(L10n.oauthDetailInvalidRegistrationEndpoint)
         }
         let body: [String: Any] = [
             "client_name": Self.clientName,
@@ -448,7 +448,7 @@ final class MCPOAuthService: ObservableObject {
     // MARK: - HTTP helpers
 
     private func postForm(_ endpoint: String, form: [String: String]) async throws -> [String: Any] {
-        guard let url = URL(string: endpoint) else { throw OAuthError.tokenExchangeFailed("token_endpoint が不正") }
+        guard let url = URL(string: endpoint) else { throw OAuthError.tokenExchangeFailed(L10n.oauthDetailInvalidTokenEndpoint) }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
