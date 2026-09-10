@@ -36,10 +36,25 @@ let package = Package(
             path: "Tests/CommandSecurityTests"
         ),
         .target(
+            name: "Model",
+            dependencies: [
+                "Utility"
+            ],
+            path: "Sources/Model"
+        ),
+        .testTarget(
+            name: "ModelTests",
+            dependencies: [
+                "Model"
+            ],
+            path: "Tests/ModelTests"
+        ),
+        .target(
             name: "ToolDomain",
             dependencies: [
                 "Utility",
-                "CommandSecurity"
+                "CommandSecurity",
+                "Model"
             ],
             path: "Sources/ToolDomain"
         ),
@@ -50,6 +65,23 @@ let package = Package(
             ],
             path: "Tests/ToolDomainTests"
         ),
+        .target(
+            name: "ChatCore",
+            dependencies: [
+                "Model",
+                "Utility",
+                "ToolDomain"
+            ],
+            path: "Sources/ChatCore"
+        ),
+        .testTarget(
+            name: "ChatCoreTests",
+            dependencies: [
+                "ChatCore",
+                "Model"
+            ],
+            path: "Tests/ChatCoreTests"
+        ),
         .executableTarget(
             name: "local-model-wrangler",
             dependencies: [
@@ -57,7 +89,9 @@ let package = Package(
                 "LMWProtocol",
                 "Utility",
                 "CommandSecurity",
-                "ToolDomain"
+                "ToolDomain",
+                "Model",
+                "ChatCore"
             ],
             path: "local-model-wrangler"
         ),

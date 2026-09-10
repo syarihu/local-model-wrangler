@@ -26,4 +26,16 @@ public enum SessionMode: String, Codable, CaseIterable, Comparable, Sendable {
     public static func < (lhs: SessionMode, rhs: SessionMode) -> Bool {
         lhs.rank < rhs.rank
     }
+
+    /// A one-line description of "what this mode can do" for the system prompt and
+    /// human-facing display. Written to match the currently implemented effective tool set so
+    /// it doesn't contradict the longer description in `capabilitySummary(for:)`.
+    public var shortDescription: String {
+        switch self {
+        case .explore: "Read-only: file/git exploration only. No edits, commits, or remote operations."
+        case .edit: "Read + write: file edits and local git commits. No remote pushes or shell commands."
+        case .command: "Full access: file edits, commits, remote pushes, and approved arbitrary shell commands."
+        case .autoCommand: "Auto: same as command, but most operations skip approval. Dangerous patterns and remote pushes still require approval."
+        }
+    }
 }

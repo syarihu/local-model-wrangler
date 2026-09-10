@@ -76,7 +76,19 @@ final class MCPRegistry: ObservableObject {
     /// advertised tool name -> owning connection + the server's original tool name.
     private var routes: [String: (connectionID: String, originalName: String)] = [:]
 
-    private let externalService = ExternalMCPService.shared
+    private let enabledServersProvider: @MainActor () -> [ExternalMCPServer]
+    private let authGenerationProvider: @MainActor (_ serverID: String) -> Int
+
+    init(
+        enabledServersProvider: (@MainActor () -> [ExternalMCPServer])? = nil,
+        authGenerationProvider: (@MainActor (_ serverID: String) -> Int)? = nil
+    ) {
+        self.enabledServersProvider = enabledServersProvider ?? { ExternalMCPService.shared.enabledServers }
+        self.authGenerationProvider = authGenerationProvider ?? { MCPOAuthService.shared.authGeneration($0) }
+        MCPOAuthService.shared.onDirty = { [weak self] in
+            self?.markDirty()
+        }
+    }
 
     /// Legacy single local HTTP MCP endpoint, kept so existing setups keep working.
     /// Exposed so external-server validation can reject this reserved id.
@@ -118,7 +130,7 @@ final class MCPRegistry: ObservableObject {
         // built — `isConnected` alone would keep serving the stale transport after
         // the user edits URL / headers / command for the same id.
         for spec in specs {
-            let fingerprint = Self.fingerprint(of: spec.kind)
+            let fingerprint = fingerprint(of: spec.kind)
             if let existing = connections[spec.id], existing.isConnected,
                fingerprints[spec.id] == fingerprint {
                 continue
@@ -168,7 +180,7 @@ final class MCPRegistry: ObservableObject {
         case external(ExternalMCPServer)
     }
 
-    private static func fingerprint(of kind: ConnectionKind) -> String {
+    private func fingerprint(of kind: ConnectionKind) -> String {
         switch kind {
         case .localHTTP:
             return "localHTTP"
@@ -181,7 +193,7 @@ final class MCPRegistry: ObservableObject {
                 // Fold in the auth generation so signOut / re-auth rebuilds the
                 // transport — an `Mcp-Session-Id` must not outlive the credentials
                 // it was established with.
-                fingerprint += "#auth-gen:\(MCPOAuthService.shared.authGeneration(server.id))"
+                fingerprint += "#auth-gen:\(authGenerationProvider(server.id))"
             }
             return fingerprint
         }
@@ -191,7 +203,7 @@ final class MCPRegistry: ObservableObject {
         var result: [(String, String, ConnectionKind)] = [
             (Self.localHTTPID, "Local MCP (9000)", .localHTTP)
         ]
-        for server in externalService.enabledServers {
+        for server in enabledServersProvider() {
             result.append((server.id, server.name, .external(server)))
         }
         return result

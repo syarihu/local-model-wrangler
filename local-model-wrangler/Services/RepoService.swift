@@ -27,9 +27,10 @@ class RepoService: ObservableObject {
         buildLogStorage.logs
     }
 
-    private let appSettings = AppSettingsService.shared
+    private let appSettings: AppSettingsProviding
 
-    init() {
+    init(settingsProvider: AppSettingsProviding = AppSettingsService.shared) {
+        appSettings = settingsProvider
         _ = load()
     }
 

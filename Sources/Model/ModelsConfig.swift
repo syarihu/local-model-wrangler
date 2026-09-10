@@ -2,13 +2,18 @@ import Foundation
 
 // MARK: - Top-level config
 
-struct ModelsConfig: Codable {
-    var models: [String: ModelConfig]
+public struct ModelsConfig: Codable, Sendable {
+    public var models: [String: ModelConfig]
     /// Model IDs in the order they appear in `models.yaml`. `models` is an unordered
     /// dictionary, so this array is the source of truth for "config file order".
     /// Not part of `CodingKeys` (managed by `ConfigService` during YAML load/save),
     /// so it carries a default to keep the synthesized `Codable` happy.
-    var order: [String] = []
+    public var order: [String] = []
+
+    public init(models: [String: ModelConfig] = [:], order: [String] = []) {
+        self.models = models
+        self.order = order
+    }
 
     enum CodingKeys: String, CodingKey {
         case models
@@ -17,52 +22,52 @@ struct ModelsConfig: Codable {
 
 // MARK: - Individual model configuration
 
-struct ModelConfig: Codable, Identifiable {
-    var id: String
-    var name: String
-    var backend: String?
-    var modelPath: String?
-    var hfRepo: String?
-    var alias: String?
-    var chatTemplateFile: String?
-    var chatTemplateArgs: String?
-    var trustRemoteCode: Bool?
-    var ctxSize: Int = 2048
-    var batchSize: Int?
-    var ubatchSize: Int?
-    var ngl: Int = 99
-    var flashAttn: Bool = false
-    var ctxCheckpoints: Int?
-    var ctk: String?
-    var ctv: String?
-    var numParallel: Int?
-    var cacheRam: Int?
-    var slots: Bool?
-    var contBatching: Bool?
-    var temp: Double?
-    var topP: Double?
-    var topK: Int?
-    var minP: Double?
-    var presencePenalty: Double?
-    var repeatPenalty: Double?
-    var logitBias: [String]?
-    var reasoning: String?
-    var maxTokens: Int?
+public struct ModelConfig: Codable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var backend: String?
+    public var modelPath: String?
+    public var hfRepo: String?
+    public var alias: String?
+    public var chatTemplateFile: String?
+    public var chatTemplateArgs: String?
+    public var trustRemoteCode: Bool?
+    public var ctxSize: Int = 2048
+    public var batchSize: Int?
+    public var ubatchSize: Int?
+    public var ngl: Int = 99
+    public var flashAttn: Bool = false
+    public var ctxCheckpoints: Int?
+    public var ctk: String?
+    public var ctv: String?
+    public var numParallel: Int?
+    public var cacheRam: Int?
+    public var slots: Bool?
+    public var contBatching: Bool?
+    public var temp: Double?
+    public var topP: Double?
+    public var topK: Int?
+    public var minP: Double?
+    public var presencePenalty: Double?
+    public var repeatPenalty: Double?
+    public var logitBias: [String]?
+    public var reasoning: String?
+    public var maxTokens: Int?
 
     // Speculative decoding (MTP)
-    var noMmproj: Bool?
-    var specDefault: Bool?
-    var specDraftNMax: Int?
-    var specDraftPMin: Double?
-    var specNgramModNMatch: Int?
-    var specNgramModNMin: Int?
-    var specNgramModNMax: Int?
+    public var noMmproj: Bool?
+    public var specDefault: Bool?
+    public var specDraftNMax: Int?
+    public var specDraftPMin: Double?
+    public var specNgramModNMatch: Int?
+    public var specNgramModNMin: Int?
+    public var specNgramModNMax: Int?
 
-    var isMLX: Bool {
+    public var isMLX: Bool {
         backend == "mlx"
     }
 
-    init(
+    public init(
         id: String,
         name: String = "",
         backend: String? = nil,
@@ -182,7 +187,7 @@ struct ModelConfig: Codable, Identifiable {
 }
 
 /// Custom init for YAML parsing (Yams returns [String: Any] trees)
-extension ModelConfig {
+public extension ModelConfig {
     init?(yamlDict: [String: Any], id: String) {
         self.id = id
 

@@ -1,12 +1,10 @@
+import ChatCore
 import Foundation
+import Model
 
 /// Loads Claude Code-compatible slash commands (~/.claude/commands/,
 /// <repo>/.claude/commands/) so they can be fired from the chat input's `/`
 /// autocomplete.
-///
-/// Parses the frontmatter (YAML-like metadata fenced by `---`) separately from
-/// the body, and substitutes `$ARGUMENTS` / `$1`–`$9` in the body with runtime
-/// arguments.
 @MainActor
 final class SlashCommandService: ObservableObject {
     static let shared = SlashCommandService()
@@ -32,15 +30,12 @@ final class SlashCommandService: ObservableObject {
 
     // MARK: - Public API
 
-    /// Scans under `~/.claude/commands` and updates `globalCommands`. The FS
-    /// scan, Markdown reads, and frontmatter parsing run on a detached task,
-    /// and only the result array is reflected on the MainActor. This keeps the
-    /// UI thread from blocking when called from `onAppear`.
+    /// Scans under `~/.claude/commands` and updates `globalCommands`.
     func reloadGlobal() {
         let dir = globalCommandsDirectory
         Task { [weak self] in
             let scanned = await Task.detached(priority: .userInitiated) {
-                Self.scan(directory: dir, scope: .global)
+                SlashCommandParser.scan(directory: dir, scope: .global)
             }.value
             self?.globalCommands = scanned
         }
@@ -53,16 +48,13 @@ final class SlashCommandService: ObservableObject {
         let targetID = target.id
         Task { [weak self] in
             let scanned = await Task.detached(priority: .userInitiated) {
-                Self.scan(directory: dir, scope: scope)
+                SlashCommandParser.scan(directory: dir, scope: scope)
             }.value
             self?.projectCommands[targetID] = scanned
         }
     }
 
     func reloadAllProjects(targets: [ExplorationTarget]) {
-        // The parent View passes the "currently selected targets" directly, so
-        // ship a value-type snapshot to the detached side and avoid sharing
-        // synchronized state.
         let snapshots = targets.map { target -> (UUID, URL, SlashCommand.Scope) in
             let root = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
             return (target.id, root.appendingPathComponent(".claude/commands"), .project(target.id))
@@ -71,7 +63,7 @@ final class SlashCommandService: ObservableObject {
             let next = await Task.detached(priority: .userInitiated) {
                 var result: [UUID: [SlashCommand]] = [:]
                 for (id, dir, scope) in snapshots {
-                    result[id] = Self.scan(directory: dir, scope: scope)
+                    result[id] = SlashCommandParser.scan(directory: dir, scope: scope)
                 }
                 return result
             }.value
@@ -106,35 +98,15 @@ final class SlashCommandService: ObservableObject {
     /// Returns commands matching the query (the remainder after `/`). Prefers prefix matches.
     func match(query: String, targetIDs: [UUID], limit: Int = 8) -> [SlashCommand] {
         let all = commands(forTargetIDs: targetIDs)
-        let needle = query.lowercased()
-        if needle.isEmpty {
-            return Array(all.prefix(limit))
-        }
-        let prefix = all.filter { $0.slashName.lowercased().hasPrefix(needle) }
-        let contained = all.filter { cmd in
-            let name = cmd.slashName.lowercased()
-            let desc = cmd.description?.lowercased() ?? ""
-            return !name.hasPrefix(needle) && (name.contains(needle) || desc.contains(needle))
-        }
-        return Array((prefix + contained).prefix(limit))
+        return SlashCommandParser.match(commands: all, query: query, limit: limit)
     }
 
     /// Returns the body with `$ARGUMENTS` / `$1`–`$9` substituted by arguments.
     func expand(_ command: SlashCommand, arguments: String) -> String {
-        var body = command.body
-        body = body.replacingOccurrences(of: "$ARGUMENTS", with: arguments)
-        let tokens = tokenize(arguments)
-        for (idx, token) in tokens.enumerated() where idx < 9 {
-            body = body.replacingOccurrences(of: "$\(idx + 1)", with: token)
-        }
-        return body
+        SlashCommandParser.expand(command, arguments: arguments)
     }
 
-    /// Replaces `!`bash``-style shell expansions in the body with their command
-    /// output. Claude Code-compatible prompt preprocessing (runs after argument
-    /// substitution, so $ARGUMENTS etc. are already expanded). The working
-    /// directory switches based on the command's origin: the target's path for
-    /// project scope, the current home for global.
+    /// Replaces `!`bash``-style shell expansions in the body with their command output.
     func expandShellSubstitutions(
         in body: String,
         targets: [ExplorationTarget],
@@ -210,192 +182,5 @@ final class SlashCommandService: ObservableObject {
 
     private var globalCommandsDirectory: URL {
         fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/commands")
-    }
-
-    /// Made nonisolated so it can also be called from a detached task. It only
-    /// touches FileManager / string parsing, so it needs no isolation.
-    private nonisolated static func scan(directory: URL, scope: SlashCommand.Scope) -> [SlashCommand] {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
-            return []
-        }
-        // ~/.claude/commands is often a symlink into a dotfiles repo, so the
-        // enumerator returns nothing unless we resolve it before scanning.
-        let resolved = directory.resolvingSymlinksInPath()
-        guard let enumerator = fm.enumerator(
-            at: resolved,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        var commands: [SlashCommand] = []
-        while let url = enumerator.nextObject() as? URL {
-            guard url.pathExtension.lowercased() == "md" else { continue }
-            let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
-            guard isFile else { continue }
-            if let cmd = parseCommand(at: url, base: resolved, scope: scope) {
-                commands.append(cmd)
-            }
-        }
-        return commands
-    }
-
-    private nonisolated static func parseCommand(at url: URL, base: URL, scope: SlashCommand.Scope) -> SlashCommand? {
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        let (frontmatter, body) = Self.splitFrontmatter(raw)
-        let meta = Self.parseFrontmatter(frontmatter)
-
-        let baseName = url.deletingPathExtension().lastPathComponent
-        let parentDir = url.deletingLastPathComponent()
-        let basePath = base.standardizedFileURL.path
-        let parentPath = parentDir.standardizedFileURL.path
-        var namespace: String?
-        if parentPath != basePath, parentPath.hasPrefix(basePath) {
-            let trimmed = String(parentPath.dropFirst(basePath.count))
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !trimmed.isEmpty {
-                namespace = trimmed.replacingOccurrences(of: "/", with: ":")
-            }
-        }
-
-        return SlashCommand(
-            name: baseName,
-            namespace: namespace,
-            scope: scope,
-            description: meta["description"],
-            argumentHint: meta["argument-hint"],
-            allowedTools: meta["allowed-tools"]?
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty } ?? [],
-            body: body,
-            sourcePath: url.path
-        )
-    }
-
-    // MARK: - Parsing helpers
-
-    /// Separates the `---`…`---` frontmatter from the body. Returns
-    /// `("", whole)` if there is no frontmatter.
-    private nonisolated static func splitFrontmatter(_ text: String) -> (String, String) {
-        let trimmed = text.hasPrefix("\n") ? String(text.drop { $0 == "\n" }) : text
-        guard trimmed.hasPrefix("---") else { return ("", text) }
-        let afterFirst = trimmed.dropFirst(3)
-        // Assumes the metadata starts right after a newline.
-        let postNewline: Substring
-        if afterFirst.hasPrefix("\r\n") {
-            postNewline = afterFirst.dropFirst(2)
-        } else if afterFirst.hasPrefix("\n") {
-            postNewline = afterFirst.dropFirst()
-        } else {
-            return ("", text)
-        }
-        guard let endRange = postNewline.range(of: "\n---") else { return ("", text) }
-        let frontmatter = String(postNewline[..<endRange.lowerBound])
-        var rest = postNewline[endRange.upperBound...]
-        // Absorb the immediately following newline.
-        if rest.hasPrefix("\r\n") {
-            rest = rest.dropFirst(2)
-        } else if rest.hasPrefix("\n") {
-            rest = rest.dropFirst()
-        }
-        return (frontmatter, String(rest))
-    }
-
-    /// Parses simple `key: value` lines. Not full YAML — only picks up the flat
-    /// keys actually used in Claude Code frontmatter. Strips surrounding quotes
-    /// from the value.
-    private nonisolated static func parseFrontmatter(_ text: String) -> [String: String] {
-        var result: [String: String] = [:]
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let str = String(line)
-            guard let colonIdx = str.firstIndex(of: ":") else { continue }
-            let key = str[..<colonIdx].trimmingCharacters(in: .whitespaces)
-            var value = String(str[str.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
-            if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 {
-                value = String(value.dropFirst().dropLast())
-            } else if value.hasPrefix("'"), value.hasSuffix("'"), value.count >= 2 {
-                value = String(value.dropFirst().dropLast())
-            }
-            if !key.isEmpty {
-                result[key] = value
-            }
-        }
-        return result
-    }
-
-    /// Simple shell-like tokenization ("..." and '...' count as one token).
-    private func tokenize(_ input: String) -> [String] {
-        var tokens: [String] = []
-        var current = ""
-        var quoting: Character?
-        for char in input {
-            if let quote = quoting {
-                if char == quote {
-                    quoting = nil
-                } else {
-                    current.append(char)
-                }
-                continue
-            }
-            if char == "\"" || char == "'" {
-                quoting = char
-                continue
-            }
-            if char.isWhitespace {
-                if !current.isEmpty {
-                    tokens.append(current)
-                    current = ""
-                }
-                continue
-            }
-            current.append(char)
-        }
-        if !current.isEmpty {
-            tokens.append(current)
-        }
-        return tokens
-    }
-}
-
-// MARK: - Model
-
-struct SlashCommand: Identifiable, Hashable {
-    let name: String
-    let namespace: String?
-    let scope: Scope
-    let description: String?
-    let argumentHint: String?
-    let allowedTools: [String]
-    let body: String
-    let sourcePath: String
-
-    enum Scope: Hashable {
-        case global
-        case project(UUID)
-    }
-
-    var id: String {
-        "\(scopeKey):\(slashName)"
-    }
-
-    var slashName: String {
-        if let ns = namespace { return "\(ns):\(name)" }
-        return name
-    }
-
-    var scopeLabel: String {
-        switch scope {
-        case .global: return "global"
-        case .project: return "project"
-        }
-    }
-
-    private var scopeKey: String {
-        switch scope {
-        case .global: return "global"
-        case let .project(id): return "project:\(id.uuidString)"
-        }
     }
 }

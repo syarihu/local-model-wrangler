@@ -1,6 +1,8 @@
+import ChatCore
 import Combine
 import CryptoKit
 import Foundation
+import Model
 import NaturalLanguage
 
 @MainActor
@@ -432,178 +434,28 @@ class ChatService: ObservableObject {
     }
 
     /// Generates a one-line title with a short single `/v1/chat/completions`
-    /// request. Doesn't use streaming, and limits `max_tokens` to return fast.
-    /// Returns nil on failure. Uses `URLSession.shared`, separate from the main
-    /// chat sseSession, so the sidebar's auxiliary call doesn't drag along the
-    /// SSE long-connection timeout settings.
+    /// request. Delegated to SessionTitleGenerator in ChatCore.
     private nonisolated static func requestSessionTitle(
         baseURL: URL,
         modelName: String,
         userMessage: String,
-        // Pass the original input string so the sanitize stage can reject "output
-        // that just echoes the user input" (codex review observation: even 4B
-        // still has lingering format-collapse cases, so verbatim-copy detection
-        // is the last line of defense).
         originalUserMessage: String
     ) async -> String? {
-        // If the input is too long the summarization cost balloons, so pass only
-        // the beginning.
-        let snippet = String(userMessage.prefix(800))
-        // Generate the title in the same language the user wrote in, matching the
-        // chat reply-language policy. Detect from the request text; the Japanese
-        // branch keeps the prompt tuned on-device for the 4B title model, and
-        // anything else falls back to a concise English prompt.
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(snippet)
-        let systemPrompt: String
-        if recognizer.dominantLanguage == .japanese {
-            systemPrompt = """
-            あなたはチャットセッションのタイトル生成器です。
-            ユーザーの最初の依頼内容から、最大20文字の簡潔な日本語タイトルを 1 行だけ返してください。
-            - 記号・絵文字・かぎ括弧・前置き・末尾の句読点は付けない
-            - 体言止めで、依頼の主題が分かるようにする
-            - 出力はタイトル本体のみ
-            """
-        } else {
-            systemPrompt = """
-            You are a chat session title generator.
-            From the user's first request, return a single concise English title of at most 5 words on one line.
-            - No symbols, emoji, quotes, preamble, or trailing punctuation
-            - Use a short noun phrase that conveys the topic of the request
-            - Output only the title text
-            """
-        }
-        let body: [String: Any] = [
-            "max_tokens": 40,
-            "messages": [
-                ["content": systemPrompt, "role": "system"],
-                ["content": snippet, "role": "user"]
-            ],
-            "model": modelName,
-            "stream": false,
-            "temperature": 0.2
-        ]
-        // CLAUDE.md convention: pin dict key order with `.sortedKeys`.
-        guard let bodyData = try? JSONSerialization.data(
-            withJSONObject: body,
-            options: [.sortedKeys]
-        ) else { return nil }
-
-        var request = URLRequest(url: baseURL)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = bodyData
-        request.timeoutInterval = 30
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = obj["choices"] as? [[String: Any]],
-                  let first = choices.first,
-                  let message = first["message"] as? [String: Any],
-                  let content = message["content"] as? String else { return nil }
-            return sanitizeGeneratedTitle(content, originalUserMessage: originalUserMessage)
-        } catch {
-            return nil
-        }
+        await SessionTitleGenerator.requestSessionTitle(
+            baseURL: baseURL,
+            modelName: modelName,
+            userMessage: userMessage,
+            originalUserMessage: originalUserMessage
+        )
     }
 
     /// Cleans the string the LLM returned into a one-line title of at most 30
-    /// characters with no extraneous symbols. On failure (empty, format
-    /// collapse, verbatim input copy, etc.) returns nil and treats it as
-    /// `.failed`.
-    ///
-    /// Guards to stamp out the format-collapse patterns that remained in the
-    /// real-device evaluation of the 4B model (2026-05-17):
-    /// - Output that contains a newline and starts with a Markdown heading or
-    ///   emphasis symbol is treated as format collapse
-    /// - Output that contains nearly all of `originalUserMessage` is a
-    ///   summarization failure (verbatim input copy)
-    /// - Output that contains characteristic words from the system prompt
-    ///   ("タイトル生成器", "チャットボット", "依頼内容", etc.) is treated as
-    ///   prompt leakage
-    private nonisolated static func sanitizeGeneratedTitle(
+    /// characters with no extraneous symbols. Delegated to SessionTitleGenerator in ChatCore.
+    static func sanitizeGeneratedTitle(
         _ raw: String,
         originalUserMessage: String
     ) -> String? {
-        // Remove the reasoning block for models that emit `<think>...</think>`.
-        var text = raw
-        while let openRange = text.range(of: "<think>"),
-              let closeRange = text.range(of: "</think>") {
-            text.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
-        }
-
-        // Format-collapse detection: Markdown headings or explanatory-text-like
-        // output can't be salvaged. The 4B evaluation #14 observed output like
-        // `## チャットセッションタイトル生成器\n\n...`, so reject patterns that
-        // are multi-line and start with a Markdown symbol.
-        let trimmedRaw = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasNewline = trimmedRaw.contains("\n")
-        let startsLikeMarkdown = trimmedRaw.hasPrefix("##") ||
-            trimmedRaw.hasPrefix("**") ||
-            trimmedRaw.hasPrefix("# ") ||
-            trimmedRaw.hasPrefix("---")
-        if hasNewline, startsLikeMarkdown { return nil }
-
-        // System-prompt leakage detection: observed cases on both 4B/1B where
-        // characteristic words from the system prompt bleed into the output.
-        // Detection words are narrowed to only the "unique phrases" that appear
-        // nowhere but the system prompt (codex review fix 7): putting general
-        // words like "チャットボット" or "依頼内容を" on the blacklist would drop
-        // legitimate titles ("チャットボット改善", "依頼内容を整理", etc.) to
-        // `.failed`. Markdown-heading-derived leakage is caught by the heading
-        // detection above.
-        //
-        // Further codex review fix 9: judge the marker by a **compound
-        // condition**, not a bare substring. Cases where it appears as part of a
-        // legitimate title like "タイトル生成器の改善" are fine to let through;
-        // treat it as leakage only when "タイトル生成器" appears standalone, as a
-        // prefix match, or in multi-line output.
-        let promptLeakageMarkers = [
-            "タイトル生成器",
-            "簡潔な日本語タイトル",
-            // English-prompt equivalents (the title prompt now has an English variant).
-            "title generator",
-            "concise English title"
-        ]
-        for marker in promptLeakageMarkers where trimmedRaw.contains(marker) {
-            let isLeakage = trimmedRaw == marker
-                || trimmedRaw.hasPrefix(marker)
-                || hasNewline
-            if isLeakage { return nil }
-        }
-
-        // Take the first non-empty line.
-        let firstLine = text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? ""
-        // Strip leading text and symbols.
-        let strip = CharacterSet(charactersIn: "「」『』\"'`*_# 　：:。、.")
-        var trimmed = firstLine.trimmingCharacters(in: strip)
-        // Strip a "タイトル: xxx" / "Title: xxx" style prefix.
-        if let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }),
-           trimmed.distance(from: trimmed.startIndex, to: colon) <= 6 {
-            trimmed = String(trimmed[trimmed.index(after: colon)...])
-                .trimmingCharacters(in: strip)
-        }
-        guard !trimmed.isEmpty else { return nil }
-
-        // Verbatim-input detection: 4B/1B evaluation #3 had cases that echoed the
-        // input as-is. If "overlap between the title candidate and the input /
-        // input length" is 80% or more, regard summarization as failed (short
-        // inputs are easy to misjudge, so skip those under 12 chars).
-        let normalizedInput = originalUserMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalizedInput.count >= 12, trimmed.count >= 12 {
-            let inputPrefix = String(normalizedInput.prefix(min(trimmed.count, normalizedInput.count)))
-            if trimmed.hasPrefix(inputPrefix) { return nil }
-        }
-
-        if trimmed.count > 30 {
-            trimmed = String(trimmed.prefix(30))
-        }
-        return trimmed
+        SessionTitleGenerator.sanitizeGeneratedTitle(raw, originalUserMessage: originalUserMessage)
     }
 
     private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget], mode: SessionMode) {
@@ -618,149 +470,12 @@ class ChatService: ObservableObject {
     }
 
     private func systemPrompt(for targets: [ExplorationTarget], mode: SessionMode) -> String {
-        var lines: [String] = []
-
-        // Pin the mode line at the top. The mode is locked after the session
-        // starts, so this string is stable across turns and doesn't break the
-        // prompt cache prefix. If tools[] and the description don't match, the
-        // local LLM tends to hallucinate unadvertised tools via text fallback,
-        // so the capability description is generated from here.
-        lines.append("Session mode: \(mode.rawValue.uppercased()) — \(mode.shortDescription)")
-        lines.append("")
-
-        if !targets.isEmpty {
-            lines.append("You are a code exploration assistant. The user selected the following repositories to explore:")
-            for target in targets {
-                lines.append("- \(target.name): \(target.path)")
-            }
-            lines.append("")
-            lines.append(capabilitySummary(for: mode))
-            lines.append("")
-            lines.append("IMPORTANT: Use ONLY the function tools provided to you via the function-calling API for this turn.")
-            lines.append("Do NOT print tool names, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
-            lines.append("Do NOT invent tool names that are not in the provided tools list — the runtime rejects unknown names.")
-            lines.append("")
-            lines.append("CRITICAL — DO NOT STOP EARLY:")
-            lines.append("- The user's request often requires MULTIPLE tool calls in sequence (read several files, edit several files, then verify).")
-            lines.append("- After each tool result, ask yourself: \"Have I fully completed everything the user asked for?\" If the answer is no or unclear, CALL ANOTHER TOOL — do not write a final reply yet.")
-            lines.append("- A final reply (no tool call) means \"I am done.\" Only do this once every part of the request is actually finished.")
-            lines.append("- If the user said \"edit these 4 files\", you must edit all 4 before replying. If they said \"investigate X and fix Y\", you must finish both before replying.")
-            lines.append("- Default behaviour when in doubt: call one more tool to make progress, instead of writing a wrap-up message.")
-            lines.append("")
-            lines.append("PATH RULES:")
-            lines.append("- ALWAYS pass an ABSOLUTE path that is one of the listed paths above or a subpath under them.")
-            lines.append("- NEVER pass relative paths like \".\", \"./src\", \"src/foo.swift\", or just a filename. Tools will reject them.")
-            lines.append("- Do not guess at paths outside the listed targets. The user only granted access to the listed paths; reaching outside (e.g. ~/Desktop, ~/Documents) will fail with a macOS permission prompt and waste tool rounds.")
-            lines.append("")
-            lines.append("TOOL SELECTION RULES (follow strictly to save tool rounds and tokens):")
-            lines.append(
-                "1. CONCEPTUAL queries (\"auth flow\", \"where errors are logged\", "
-                    + "\"ログ出してる場所\", \"how does X work\") → call `semantic_search` FIRST. "
-                    + "It returns ranked snippets in one shot, often eliminating follow-up reads."
-            )
-            lines.append(
-                "2. EXACT-IDENTIFIER queries (known function name, error message, type name) "
-                    + "→ use `grep` for the literal string."
-            )
-            lines.append(
-                "3. `read_file` is a LAST RESORT — first narrow the target with `semantic_search` "
-                    + "or `grep`. Reading large files blindly burns context."
-            )
-            lines.append(
-                "3a. When you do call `read_file`, prefer `offset` (1-indexed start line) and "
-                    + "`limit` (line count) to fetch ONLY the lines you need. Re-reading the same "
-                    + "file in full from multiple rounds is the single biggest source of prompt "
-                    + "bloat in long sessions."
-            )
-            lines.append(
-                "4. If `semantic_search` is not in your available tools (embedding server off "
-                    + "or index empty), fall back to `grep` for both case 1 and case 2."
-            )
-        }
-
-        // Reply in whatever language the user writes in, instead of a fixed
-        // language. This is a static instruction (it doesn't depend on the actual
-        // message), so it stays identical across turns/sessions and never perturbs
-        // the prompt-cache prefix.
-        lines.append("Reply to the user concisely, in the same language the user writes in.")
-
-        // The local LLM doesn't know the current date due to its training
-        // cutoff, so put a date that updates every turn at the end. It's at the
-        // end rather than the start to match how llama-server / mlx_lm.server's
-        // prompt cache only reuses "the range where the prefix matches" — placing
-        // the date at the start would full-prefill the entire system prompt +
-        // conversation history every time the day changes. With day-level
-        // granularity the prompt cache stays valid all day. When second-level
-        // exact time is needed the `current_datetime` tool returns it, so this is
-        // deliberately rounded to day granularity here.
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd EEEE"
-        lines.append("Today's date: \(formatter.string(from: Date()))")
-        return lines.joined(separator: "\n")
+        SystemPromptBuilder.systemPrompt(for: targets, mode: mode)
     }
 
-    /// Mode-linked capability description. Aligns the wording with the effective
-    /// set passed in `tools[]` to suppress the local LLM hallucinating
-    /// unadvertised tool names. In `.explore` it deliberately states "edit /
-    /// commit are unavailable in this session" so the system can present a
-    /// consistent rejection reason when the model tries to call `Write` from its
-    /// prior knowledge.
+    /// Mode-linked capability description. Delegated to SystemPromptBuilder in ChatCore.
     private func capabilitySummary(for mode: SessionMode) -> String {
-        switch mode {
-        case .explore:
-            return "Available capabilities: file exploration "
-                + "(list_directory, read_file, search_files, search_files_regex, grep), "
-                + "semantic_search (when indexed), local git inspection (git), "
-                + "GitHub via the gh CLI (gh), and live web lookups via web_search "
-                + "(Gemini-grounded Google Search; rate-limited per session — use sparingly) "
-                + "— all read-only. "
-                + "File edits, git commits, pushes, and shell command execution "
-                + "are NOT available in this session."
-        case .edit:
-            return "Available capabilities: file exploration tools (read-only) plus "
-                + "write operations scoped to the listed paths — Write to create/overwrite "
-                + "a file, Edit to replace exact text in a file, git_commit to stage and "
-                + "commit, git_create_branch to start a branch. "
-                + "git_commit / git_create_branch surface an inline approval panel before "
-                + "running. Live web lookups via web_search (Gemini-grounded Google Search; "
-                + "rate-limited per session) are also available. "
-                + "Remote pushes (git_push, gh_pr_create) and shell command "
-                + "execution are NOT available."
-        case .command:
-            return "Available capabilities: full read + write toolset, plus remote "
-                + "operations (git_push, gh_pr_create), live web lookups via web_search "
-                + "(Gemini-grounded Google Search; rate-limited per session), web_fetch "
-                + "(approval-required URL fetch with sandbox + SSRF block + size cap), and "
-                + "arbitrary shell command execution (run_command). Every shell command "
-                + "and every web_fetch invocation surfaces an inline approval panel before "
-                + "running — pick `timeout_seconds` to fit the command's nature "
-                + "(default 300, builds typically 600-1800). "
-                + "Use run_command only when no more specific tool fits — prefer "
-                + "Write/Edit/git_* for file and git operations."
-        case .autoCommand:
-            return "Available capabilities: same as command mode (full read + write + "
-                + "shell + web_search + web_fetch), but `run_command` invocations that you "
-                + "mark as safe will execute without asking the user. "
-                + "web_fetch STILL requires approval in this mode (every URL fetch the user "
-                + "must confirm) because it fans out to arbitrary remote hosts. "
-                + "Write / Edit are auto-approved as "
-                + "in other modes. `git_commit` / `git_create_branch` STILL require "
-                + "approval in this mode because git hooks (`pre-commit`, "
-                + "`commit-msg`, `post-checkout`) can run arbitrary code. "
-                + "`git_push` / `gh_pr_create` STILL require approval because they "
-                + "publish to a remote. For `run_command`, you decide: pass "
-                + "`requires_approval: true` for anything potentially dangerous "
-                + "(rm -rf of meaningful directories, package installs that run "
-                + "postinstall scripts, force pushes, modifying files outside the "
-                + "listed targets, network side effects, etc.); pass `false` (or omit) "
-                + "for safe diagnostic / build / test commands. The runtime "
-                + "additionally forces approval for sudo / rm -rf of root-or-home / "
-                + "remote code execution (curl|sh / bash <(curl)) / raw disk writes "
-                + "(dd / mkfs / diskutil eraseDisk) / recursive permission changes on "
-                + "system paths / fork bombs, regardless of your hint. Be "
-                + "conservative — when in doubt, set requires_approval to true."
-        }
+        SystemPromptBuilder.capabilitySummary(for: mode)
     }
 
     /// Stores the turn-scoped preassembly text (Global Context + Code Auto-RAG)
@@ -895,89 +610,9 @@ class ChatService: ObservableObject {
     // MARK: - Text-format tool call fallback
 
     /// Parse tool calls that the model wrote as plain text (markdown JSON / <tool_call> tags)
-    /// instead of using the tool_calls API field.
+    /// instead of using the tool_calls API field. Delegated to ToolCallParser in ChatCore.
     static func extractToolCallsFromText(_ text: String) -> [ToolInvocation] {
-        var calls: [ToolInvocation] = []
-
-        // Markdown code fences: ```json ... ``` or ``` ... ```
-        let fencePattern = "```(?:json|tool_call|tool_calls)?\\s*\\n([\\s\\S]*?)```"
-        if let regex = try? NSRegularExpression(pattern: fencePattern) {
-            let nsText = text as NSString
-            let range = NSRange(location: 0, length: nsText.length)
-            for match in regex.matches(in: text, range: range) where match.numberOfRanges >= 2 {
-                let block = nsText.substring(with: match.range(at: 1))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if let data = block.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
-                    calls.append(contentsOf: extractCalls(from: parsed))
-                }
-            }
-        }
-
-        // <tool_call>{...}</tool_call> tags
-        let xmlPattern = "<tool_call>\\s*([\\s\\S]*?)\\s*</tool_call>"
-        if let regex = try? NSRegularExpression(pattern: xmlPattern) {
-            let nsText = text as NSString
-            let range = NSRange(location: 0, length: nsText.length)
-            for match in regex.matches(in: text, range: range) where match.numberOfRanges >= 2 {
-                let inner = nsText.substring(with: match.range(at: 1))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if let data = inner.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
-                    calls.append(contentsOf: extractCalls(from: parsed))
-                }
-            }
-        }
-
-        return calls
-    }
-
-    private static func extractCalls(from object: Any) -> [ToolInvocation] {
-        if let array = object as? [[String: Any]] {
-            return array.compactMap { makeToolInvocation(from: $0) }
-        }
-        if let dict = object as? [String: Any] {
-            if let toolCalls = dict["tool_calls"] as? [[String: Any]] {
-                return toolCalls.compactMap { makeToolInvocation(from: $0) }
-            }
-            if let call = makeToolInvocation(from: dict) {
-                return [call]
-            }
-        }
-        return []
-    }
-
-    private static func makeToolInvocation(from dict: [String: Any]) -> ToolInvocation? {
-        // Names appear under several different keys depending on the model.
-        let nestedFunction = dict["function"] as? [String: Any]
-        guard let name = (dict["name"] as? String)
-            ?? (dict["tool"] as? String)
-            ?? (nestedFunction?["name"] as? String)
-        else { return nil }
-
-        var argsJSON = "{}"
-        let argsValue = dict["arguments"] ?? dict["parameters"] ?? dict["args"] ?? nestedFunction?["arguments"]
-        if let argsDict = argsValue as? [String: Any] {
-            // CLAUDE.md convention: JSONSerialization must always use
-            // `.sortedKeys`. If key order varies for the same arguments, the
-            // `assistant.toolCalls[].arguments` history bytes aren't stable
-            // across turns and break the prompt cache prefix.
-            if let data = try? JSONSerialization.data(withJSONObject: argsDict, options: [.sortedKeys]),
-               let str = String(data: data, encoding: .utf8) {
-                argsJSON = str
-            }
-        } else if let argsStr = argsValue as? String {
-            argsJSON = argsStr
-        }
-
-        let id = (dict["id"] as? String) ?? "call_fallback_\(UUID().uuidString.prefix(8))"
-        return ToolInvocation(
-            id: id,
-            name: name,
-            arguments: argsJSON,
-            resultText: nil,
-            isError: false
-        )
+        ToolCallParser.extractToolCallsFromText(text)
     }
 
     // MARK: - Core conversation loop

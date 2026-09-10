@@ -10,9 +10,13 @@ class ExternalMCPService: ObservableObject {
     @Published var config: ExternalMCPConfig = .init()
     @Published var lastError: String?
 
-    private let appSettings = AppSettingsService.shared
+    var onSignOut: ((_ id: String) -> Void)?
+    var onRemoveConnection: ((_ id: String) -> Void)?
 
-    init() {
+    private let appSettings: AppSettingsProviding
+
+    init(settingsProvider: AppSettingsProviding = AppSettingsService.shared) {
+        appSettings = settingsProvider
         _ = load()
     }
 
@@ -89,10 +93,18 @@ class ExternalMCPService: ObservableObject {
         _ = save()
         // Purge any OAuth tokens keyed to this id — a later re-add under the
         // same id (possibly pointing elsewhere) must not inherit them.
-        MCPOAuthService.shared.signOut(id)
+        if let onSignOut {
+            onSignOut(id)
+        } else {
+            MCPOAuthService.shared.signOut(id)
+        }
         // Stop the live connection (and any stdio child) now rather than at the
         // next command chat's setup().
-        MCPRegistry.shared.removeConnection(id)
+        if let onRemoveConnection {
+            onRemoveConnection(id)
+        } else {
+            MCPRegistry.shared.removeConnection(id)
+        }
     }
 
     func setEnabled(id: String, enabled: Bool) {
@@ -100,7 +112,11 @@ class ExternalMCPService: ObservableObject {
         config.servers[idx].enabled = enabled
         _ = save()
         if !enabled {
-            MCPRegistry.shared.removeConnection(id)
+            if let onRemoveConnection {
+                onRemoveConnection(id)
+            } else {
+                MCPRegistry.shared.removeConnection(id)
+            }
         }
     }
 }

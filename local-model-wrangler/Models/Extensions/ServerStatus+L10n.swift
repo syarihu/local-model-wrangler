@@ -1,11 +1,7 @@
 import Foundation
+import Model
 
-enum ServerStatus: String {
-    case stopped
-    case starting
-    case running
-    case error
-
+extension ServerStatus {
     /// Localized display label. Single source for the status word shown in the
     /// menu bar and the server management UI (the colored status dot is added by
     /// each call site).

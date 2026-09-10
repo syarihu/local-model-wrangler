@@ -1,4 +1,5 @@
 import Foundation
+@_exported import Model
 
 /// Unified protocol for all builtin tools.
 /// Conforming types declare their tool definitions, required session modes,

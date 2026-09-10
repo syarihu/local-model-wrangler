@@ -40,6 +40,9 @@ final class MCPOAuthService: ObservableObject {
     /// absent, state is derived from Keychain presence.
     @Published private(set) var states: [String: MCPAuthState] = [:]
 
+    /// Optional callback invoked when auth generation bumps (decoupling from MCPRegistry.shared).
+    var onDirty: (@MainActor () -> Void)?
+
     /// In-flight refresh per server. Parallel tool calls hitting an expired token
     /// must share one refresh — racing a rotating refresh token invalidates it and
     /// would flag `.needsReauth` spuriously.
@@ -131,7 +134,11 @@ final class MCPOAuthService: ObservableObject {
         // setup() is gated behind !isInitialized — without this the bumped
         // fingerprint would never be re-evaluated. Takes effect on the next chat
         // turn; never mid-stream.
-        MCPRegistry.shared.markDirty()
+        if let onDirty {
+            onDirty()
+        } else {
+            MCPRegistry.shared.markDirty()
+        }
     }
 
     // MARK: - Token access (used by the transport)

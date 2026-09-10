@@ -9,11 +9,12 @@ class ConfigService: ObservableObject {
     @Published var selectedModelID: String?
     @Published var lastError: String?
 
+    private let settingsProvider: AppSettingsProviding
     private var configPath: URL
 
-    init(configPath: URL? = nil) {
-        let appSettings = AppSettingsService.shared
-        let defaultPath = appSettings.modelsConfigURL
+    init(configPath: URL? = nil, settingsProvider: AppSettingsProviding = AppSettingsService.shared) {
+        self.settingsProvider = settingsProvider
+        let defaultPath = settingsProvider.modelsConfigURL
         self.configPath = configPath ?? defaultPath
         _ = load()
     }
@@ -140,7 +141,7 @@ class ConfigService: ObservableObject {
     /// user's `modelListSortOrder` preference. `.configOrder` mirrors the on-disk
     /// order; `.alphabetical` sorts by display name (case-insensitive).
     func displayOrderedModelIDs() -> [String] {
-        switch AppSettingsService.shared.settings.modelListSortOrder {
+        switch settingsProvider.settings.modelListSortOrder {
         case .configOrder:
             return orderedKeysForSave()
         case .alphabetical:
