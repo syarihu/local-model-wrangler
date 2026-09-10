@@ -87,13 +87,37 @@ public enum SlashCommandParser: Sendable {
 
     /// Returns the body with `$ARGUMENTS` / `$1`–`$9` substituted by arguments.
     public static func expand(_ command: SlashCommand, arguments: String) -> String {
-        var body = command.body
-        body = body.replacingOccurrences(of: "$ARGUMENTS", with: arguments)
         let tokens = tokenize(arguments)
-        for (idx, token) in tokens.enumerated() where idx < 9 {
-            body = body.replacingOccurrences(of: "$\(idx + 1)", with: token)
+        let pattern = #"\$(ARGUMENTS|[1-9])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return command.body
         }
-        return body
+        let nsString = command.body as NSString
+        let matches = regex.matches(in: command.body, range: NSRange(location: 0, length: nsString.length))
+        guard !matches.isEmpty else { return command.body }
+
+        var result = ""
+        var lastLocation = 0
+        for match in matches {
+            let prefixRange = NSRange(location: lastLocation, length: match.range.location - lastLocation)
+            result += nsString.substring(with: prefixRange)
+            let varName = nsString.substring(with: match.range(at: 1))
+            if varName == "ARGUMENTS" {
+                result += arguments
+            } else if let num = Int(varName), num >= 1, num <= 9 {
+                let tokenIndex = num - 1
+                if tokenIndex < tokens.count {
+                    result += tokens[tokenIndex]
+                } else {
+                    result += nsString.substring(with: match.range)
+                }
+            }
+            lastLocation = match.range.location + match.range.length
+        }
+        if lastLocation < nsString.length {
+            result += nsString.substring(with: NSRange(location: lastLocation, length: nsString.length - lastLocation))
+        }
+        return result
     }
 
     /// Scans a directory for markdown slash commands.

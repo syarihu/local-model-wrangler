@@ -88,6 +88,10 @@ public enum SessionTitleGenerator: Sendable {
               let closeRange = text.range(of: "</think>") {
             text.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
         }
+        if let openRange = text.range(of: "<think>") {
+            // Unclosed <think> tag caused by token cutoff (e.g. max_tokens reached during thinking).
+            text.removeSubrange(openRange.lowerBound ..< text.endIndex)
+        }
 
         // Format-collapse detection: Markdown headings or explanatory-text-like
         // output can't be salvaged. Reject patterns that are multi-line and start

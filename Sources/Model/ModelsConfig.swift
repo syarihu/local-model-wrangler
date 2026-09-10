@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Top-level config
 
-public struct ModelsConfig: Codable, Sendable {
+public struct ModelsConfig: Codable, Sendable, Equatable {
     public var models: [String: ModelConfig]
     /// Model IDs in the order they appear in `models.yaml`. `models` is an unordered
     /// dictionary, so this array is the source of truth for "config file order".
@@ -22,7 +22,7 @@ public struct ModelsConfig: Codable, Sendable {
 
 // MARK: - Individual model configuration
 
-public struct ModelConfig: Codable, Identifiable, Sendable {
+public struct ModelConfig: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var name: String
     public var backend: String?

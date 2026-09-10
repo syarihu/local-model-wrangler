@@ -107,7 +107,7 @@ public enum AuxiliaryModelVariant: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public struct AppSettings: Codable, Sendable {
+public struct AppSettings: Codable, Sendable, Equatable {
     public var baseDirectory: String
     public var uvPath: String
     public var mlxVenvPath: String

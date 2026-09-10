@@ -152,6 +152,10 @@ struct ChatCoreTests {
         // Verbatim copy of user input
         let userInput = "これはユーザーが入力した長文のメッセージですそのままコピーしないでください"
         #expect(SessionTitleGenerator.sanitizeGeneratedTitle(userInput, originalUserMessage: userInput) == nil)
+
+        // Unclosed <think> tag caused by token cutoff
+        let unclosedThink = "<think>ユーザーの意図を考察中... 適切なタイトルを検討..."
+        #expect(SessionTitleGenerator.sanitizeGeneratedTitle(unclosedThink, originalUserMessage: "テスト") == nil)
     }
 
     @Test("Sanitize generated title truncates to 30 characters")
@@ -208,6 +212,16 @@ struct ChatCoreTests {
         )
         let expanded = SlashCommandParser.expand(cmd, arguments: "main feature")
         #expect(expanded == "git diff main feature")
+
+        // Cascading argument protection ($1 contains "$2", ensure it does not get replaced by arg 2)
+        let cascadeCmd = SlashCommand(
+            name: "echo",
+            scope: .global,
+            body: "echo $1 and $2",
+            sourcePath: ""
+        )
+        let cascadeExpanded = SlashCommandParser.expand(cascadeCmd, arguments: "\"$2\" real2")
+        #expect(cascadeExpanded == "echo $2 and real2")
     }
 
     @Test("SlashCommand query matching")
