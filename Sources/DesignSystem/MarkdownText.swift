@@ -17,8 +17,8 @@ public struct MarkdownText: View {
     public let content: String
     @Environment(\.chatZoom) private var chatZoom
 
-    public static var copyLabelProvider: @Sendable () -> String = { "Copy" }
-    public static var copiedLabelProvider: @Sendable () -> String = { "Copied" }
+    @MainActor public static var copyLabelProvider: () -> String = { "Copy" }
+    @MainActor public static var copiedLabelProvider: () -> String = { "Copied" }
 
     public init(content: String) {
         self.content = content

@@ -34,44 +34,41 @@ public final class LineBackgroundLayoutManager: NSLayoutManager {
 
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
 
-        guard let textStorage = textStorage else { return }
+        guard let storage = textStorage else { return }
+        guard let context = NSGraphicsContext.current else { return }
 
-        // Expand to line boundaries before iterating to avoid per-glyph attribute queries.
-        let characterRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        let string = textStorage.string as NSString
+        let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
 
-        var currentLineStart = 0
-        while currentLineStart < characterRange.length {
-            let absoluteIndex = characterRange.location + currentLineStart
-            let lineRange = string.lineRange(for: NSRange(location: absoluteIndex, length: 0))
+        context.saveGraphicsState()
+        defer { context.restoreGraphicsState() }
 
-            // Check if any character in this line has `.lineBackgroundColor`
-            if let color = textStorage.attribute(
-                .lineBackgroundColor,
-                at: lineRange.location,
-                effectiveRange: nil
-            ) as? NSColor {
-                let lineGlyphRange = glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
-                guard let container = textContainer(forGlyphAt: lineGlyphRange.location, effectiveRange: nil) else {
-                    currentLineStart += max(lineRange.length, 1)
-                    continue
-                }
-
-                // Compute bounding rect for the line and extend width to the container
-                let lineRect = lineFragmentRect(forGlyphAt: lineGlyphRange.location, effectiveRange: nil)
-                let adjustedRect = NSRect(
-                    x: origin.x + lineRect.origin.x,
-                    y: origin.y + lineRect.origin.y,
-                    width: container.containerSize.width,
-                    height: lineRect.height
+        storage.enumerateAttribute(.lineBackgroundColor, in: charRange) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            color.setFill()
+            enumerateLineFragments(forGlyphRange: glyphs) { _, usedRect, container, _, _ in
+                // usedRect is the actual text bounds. Express "color to the end of the line" by
+                // expanding the background to the full width of the container.
+                let drawRect = NSRect(
+                    x: origin.x,
+                    y: origin.y + usedRect.origin.y,
+                    width: container.size.width,
+                    height: usedRect.height
                 )
-
-                color.setFill()
-                adjustedRect.fill()
+                drawRect.fill()
             }
-
-            currentLineStart += max(lineRange.length, 1)
         }
+    }
+
+    override public func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        drawCycleDepth += 1
+        defer { drawCycleDepth -= 1 }
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    override public func invalidateDisplay(forCharacterRange charRange: NSRange) {
+        if drawCycleDepth > 0 { return }
+        super.invalidateDisplay(forCharacterRange: charRange)
     }
 
     override public func invalidateDisplay(forGlyphRange glyphRange: NSRange) {

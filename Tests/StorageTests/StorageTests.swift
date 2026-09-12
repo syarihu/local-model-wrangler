@@ -106,7 +106,7 @@ struct StorageTests {
 
     @Test("RepoService CRUD and build log buffer")
     @MainActor
-    func repoServiceOperations() async throws {
+    func repoServiceOperations() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("RepoServiceTests_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -140,8 +140,7 @@ struct StorageTests {
 
         // Append build logs
         repoService.appendBuildLog(repoID: "my-repo", text: "Building target...\nDone.")
-        // Flush log buffer
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        repoService.buildLogStorage.flush()
         #expect(repoService.buildLogStorage.logs(for: "my-repo").contains("Building target..."))
 
         // Delete repo

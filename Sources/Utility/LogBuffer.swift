@@ -43,7 +43,9 @@ public final class LogBuffer: ObservableObject {
         }
     }
 
-    private func flush() {
+    public func flush() {
+        logFlushTask?.cancel()
+        logFlushTask = nil
         guard !pendingLogLines.isEmpty else { return }
         var merged = logLines
         merged.append(contentsOf: pendingLogLines)
@@ -58,8 +60,7 @@ public final class LogBuffer: ObservableObject {
 /// Dict-keyed variant that holds a line array per repoID. Used when one
 /// service aggregates multiple log streams, like `MCPServerManager.serverLogs`
 /// / `RepoService.buildLog`. Separating observation lets upper Views subscribe
-/// only to the card-list state (server status / config) so they aren't
-/// re-evaluated on log updates.
+/// to only the log of interest.
 @MainActor
 public final class KeyedLogBuffer: ObservableObject {
     @Published public private(set) var logs: [String: [String]] = [:]
@@ -104,7 +105,9 @@ public final class KeyedLogBuffer: ObservableObject {
         }
     }
 
-    private func flush() {
+    public func flush() {
+        logFlushTask?.cancel()
+        logFlushTask = nil
         guard !pendingLogs.isEmpty else { return }
         // Repeating `logs[key] = ...` per key would fire @Published once per
         // key, causing Views that subscribe to the whole object (LogPanelView /
