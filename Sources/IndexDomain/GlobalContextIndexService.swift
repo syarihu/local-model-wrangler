@@ -320,22 +320,14 @@ public final class GlobalContextIndexService: ObservableObject {
 
         let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-            throw NSError(
-                domain: "GlobalContextIndexService",
-                code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
-            )
+            throw GlobalContextIndexError.httpError(http.statusCode)
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let dataArr = json["data"] as? [[String: Any]],
               let first = dataArr.first,
               let embeddingArr = first["embedding"] as? [Double]
         else {
-            throw NSError(
-                domain: "GlobalContextIndexService",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: GlobalContextIndexError.embeddingsParseFailed.localizedDescription]
-            )
+            throw GlobalContextIndexError.embeddingsParseFailed
         }
         return embeddingArr.map { Float($0) }
     }

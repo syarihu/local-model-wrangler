@@ -19,6 +19,7 @@ public final class FSEventsWatcher: @unchecked Sendable {
     private let latency: CFTimeInterval
     private let onChange: ChangeHandler
     private let queue: DispatchQueue
+    private let lock = NSLock()
     private var stream: FSEventStreamRef?
 
     /// - Parameters:
@@ -34,10 +35,14 @@ public final class FSEventsWatcher: @unchecked Sendable {
     }
 
     deinit {
-        stopUnsafe()
+        lock.lock()
+        defer { lock.unlock() }
+        stopLocked()
     }
 
     public func start() {
+        lock.lock()
+        defer { lock.unlock() }
         guard stream == nil else { return }
 
         var context = FSEventStreamContext(
@@ -92,10 +97,12 @@ public final class FSEventsWatcher: @unchecked Sendable {
     }
 
     public func stop() {
-        stopUnsafe()
+        lock.lock()
+        defer { lock.unlock() }
+        stopLocked()
     }
 
-    private func stopUnsafe() {
+    private func stopLocked() {
         guard let s = stream else { return }
         FSEventStreamStop(s)
         FSEventStreamInvalidate(s)

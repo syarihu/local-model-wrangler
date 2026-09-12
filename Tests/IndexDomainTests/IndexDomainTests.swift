@@ -156,6 +156,9 @@ struct IndexDomainTests {
 
         let httpErr = SemanticIndexError.httpError(500)
         #expect(httpErr.errorDescription == "HTTP 500")
+
+        let serverErrMsg = SemanticIndexError.serverError(statusCode: 500, message: " (chars=10): context size")
+        #expect(serverErrMsg.errorDescription == "HTTP 500 (chars=10): context size")
     }
 
     // MARK: - GlobalContextIndexService Tests

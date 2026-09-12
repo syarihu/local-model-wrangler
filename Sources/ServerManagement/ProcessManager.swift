@@ -22,7 +22,7 @@ public final class ProcessManager: ObservableObject {
 
     private static var _shared: ProcessManager?
 
-    public static var baseDirectoryURLProvider: @Sendable () -> URL = {
+    public static var baseDirectoryURLProvider: @MainActor @Sendable () -> URL = {
         PathResolver.baseDirectoryURL(for: AppSettings.default)
     }
 

@@ -42,7 +42,7 @@ public final class MCPServerManager: ObservableObject {
         case uvNotFound
     }
 
-    public static var uvPathProvider: @Sendable () -> String = {
+    public static var uvPathProvider: @MainActor @Sendable () -> String = {
         AppSettings.default.uvPath
     }
 

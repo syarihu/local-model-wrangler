@@ -12,6 +12,7 @@ public enum SemanticIndexError: LocalizedError, Equatable, Sendable {
     case serverNotRunning
     case embeddingsParseFailed
     case httpError(Int)
+    case serverError(statusCode: Int, message: String)
 
     public var errorDescription: String? {
         switch self {
@@ -27,6 +28,8 @@ public enum SemanticIndexError: LocalizedError, Equatable, Sendable {
             "Failed to parse the embeddings response"
         case let .httpError(code):
             "HTTP \(code)"
+        case let .serverError(code, message):
+            message.isEmpty ? "HTTP \(code)" : "HTTP \(code)\(message)"
         }
     }
 }
@@ -782,26 +785,14 @@ public class SemanticIndexService: ObservableObject {
             let bodyText = String(data: data, encoding: .utf8) ?? ""
             let reason = extractServerErrorReason(from: bodyText) ?? bodyText.prefix(200).description
             let detail = reason.isEmpty ? "" : ": \(reason)"
-            throw NSError(
-                domain: "SemanticIndexService",
-                code: http.statusCode,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "HTTP \(http.statusCode) (chars=\(text.count))\(detail)"
-                ]
-            )
+            throw SemanticIndexError.serverError(statusCode: http.statusCode, message: " (chars=\(text.count))\(detail)")
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let dataArr = json["data"] as? [[String: Any]],
               let first = dataArr.first,
               let embeddingArr = first["embedding"] as? [Double]
         else {
-            throw NSError(
-                domain: "SemanticIndexService",
-                code: -1,
-                // Reaches `lastError` through the per-file catch in the indexing
-                // loop, so keep the description localized.
-                userInfo: [NSLocalizedDescriptionKey: SemanticIndexError.embeddingsParseFailed.localizedDescription]
-            )
+            throw SemanticIndexError.embeddingsParseFailed
         }
         return embeddingArr.map { Float($0) }
     }

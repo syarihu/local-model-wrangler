@@ -28,6 +28,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         appSettings.ensureDirectoryStructure()
         BuiltinToolProvider.setupEnvironment()
 
+        // Wire infrastructure DI providers and shared instances with AppSettingsService
+        CommandLineBuilder.defaultSettings = { AppSettingsService.shared.settings }
+        CommandLineBuilder.repoService = { RepoService.shared }
+        MCPServerManager.uvPathProvider = { AppSettingsService.shared.settings.uvPath }
+        ProcessManager.baseDirectoryURLProvider = { AppSettingsService.shared.baseDirectoryURL }
+
+        ConfigService.shared = ConfigService(settingsProvider: appSettings)
+        RepoService.shared = RepoService(settingsProvider: appSettings)
+        EmbeddingCacheService.shared = EmbeddingCacheService(settingsProvider: appSettings)
+        ExternalMCPService.shared = ExternalMCPService(settingsProvider: appSettings)
+        EmbeddingServerService.shared = EmbeddingServerService(settingsProvider: appSettings)
+
+        IndexJanitorService.defaultTargetsProvider = { ExplorationTargetService.shared.targets }
+        IndexJanitorService.defaultIsStreamingProvider = { ChatService.shared.isStreaming }
+        IndexJanitorService.defaultIsBenchRunningProvider = { BenchRunnerService.shared.isRunning }
+        SemanticIndexService.defaultSettingsProvider = { AppSettingsService.shared }
+        SemanticIndexService.defaultIsBenchRunningProvider = { BenchRunnerService.shared.isRunning }
+        SemanticIndexService.shared.settingsProvider = appSettings
+        GlobalContextIndexService.defaultSettingsProvider = { AppSettingsService.shared }
+        GlobalContextIndexService.shared.settingsProvider = appSettings
+
         // If repos.yaml is missing, the default repositories are auto-registered.
         _ = RepoService.shared
 
@@ -50,13 +71,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if case .stopped = auxiliary.status {
             auxiliary.startServer()
         }
-
-        IndexJanitorService.defaultTargetsProvider = { ExplorationTargetService.shared.targets }
-        IndexJanitorService.defaultIsStreamingProvider = { ChatService.shared.isStreaming }
-        IndexJanitorService.defaultIsBenchRunningProvider = { BenchRunnerService.shared.isRunning }
-        SemanticIndexService.defaultSettingsProvider = { AppSettingsService.shared }
-        SemanticIndexService.defaultIsBenchRunningProvider = { BenchRunnerService.shared.isRunning }
-        GlobalContextIndexService.defaultSettingsProvider = { AppSettingsService.shared }
 
         // Run the janitor (FSEvents watching + idle re-indexing) as a resident
         // service. Watchers are attached only to indexed targets and processed
