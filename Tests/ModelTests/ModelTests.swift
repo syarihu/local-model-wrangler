@@ -214,4 +214,17 @@ struct ModelTests {
         let decodedStatus = try JSONDecoder().decode(ServerStatus.self, from: statusData)
         #expect(decodedStatus == .running)
     }
+
+    @Test("ToolOutcome initialization and equality")
+    func toolOutcome() {
+        let outcome1 = ToolOutcome(callID: "call_1", text: "Success", isError: false)
+        let outcome2 = ToolOutcome(callID: "call_1", text: "Success", isError: false)
+        let outcome3 = ToolOutcome(callID: "call_1", text: "Error: failed", isError: true)
+
+        #expect(outcome1 == outcome2)
+        #expect(outcome1 != outcome3)
+        #expect(outcome1.callID == "call_1")
+        #expect(outcome1.text == "Success")
+        #expect(outcome1.isError == false)
+    }
 }

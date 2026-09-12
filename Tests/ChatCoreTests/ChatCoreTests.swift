@@ -235,4 +235,136 @@ struct ChatCoreTests {
         #expect(matched.contains { $0.name == "commit" })
         #expect(matched.contains { $0.name == "checkout" })
     }
+
+    // MARK: - RoundReadBudget Tests
+
+    @Test("RoundReadBudget does not trim single reads even if large")
+    func roundReadBudgetSingleRead() {
+        let largeText = String(repeating: "Line of text\n", count: 2000)
+        let outcome = ToolOutcome(callID: "call_1", text: largeText, isError: false)
+        let budgeted = RoundReadBudget.apply(reads: [outcome], budget: 1024)
+        #expect(budgeted.count == 1)
+        #expect(budgeted[0].text == largeText)
+    }
+
+    @Test("RoundReadBudget trims multiple reads exceeding budget")
+    func roundReadBudgetMultipleReads() {
+        let smallText = "Short content\n"
+        let largeText = String(repeating: "Line of text\n", count: 500)
+        let outcome1 = ToolOutcome(callID: "call_1", text: smallText, isError: false)
+        let outcome2 = ToolOutcome(callID: "call_2", text: largeText, isError: false)
+
+        let budgeted = RoundReadBudget.apply(
+            reads: [outcome1, outcome2],
+            budget: 1000,
+            minTrimmedBytes: 500
+        )
+        #expect(budgeted.count == 2)
+        // Small read was kept whole
+        #expect(budgeted[0].text == smallText)
+        // Large read was trimmed with slice header and continuation hint
+        #expect(budgeted[1].text.contains("[read_file slice:"))
+        #expect(budgeted[1].text.contains("offset/limit"))
+    }
+
+    @Test("RoundReadBudget slice header parsing")
+    func roundReadBudgetSliceHeader() {
+        let header1 = "[read_file slice: lines 12–45 of 800 (trimmed)]"
+        let parsed1 = RoundReadBudget.parseSliceHeader(header1)
+        #expect(parsed1?.start == 12)
+        #expect(parsed1?.total == 800)
+
+        let header2 = "[read_file slice: lines 1–100 of ?]"
+        let parsed2 = RoundReadBudget.parseSliceHeader(header2)
+        #expect(parsed2?.start == 1)
+        #expect(parsed2?.total == nil)
+    }
+
+    // MARK: - ToolCallPlanner Tests
+
+    @Test("ToolCallPlanner canonical signature sorts dictionary keys and excludes internal metadata")
+    func toolCallPlannerCanonicalSignature() {
+        let sig1 = ToolCallPlanner.canonicalSignature(name: "read_file", argumentsJSON: "{\"b\":2,\"a\":1}")
+        let sig2 = ToolCallPlanner.canonicalSignature(name: "read_file", argumentsJSON: "{\"a\":1,\"b\":2}")
+        #expect(sig1 == sig2)
+        #expect(sig1 == "read_file::{\"a\":1,\"b\":2}")
+
+        let sigWithMetadata = ToolCallPlanner.canonicalSignature(
+            name: "read_file",
+            argumentsJSON: "{\"_turn_id\":\"t1\",\"_target_ids\":[\"id1\"],\"a\":1,\"b\":2}"
+        )
+        #expect(sigWithMetadata == "read_file::{\"a\":1,\"b\":2}")
+    }
+
+    @Test("ToolCallPlanner suppresses unadvertised tools")
+    func toolCallPlannerUnadvertised() {
+        let call = ToolInvocation(id: "c1", name: "unknown_tool", arguments: "{}")
+        let plan = ToolCallPlanner.plan(
+            calls: [call],
+            advertisedToolNames: ["read_file"],
+            sessionMode: .explore,
+            historyForTurn: [:],
+            isSerial: { _ in false },
+            isMutating: { _ in false },
+            dedupGuidance: { _, _ in "" }
+        )
+        #expect(plan.suppressedOutcomes.count == 1)
+        #expect(plan.suppressedOutcomes[0].reason == "tool_not_advertised")
+        #expect(plan.suppressedOutcomes[0].outcome.isError == true)
+        #expect(plan.parallelCalls.isEmpty)
+        #expect(plan.serialCalls.isEmpty)
+    }
+
+    @Test("ToolCallPlanner deduplicates intra-batch and across turn history")
+    func toolCallPlannerDedup() {
+        let call1 = ToolInvocation(id: "c1", name: "read_file", arguments: "{\"path\":\"foo.swift\"}")
+        let call2 = ToolInvocation(id: "c2", name: "read_file", arguments: "{\"path\":\"foo.swift\"}")
+        let plan = ToolCallPlanner.plan(
+            calls: [call1, call2],
+            advertisedToolNames: ["read_file"],
+            sessionMode: .explore,
+            historyForTurn: [:],
+            isSerial: { _ in false },
+            isMutating: { _ in false },
+            dedupGuidance: { _, _ in "try other tool" }
+        )
+        #expect(plan.parallelCalls.count == 1)
+        #expect(plan.parallelCalls[0].id == "c1")
+        #expect(plan.suppressedOutcomes.count == 1)
+        #expect(plan.suppressedOutcomes[0].call.id == "c2")
+        #expect(plan.suppressedOutcomes[0].reason == "duplicate_tool_call")
+
+        // Turn history dedup
+        let sig = ToolCallPlanner.canonicalSignature(name: "read_file", argumentsJSON: "{\"path\":\"foo.swift\"}")
+        let plan2 = ToolCallPlanner.plan(
+            calls: [call1],
+            advertisedToolNames: ["read_file"],
+            sessionMode: .explore,
+            historyForTurn: [sig: "content"],
+            isSerial: { _ in false },
+            isMutating: { _ in false },
+            dedupGuidance: { _, _ in "" }
+        )
+        #expect(plan2.parallelCalls.isEmpty)
+        #expect(plan2.suppressedOutcomes.count == 1)
+        #expect(plan2.suppressedOutcomes[0].reason == "duplicate_tool_call")
+    }
+
+    @Test("ToolCallPlanner partitions into parallel and serial lanes with mutation detection")
+    func toolCallPlannerLanes() {
+        let readCall = ToolInvocation(id: "c1", name: "read_file", arguments: "{\"path\":\"a\"}")
+        let editCall = ToolInvocation(id: "c2", name: "Edit", arguments: "{\"path\":\"a\"}")
+        let plan = ToolCallPlanner.plan(
+            calls: [readCall, editCall],
+            advertisedToolNames: ["read_file", "Edit"],
+            sessionMode: .command,
+            historyForTurn: [:],
+            isSerial: { $0 == "Edit" },
+            isMutating: { $0 == "Edit" },
+            dedupGuidance: { _, _ in "" }
+        )
+        #expect(plan.parallelCalls.map(\.id) == ["c1"])
+        #expect(plan.serialCalls.map(\.id) == ["c2"])
+        #expect(plan.batchHasMutation == true)
+    }
 }

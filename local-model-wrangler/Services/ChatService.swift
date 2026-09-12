@@ -652,6 +652,153 @@ class ChatService: ObservableObject {
         ToolCallParser.extractToolCallsFromText(text)
     }
 
+    // MARK: - Turn Preprocessing
+
+    private struct TurnToolConfiguration {
+        let definitions: [[String: Any]]?
+        let advertisedNames: Set<String>
+    }
+
+    private func buildPreassembly(
+        sessionID: UUID,
+        turnID: UUID,
+        targets: [ExplorationTarget],
+        alreadyHasOverride: Bool
+    ) async -> (text: String?, contexts: [PreassemblyContextRef]) {
+        let preassembled: PreassemblyResult = alreadyHasOverride
+            ? PreassemblyResult(text: nil, contexts: [])
+            : await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
+        let globalPreassembly = preassembled.text
+        let preassemblyContexts = preassembled.contexts
+
+        let codeAutoRAG = alreadyHasOverride
+            ? nil
+            : await buildCodeAutoRAGPreassembly(
+                sessionID: sessionID,
+                turnID: turnID,
+                targets: targets
+            )
+
+        let preassembly: String?
+        switch (globalPreassembly, codeAutoRAG) {
+        case let (lhs?, rhs?):
+            preassembly = lhs + "\n\n" + rhs
+        case let (lhs?, nil):
+            preassembly = lhs
+        case let (nil, rhs?):
+            preassembly = rhs
+        case (nil, nil):
+            preassembly = nil
+        }
+
+        return (preassembly, preassemblyContexts)
+    }
+
+    private func prepareTurnToolDefinitions(
+        targets: [ExplorationTarget],
+        sessionMode: SessionMode
+    ) async -> TurnToolConfiguration {
+        var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
+        let alwaysOnNames: Set<String> = Set(
+            BuiltinToolProvider.alwaysOnTools.map(\.name)
+        )
+        var advertisedMCPNames: Set<String> = []
+        let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
+            && EmbeddingServerService.shared.status == .running
+            && SemanticIndexService.shared.totalChunks > 0
+            && !SemanticIndexService.shared.isIndexing
+        if !targets.isEmpty {
+            definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
+                includingSemanticSearch: semanticEnabled
+            ))
+        }
+
+        if sessionMode >= .command {
+            let client = MCPRegistry.shared
+            if !client.isInitialized {
+                _ = await client.setup()
+            }
+            if client.isInitialized, !client.tools.isEmpty {
+                let builtinNames = Set(BuiltinToolProvider.tools.map(\.name))
+                let mcpDefs = client.openAIToolDefinitions()
+                    .filter { def in
+                        guard let function = def["function"] as? [String: Any],
+                              let name = function["name"] as? String
+                        else { return true }
+                        return !builtinNames.contains(name)
+                    }
+                    .sorted { lhs, rhs in
+                        let lname = (lhs["function"] as? [String: Any])?["name"] as? String ?? ""
+                        let rname = (rhs["function"] as? [String: Any])?["name"] as? String ?? ""
+                        return lname < rname
+                    }
+                for def in mcpDefs {
+                    if let function = def["function"] as? [String: Any],
+                       let name = function["name"] as? String {
+                        advertisedMCPNames.insert(name)
+                    }
+                }
+                definitions.append(contentsOf: mcpDefs)
+            }
+        }
+
+        let modeAllowedBuiltin = BuiltinToolProvider.allowedBuiltinNames(
+            in: sessionMode,
+            semanticSearchEnabled: semanticEnabled
+        )
+        definitions = definitions.filter { def in
+            guard let function = def["function"] as? [String: Any],
+                  let name = function["name"] as? String
+            else { return false }
+            if alwaysOnNames.contains(name) { return true }
+            if BuiltinToolProvider.handles(name) {
+                return modeAllowedBuiltin.contains(name)
+            }
+            return advertisedMCPNames.contains(name)
+        }
+
+        let benchmarkMode = AppSettingsService.shared.settings.toolBenchmarkMode
+        if benchmarkMode != .full {
+            let allowed: Set<String> = {
+                switch benchmarkMode {
+                case .full:
+                    return []
+                case .coreOnly:
+                    return [
+                        "read_file",
+                        "search_files",
+                        "search_files_regex",
+                        "grep",
+                        "Write",
+                        "Edit",
+                        "semantic_search",
+                        "current_datetime"
+                    ]
+                case .minimal:
+                    return ["read_file"]
+                }
+            }()
+            definitions = definitions.filter { def in
+                guard let function = def["function"] as? [String: Any],
+                      let name = function["name"] as? String
+                else { return false }
+                return allowed.contains(name)
+            }
+        }
+
+        let advertisedToolNames: Set<String> = Set(
+            definitions.compactMap { def -> String? in
+                guard let function = def["function"] as? [String: Any] else { return nil }
+                return function["name"] as? String
+            }
+        )
+
+        return TurnToolConfiguration(
+            definitions: definitions.isEmpty ? nil : definitions,
+            advertisedNames: advertisedToolNames
+        )
+    }
+
     // MARK: - Core conversation loop
 
     private func runConversation(
@@ -814,43 +961,12 @@ class ChatService: ObservableObject {
             return userMsg.payloadContentOverride != nil
         }()
 
-        // Pull related chunks of Global Context (CLAUDE.md / AGENTS.md etc.)
-        // against the latest user utterance and add them as a system prompt for
-        // this turn only. For unrelated queries nothing is injected, so it
-        // doesn't consume ctx.
-        let preassembled: PreassemblyResult = alreadyHasOverride
-            ? PreassemblyResult(text: nil, contexts: [])
-            : await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
-        let globalPreassembly = preassembled.text
-        let preassemblyContexts = preassembled.contexts
-
-        // Code Auto-RAG: pull related code chunks from
-        // SemanticIndexService and inject them as a system message. The aim is to
-        // reduce the number of steps the LLM spends exploring with tools. nil if
-        // `enableCodeAutoRAG` is off / no index / no targets selected.
-        let codeAutoRAG = alreadyHasOverride
-            ? nil
-            : await buildCodeAutoRAGPreassembly(
-                sessionID: sessionID,
-                turnID: turnID,
-                targets: targets
-            )
-
-        // Combine the two streams of preassembly text into a single system
-        // message. The order is CLAUDE.md/AGENTS.md instructions → code body,
-        // giving a "rules → concrete examples" flow. If both are nil, don't send
-        // preassembly at all.
-        let preassembly: String?
-        switch (globalPreassembly, codeAutoRAG) {
-        case let (lhs?, rhs?):
-            preassembly = lhs + "\n\n" + rhs
-        case let (lhs?, nil):
-            preassembly = lhs
-        case let (nil, rhs?):
-            preassembly = rhs
-        case (nil, nil):
-            preassembly = nil
-        }
+        let (preassembly, preassemblyContexts) = await buildPreassembly(
+            sessionID: sessionID,
+            turnID: turnID,
+            targets: targets,
+            alreadyHasOverride: alreadyHasOverride
+        )
 
         // Snapshot the session's permission mode here. It assumes the mode
         // doesn't change across turns (the `ChatView` side disables the picker
@@ -872,135 +988,9 @@ class ChatService: ObservableObject {
         // the prefix is preserved across turns and the cache stays alive.
         applyPreassemblyToLastUser(sessionID: sessionID, text: preassembly)
 
-        // Always expose "target-independent" tools like current_datetime.
-        var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
-        let alwaysOnNames: Set<String> = Set(
-            BuiltinToolProvider.alwaysOnTools.map(\.name)
-        )
-        // Accumulate the advertised MCP tool names for use by the later
-        // allowlist.
-        var advertisedMCPNames: Set<String> = []
-        let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
-            && EmbeddingServerService.shared.status == .running
-            && SemanticIndexService.shared.totalChunks > 0
-            && !SemanticIndexService.shared.isIndexing
-        if !targets.isEmpty {
-            definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
-                includingSemanticSearch: semanticEnabled
-            ))
-        }
-
-        // Optionally fold in any registered MCP servers — independent of the
-        // exploration-target gate above, because external MCPs (task trackers,
-        // docs, analytics) are useful in chats with no repo selected. We don't
-        // fail the conversation when MCP is unavailable.
-        //
-        // MCP tools are of unknown origin (can't guarantee read-only vs
-        // write-only), so don't advertise them outside `.command` mode.
-        // Advertising them in `.explore` / `.edit` would let the boundary
-        // the mode promised be crossed via MCP. The mode gate also means we
-        // don't spawn stdio servers for sessions that can't use them.
-        if sessionMode >= .command {
-            let client = MCPRegistry.shared
-            if !client.isInitialized {
-                _ = await client.setup()
-            }
-            if client.isInitialized, !client.tools.isEmpty {
-                let builtinNames = Set(BuiltinToolProvider.tools.map(\.name))
-                // Stable-sort by function name before appending. The MCP
-                // server's `tools/list` return order isn't fixed by spec, and
-                // if it varies on each connection the `tools[]` array bytes
-                // change and break llama.cpp's prompt cache prefix.
-                let mcpDefs = client.openAIToolDefinitions()
-                    .filter { def in
-                        guard let function = def["function"] as? [String: Any],
-                              let name = function["name"] as? String
-                        else { return true }
-                        return !builtinNames.contains(name)
-                    }
-                    .sorted { lhs, rhs in
-                        let lname = (lhs["function"] as? [String: Any])?["name"] as? String ?? ""
-                        let rname = (rhs["function"] as? [String: Any])?["name"] as? String ?? ""
-                        return lname < rname
-                    }
-                for def in mcpDefs {
-                    if let function = def["function"] as? [String: Any],
-                       let name = function["name"] as? String {
-                        advertisedMCPNames.insert(name)
-                    }
-                }
-                definitions.append(contentsOf: mcpDefs)
-            }
-        }
-
-        // Mode filter: narrow to the builtin set allowed in `.explore` / `.edit`
-        // / `.command`. always-on (`current_datetime`) passes regardless of mode.
-        let modeAllowedBuiltin = BuiltinToolProvider.allowedBuiltinNames(
-            in: sessionMode,
-            semanticSearchEnabled: semanticEnabled
-        )
-        definitions = definitions.filter { def in
-            guard let function = def["function"] as? [String: Any],
-                  let name = function["name"] as? String
-            else { return false }
-            if alwaysOnNames.contains(name) { return true }
-            if BuiltinToolProvider.handles(name) {
-                return modeAllowedBuiltin.contains(name)
-            }
-            // For MCP, pass only the set already accumulated into
-            // advertisedMCPNames (empty set if the `.command` guard above
-            // rejected it).
-            return advertisedMCPNames.contains(name)
-        }
-
-        // PoC #1: further narrow `tools[]` according to tool_benchmark_mode. A
-        // temporary switch to verify "whether the total volume of tool
-        // definitions affects first-token latency" before introducing dynamic
-        // tool loading. `.full` is production behavior; the others are used only
-        // to gather TTFT samples, on the premise that chat behavior breaks.
-        let benchmarkMode = AppSettingsService.shared.settings.toolBenchmarkMode
-        if benchmarkMode != .full {
-            let allowed: Set<String> = {
-                switch benchmarkMode {
-                case .full:
-                    return [] // unreachable
-                case .coreOnly:
-                    return [
-                        "read_file",
-                        "search_files",
-                        "search_files_regex",
-                        "grep",
-                        "Write",
-                        "Edit",
-                        "semantic_search",
-                        "current_datetime"
-                    ]
-                case .minimal:
-                    return ["read_file"]
-                }
-            }()
-            definitions = definitions.filter { def in
-                guard let function = def["function"] as? [String: Any],
-                      let name = function["name"] as? String
-                else { return false }
-                return allowed.contains(name)
-            }
-        }
-
-        // The set of tool names advertised in this turn. Used as the allowlist to
-        // reject before dispatch when the model hallucinates "a tool not
-        // advertised in this turn" via the `executeToolCalls` / text-fallback
-        // path. This is the heart of the mode boundary (= merely removing a tool
-        // name from tools[] lets it slip through via text-fallback
-        // hallucination, so reject by name at execution time).
-        let advertisedToolNames: Set<String> = Set(
-            definitions.compactMap { def -> String? in
-                guard let function = def["function"] as? [String: Any] else { return nil }
-                return function["name"] as? String
-            }
-        )
-
-        let toolDefinitions: [[String: Any]]? = definitions.isEmpty ? nil : definitions
+        let toolConfig = await prepareTurnToolDefinitions(targets: targets, sessionMode: sessionMode)
+        let toolDefinitions = toolConfig.definitions
+        let advertisedToolNames = toolConfig.advertisedNames
 
         while rounds < configuredMaxToolRounds {
             rounds += 1
@@ -1892,74 +1882,19 @@ class ChatService: ObservableObject {
         // The former alone can't prevent same-round duplicates like "3 of the
         // same read_file in parallel" (already observed in measurements).
         var historyForTurn = toolCallHistory[turnID] ?? [:]
-        var sigByCallID: [String: String] = [:]
-        var nameByCallID: [String: String] = [:]
-        var seenThisBatch: Set<String> = []
-        var dupOutcomes: [(call: ToolInvocation, outcome: ToolOutcome)] = []
-        var toExecute: [ToolInvocation] = []
-        for call in calls {
-            let signature = canonicalToolSignature(name: call.name, argumentsJSON: call.arguments)
-            sigByCallID[call.id] = signature
-            nameByCallID[call.id] = call.name
-
-            // The heart of the mode boundary: reject names not advertised in
-            // `tools[]` this turn before dispatch. Merely removing from tools[]
-            // lets a call the model hallucinated in its body via text-fallback
-            // (`extractToolCallsFromText`) reach BuiltinToolProvider / MCPClient
-            // as-is, so put an allowlist check here as the first line of defense
-            // (the tool side's sessionID-based re-check is the second line).
-            if !advertisedToolNames.contains(call.name) {
-                let modeLabel = sessionMode.rawValue.uppercased()
-                let msg = "Error: tool '\(call.name)' is not available in this session "
-                    + "(mode = \(modeLabel)). Available tools were provided in this turn's "
-                    + "function-calling list — use only those names. Do NOT invent or guess "
-                    + "tool names that are not in that list."
-                let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
-                dupOutcomes.append((call: call, outcome: outcome))
-                AgentMetricsLogger.shared.logToolCall(
-                    turnID: turnID,
-                    toolName: call.name,
-                    inputBytes: call.arguments.utf8.count,
-                    outputBytes: msg.count,
-                    durationMs: 0,
-                    truncated: false,
-                    isError: true,
-                    suppressedReason: "tool_not_advertised"
-                )
-                continue
-            }
-
-            let priorFromHistory = historyForTurn[signature]
-            let inSameBatch = seenThisBatch.contains(signature)
-            if priorFromHistory != nil || inSameBatch {
-                let scope = inSameBatch
-                    ? "earlier in this same parallel batch"
-                    : "earlier in this turn"
-                let priorChars = priorFromHistory?.count ?? 0
-                let priorChunk = priorChars > 0 ? " (prior result was \(priorChars) chars)" : ""
-                let guidance = dedupGuidance(name: call.name, argumentsJSON: call.arguments)
-                let msg = "Error: this exact \(call.name) call was already issued \(scope)"
-                    + "\(priorChunk). Repeating the identical call returns the same result. "
-                    + guidance
-                let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
-                dupOutcomes.append((call: call, outcome: outcome))
-            } else {
-                seenThisBatch.insert(signature)
-                toExecute.append(call)
-            }
-        }
-
-        // A mixed batch (mutating + non-mutating) becomes completion-order
-        // dependent: e.g. when `[Edit(X), read_file(X)]` are submitted in
-        // parallel, even if Edit finishes first and clears history, the
-        // later-completing read_file may have read the pre-Edit state. Writing
-        // that stale outcome to history would wrongly suppress the same read_file
-        // next round as a "duplicate" and return the old value. Erring on the
-        // safe side, the policy is to not keep non-mutating outcomes in history
-        // for "a batch containing a mutation" (= allow re-execution next round).
-        let batchHasMutation = toExecute.contains {
-            Self.mutatingToolNames.contains($0.name)
-        }
+        let plan = ToolCallPlanner.plan(
+            calls: calls,
+            advertisedToolNames: advertisedToolNames,
+            sessionMode: sessionMode,
+            historyForTurn: historyForTurn,
+            isSerial: { Self.serializedToolNames.contains($0) },
+            isMutating: { Self.mutatingToolNames.contains($0) }
+        )
+        let sigByCallID = plan.signatureByCallID
+        let nameByCallID = plan.nameByCallID
+        let batchHasMutation = plan.batchHasMutation
+        let parallelCalls = plan.parallelCalls
+        let serialCalls = plan.serialCalls
 
         // Append placeholders sequentially so the visual order matches the call order.
         var placeholders: [String: UUID] = [:]
@@ -1967,10 +1902,8 @@ class ChatService: ObservableObject {
             placeholders[call.id] = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
         }
 
-        // Resolve duplicate outcomes immediately (no actual tool work). Logged
-        // with `suppressed_reason: "duplicate_tool_call"` so jq can isolate
-        // dedup events from genuine tool errors.
-        for entry in dupOutcomes {
+        // Resolve suppressed (unadvertised or duplicate) outcomes immediately (no actual tool work).
+        for entry in plan.suppressedOutcomes {
             if let mid = placeholders[entry.outcome.callID] {
                 updateToolMessage(sessionID: sessionID, messageID: mid, content: entry.outcome.text)
                 attachToolResult(
@@ -1984,32 +1917,14 @@ class ChatService: ObservableObject {
             AgentMetricsLogger.shared.logToolCall(
                 turnID: turnID,
                 toolName: entry.call.name,
-                inputBytes: 0,
+                inputBytes: entry.reason == "tool_not_advertised" ? entry.call.arguments.utf8.count : 0,
                 outputBytes: entry.outcome.text.count,
                 durationMs: 0,
                 truncated: false,
                 isError: true,
-                suppressedReason: "duplicate_tool_call"
+                suppressedReason: entry.reason
             )
         }
-
-        // Split into a parallel lane (concurrency-safe) and a serial lane
-        // (must run one-at-a-time). Two reasons:
-        //   1. Approval-required tools (`git_commit`, `git_push`, `web_fetch`,
-        //      ...) await a single shared `WriteApprovalService.pending` slot.
-        //      Running them in parallel would let the second request overwrite
-        //      the first's `pending` while the first's continuation is still
-        //      suspended.
-        //   2. Mutating ops have order-dependent side effects (e.g.
-        //      create_branch → push → pr_create) that the LLM emits in
-        //      source order; preserving that order is the whole point of
-        //      issuing them as separate tool calls.
-        // `serializedToolNames` is used here because it covers both kinds.
-        // `mutatingToolNames` (a strict subset) is reserved for dedup history
-        // invalidation — `web_fetch` should NOT invalidate dedup since it
-        // doesn't change local state.
-        let parallelCalls = toExecute.filter { !Self.serializedToolNames.contains($0.name) }
-        let serialCalls = toExecute.filter { Self.serializedToolNames.contains($0.name) }
 
         let runOne: @Sendable (ToolInvocation) async -> ToolOutcome = { call in
             let argsData = call.arguments.data(using: .utf8) ?? Data()
@@ -2175,7 +2090,7 @@ class ChatService: ObservableObject {
             // then apply in original call order so history/logging stay
             // deterministic. The parallel lane has no mutating tools, so apply
             // order has no correctness effect.
-            let budgeted = Self.applyRoundReadBudget(readBuffer)
+            let budgeted = RoundReadBudget.apply(reads: readBuffer)
             let callOrder = Dictionary(
                 uniqueKeysWithValues: parallelCalls.enumerated().map { ($1.id, $0) }
             )
@@ -2322,159 +2237,8 @@ class ChatService: ObservableObject {
     /// re-sort the keys before making the signature. Internal metadata
     /// (`_turn_id` / `_target_ids`) is injected later by ChatService and isn't
     /// controlled by the LLM, so exclude it.
-    /// Tailored advice appended to a dedup error. Weak local models often re-issue
-    /// the identical call (e.g. measured: read_file without `offset` repeated 6–17x
-    /// while the model's own text said "I'll use offset"). A generic "refer to the
-    /// prior result" doesn't help a model that can't translate that intent into the
-    /// structured args, so for read_file we hand it a copy-pasteable `offset`/`limit`
-    /// example built from the actual path.
-    private func dedupGuidance(name: String, argumentsJSON: String) -> String {
-        if name == "read_file" {
-            let path = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)))
-                .flatMap { ($0 as? [String: Any])?["path"] as? String } ?? "<path>"
-            return "To read MORE of this file you MUST add `offset` (1-indexed start line) "
-                + "and `limit` (line count) to the arguments — the same args without `offset` "
-                + "always return the same chunk. Example: "
-                + "{\"path\":\"\(path)\",\"offset\":201,\"limit\":200}. "
-                + "The prior result's header shows which lines you already have."
-        }
-        return "Do NOT repeat — refer to the prior tool result above. "
-            + "If you need different information, change the arguments or pick a different tool."
-    }
-
     private func canonicalToolSignature(name: String, argumentsJSON: String) -> String {
-        let argsData = argumentsJSON.data(using: .utf8) ?? Data()
-        if var parsed = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] {
-            parsed.removeValue(forKey: "_turn_id")
-            parsed.removeValue(forKey: "_target_ids")
-            if let canon = try? JSONSerialization.data(withJSONObject: parsed, options: [.sortedKeys]),
-               let str = String(data: canon, encoding: .utf8) {
-                return "\(name)::\(str)"
-            }
-        }
-        return "\(name)::\(argumentsJSON)"
-    }
-
-    private struct ToolOutcome {
-        let callID: String
-        let text: String
-        let isError: Bool
-    }
-
-    /// Combined byte budget for `read_file` results landing in the SAME round.
-    /// A single read_file is already capped at 16KB, but several parallel reads
-    /// pile their bytes into one prefill and spike that round's TTFT. Kept above
-    /// one full 16KB read so a lone read is never trimmed — shrinking single
-    /// reads regressed badly in bench (the model can't reliably re-target on a
-    /// weak local model); this only flattens the concentration of a read burst.
-    private static let roundReadResultBudget = 24 * 1024
-
-    /// Smallest body a trimmed read is allowed to keep. Guarantees `trimReadResult`
-    /// always has room for its header + footer (so the result stays ≤ its
-    /// allocation) and that a trimmed read still carries useful content even in a
-    /// dense burst — at the cost of slightly overshooting the budget when many
-    /// large reads land at once (an acceptable trade vs. emitting useless stubs).
-    private static let minTrimmedReadBytes = 4 * 1024
-
-    /// Max-min fair trim of a round's successful `read_file` outcomes to
-    /// `roundReadResultBudget`: smallest results are kept whole and the largest
-    /// are head-truncated. Caller passes ONLY successful read_file outcomes.
-    /// No-op unless ≥2 of them combine past the budget, so the model's read
-    /// decisions and single reads are untouched — only a multi-read burst's
-    /// prefill spike is flattened. The trimmed text is brand-new this round, so
-    /// this never rewrites an existing message (the KV cache prefix stays intact).
-    private static func applyRoundReadBudget(_ reads: [ToolOutcome]) -> [ToolOutcome] {
-        let total = reads.reduce(0) { $0 + $1.text.utf8.count }
-        guard reads.count >= 2, total > roundReadResultBudget else { return reads }
-
-        var result = reads
-        var remaining = roundReadResultBudget
-        var left = reads.count
-        // Allocate to the smallest results first so they stay whole and the
-        // budget concentrates on trimming the large ones.
-        for idx in reads.indices.sorted(by: { reads[$0].text.utf8.count < reads[$1].text.utf8.count }) {
-            let size = reads[idx].text.utf8.count
-            let alloc = min(size, max(remaining / left, minTrimmedReadBytes))
-            if size > alloc {
-                result[idx] = ToolOutcome(
-                    callID: reads[idx].callID,
-                    text: trimReadResult(reads[idx].text, toBytes: alloc),
-                    isError: false
-                )
-            }
-            remaining -= alloc
-            left -= 1
-        }
-        return result
-    }
-
-    /// Parse a `read_file` slice header line like
-    /// `[read_file slice: lines 12–45 of 800 ...]` into (startLine, totalLines?).
-    private static func parseSliceHeader(_ line: String) -> (start: Int, total: Int?)? {
-        guard let lr = line.range(of: "lines ") else { return nil }
-        guard let start = Int(line[lr.upperBound...].prefix(while: \.isNumber)) else { return nil }
-        let total = line.range(of: " of ").flatMap {
-            Int(line[$0.upperBound...].prefix(while: \.isNumber))
-        }
-        return (start, total)
-    }
-
-    /// Head-truncate a `read_file` result to ~`maxBytes`, keeping whole lines and
-    /// re-emitting an ACCURATE slice header + a concrete next-offset hint. The
-    /// original chunk's "lines 1–X" header / trailing hint are dropped and
-    /// regenerated against the lines actually kept, so a follow-up offset/limit
-    /// read continues from the right line (not the pre-trim X). `maxBytes` is
-    /// guaranteed ≥ `minTrimmedReadBytes` by the caller, leaving room for the
-    /// header + footer.
-    private static func trimReadResult(_ text: String, toBytes maxBytes: Int) -> String {
-        if text.utf8.count <= maxBytes { return text }
-        var lines = text.components(separatedBy: "\n")
-        var start = 1
-        var total: Int?
-        if let first = lines.first, first.hasPrefix("[read_file slice:"),
-           let parsed = parseSliceHeader(first) {
-            start = parsed.start
-            total = parsed.total
-            lines.removeFirst()
-        }
-        // Drop the original chunk's trailing hint + blank lines so they aren't
-        // counted as body — otherwise endLine/nextOffset would run past the real
-        // last line and reintroduce the offset-skip the header fix prevents.
-        while let last = lines.last, last.isEmpty || last.hasPrefix("... (truncated") {
-            lines.removeLast()
-        }
-
-        let reserve = 280 // room for the regenerated header + footer
-        let bodyBudget = max(0, maxBytes - reserve)
-        var used = 0
-        var kept = 0
-        for line in lines {
-            let len = line.utf8.count + 1 // +1 for the newline
-            if kept > 0, used + len > bodyBudget { break }
-            used += len
-            kept += 1
-        }
-        var body = lines[0 ..< kept].joined(separator: "\n")
-        // A single pathological long line is kept (kept >= 1) even if it alone
-        // exceeds the budget; hard-cap it at a UTF-8 boundary so the result still
-        // honors maxBytes. offset/limit can't sub-line, so the model re-reads the
-        // same line next time (with a full 16KB budget it usually then fits).
-        var lineTruncated = false
-        if body.utf8.count > bodyBudget {
-            body = String(decoding: Array(body.utf8.prefix(bodyBudget)), as: UTF8.self)
-            lineTruncated = true
-        }
-        let endLine = start + kept - 1
-        // If the last kept line was cut mid-line, point back at it rather than the
-        // next line so its tail isn't skipped.
-        let nextOffset = lineTruncated ? endLine : endLine + 1
-        let totalDesc = total.map(String.init) ?? "?"
-        let truncNote = lineTruncated ? "; last line truncated" : ""
-        let header = "[read_file slice: lines \(start)–\(endLine) of \(totalDesc) "
-            + "(trimmed to fit this round's combined read_file budget\(truncNote))]\n"
-        let footer = "\n\n... (truncated for the round read budget. Continue with read_file "
-            + "offset/limit, e.g. {\"offset\":\(nextOffset),\"limit\":200}.)"
-        return header + body + footer
+        ToolCallPlanner.canonicalSignature(name: name, argumentsJSON: argumentsJSON)
     }
 
     // MARK: - Payload conversion
