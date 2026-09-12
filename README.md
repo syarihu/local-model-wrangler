@@ -129,31 +129,50 @@ Everything lives under `~/.local-model-wrangler/`:
 
 The project is organized into a modular, multi-target Swift Package Manager (SPM) architecture conforming to Swift 6 strict concurrency:
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        Executables                          │
-│   local-model-wrangler (macOS App)      lmw (Terminal CLI)  │
-└──────────────┬───────────────────────────────┬──────────────┘
-               │                               │
-┌──────────────▼──────────────┐                │
-│     Presentation Layer      │                │
-│   DesignSystem   AppState   │                │
-└──────────────┬──────────────┘                │
-               │                               │
-┌──────────────▼───────────────────────────────┤
-│                Domain Layer                  │
-│    ChatCore     ToolDomain     IndexDomain   │
-└──────────────┬───────────────────────────────┤
-               │                               │
-┌──────────────▼───────────────────────────────┤
-│            Infrastructure Layer              │
-│    Storage    ServerManagement    MCPClient  │
-└──────────────┬───────────────────────────────┘
-               │
-┌──────────────▼──────────────────────────────────────────────┐
-│                        Core Layer                           │
-│   Model   CommandSecurity   Utility   LMWProtocol (Wire)    │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Executable["Executables"]
+        App["local-model-wrangler (macOS App)"]
+        CLI["lmw (Terminal CLI)"]
+    end
+
+    subgraph Presentation["Presentation Layer"]
+        DesignSystem["DesignSystem"]
+        AppState["AppState"]
+    end
+
+    subgraph Domain["Domain Layer"]
+        ChatCore["ChatCore"]
+        ToolDomain["ToolDomain"]
+        IndexDomain["IndexDomain"]
+    end
+
+    subgraph Infrastructure["Infrastructure Layer"]
+        Storage["Storage"]
+        ServerManagement["ServerManagement"]
+        MCPClient["MCPClient"]
+    end
+
+    subgraph Core["Core Layer"]
+        Model["Model"]
+        CommandSecurity["CommandSecurity"]
+        Utility["Utility"]
+        Protocol["LMWProtocol (Wire)"]
+    end
+
+    App --> Presentation
+    App --> Domain
+    App --> Infrastructure
+    App --> Core
+    CLI --> Protocol
+
+    Presentation --> Domain
+    Presentation --> Core
+
+    Domain --> Infrastructure
+    Domain --> Core
+
+    Infrastructure --> Core
 ```
 
 ### Module Responsibilities

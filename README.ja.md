@@ -129,31 +129,50 @@ lmw run codex  [-- codex-args...]    # Codex も同様
 
 本プロジェクトは Swift 6 の Strict Concurrency に準拠した階層型マルチターゲット構成（Swift Package Manager）を採用しています。
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        実行可能バイナリ                      │
-│   local-model-wrangler (macOS アプリ)    lmw (CLI 端末)     │
-└──────────────┬───────────────────────────────┬──────────────┘
-               │                               │
-┌──────────────▼──────────────┐                │
-│       Presentation 層       │                │
-│   DesignSystem   AppState   │                │
-└──────────────┬──────────────┘                │
-               │                               │
-┌──────────────▼───────────────────────────────┤
-│                  Domain 層                   │
-│    ChatCore     ToolDomain     IndexDomain   │
-└──────────────┬───────────────────────────────┤
-               │                               │
-┌──────────────▼───────────────────────────────┤
-│              Infrastructure 層               │
-│    Storage    ServerManagement    MCPClient  │
-└──────────────┬───────────────────────────────┘
-               │
-┌──────────────▼──────────────────────────────────────────────┐
-│                         Core 層                             │
-│   Model   CommandSecurity   Utility   LMWProtocol (Wire)    │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Executable["実行可能バイナリ"]
+        App["local-model-wrangler (macOS アプリ)"]
+        CLI["lmw (CLI 端末)"]
+    end
+
+    subgraph Presentation["Presentation 層"]
+        DesignSystem["DesignSystem"]
+        AppState["AppState"]
+    end
+
+    subgraph Domain["Domain 層"]
+        ChatCore["ChatCore"]
+        ToolDomain["ToolDomain"]
+        IndexDomain["IndexDomain"]
+    end
+
+    subgraph Infrastructure["Infrastructure 層"]
+        Storage["Storage"]
+        ServerManagement["ServerManagement"]
+        MCPClient["MCPClient"]
+    end
+
+    subgraph Core["Core 層"]
+        Model["Model"]
+        CommandSecurity["CommandSecurity"]
+        Utility["Utility"]
+        Protocol["LMWProtocol (Wire)"]
+    end
+
+    App --> Presentation
+    App --> Domain
+    App --> Infrastructure
+    App --> Core
+    CLI --> Protocol
+
+    Presentation --> Domain
+    Presentation --> Core
+
+    Domain --> Infrastructure
+    Domain --> Core
+
+    Infrastructure --> Core
 ```
 
 ### ターゲットと責務一覧
