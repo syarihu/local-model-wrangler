@@ -14,22 +14,30 @@ public enum SemanticIndexError: LocalizedError, Equatable, Sendable {
     case httpError(Int)
     case serverError(statusCode: Int, message: String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback. Returning `nil` from the provider (for a
+    /// case with no catalog entry, e.g. the bare HTTP-status ones) falls through to
+    /// English.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (SemanticIndexError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
         case let .loadFailed(detail):
-            "Failed to load index: \(detail)"
+            return "Failed to load index: \(detail)"
         case let .saveFailed(detail):
-            "Failed to save index: \(detail)"
+            return "Failed to save index: \(detail)"
         case .benchRunning:
-            "Cannot start indexing while benchmark is running"
+            return "Cannot start indexing while benchmark is running"
         case .serverNotRunning:
-            "Semantic search server is not running"
+            return "Semantic search server is not running"
         case .embeddingsParseFailed:
-            "Failed to parse the embeddings response"
+            return "Failed to parse the embeddings response"
         case let .httpError(code):
-            "HTTP \(code)"
+            return "HTTP \(code)"
         case let .serverError(code, message):
-            message.isEmpty ? "HTTP \(code)" : "HTTP \(code)\(message)"
+            return message.isEmpty ? "HTTP \(code)" : "HTTP \(code)\(message)"
         }
     }
 }

@@ -10,7 +10,13 @@ public enum ExternalMCPError: LocalizedError, Equatable, Sendable {
     case idExists(String)
     case idReserved(String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (ExternalMCPError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
         case let .loadFailed(msg): return "Failed to load external MCP configuration: \(msg)"
         case let .saveFailed(msg): return "Failed to save external MCP configuration: \(msg)"

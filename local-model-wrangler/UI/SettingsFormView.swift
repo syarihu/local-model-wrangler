@@ -78,7 +78,7 @@ struct SettingsFormView: View {
                     .tag(key)
                     .contextMenu {
                         Button(L10n.commonDuplicate) {
-                            if let newID = configService.duplicateModel(id: key) {
+                            if let newID = configService.duplicateModel(id: key, nameFormatter: { L10n.modelDuplicateNameFormat($0) }) {
                                 selectedModelID = newID
                             } else {
                                 crudErrorMessage = configService.lastError ?? L10n.modelErrorDuplicateFailed
@@ -105,7 +105,7 @@ struct SettingsFormView: View {
 
                     Button {
                         guard let id = selectedModelID else { return }
-                        if let newID = configService.duplicateModel(id: id) {
+                        if let newID = configService.duplicateModel(id: id, nameFormatter: { L10n.modelDuplicateNameFormat($0) }) {
                             selectedModelID = newID
                         } else {
                             crudErrorMessage = configService.lastError ?? L10n.modelErrorDuplicateFailed

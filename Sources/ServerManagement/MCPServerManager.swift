@@ -8,7 +8,13 @@ public enum MCPServerStartError: LocalizedError, Equatable, Sendable {
     case uvNotFound(String)
     case startFailed(repoName: String, reason: String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (MCPServerStartError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
         case .cannotStart:
             return "Cannot start MCP server"

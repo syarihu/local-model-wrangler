@@ -32,7 +32,13 @@ public final class LoopbackCallbackServer: @unchecked Sendable {
         case timedOut
         case listenerFailed(String)
 
+        /// Localization hook. The app target installs an `L10n`-backed renderer at
+        /// launch; this module can't reach the app's string catalog, so it ships the
+        /// English text below as the fallback.
+        public nonisolated(unsafe) static var messageProvider: (@Sendable (CallbackError) -> String?)?
+
         public var errorDescription: String? {
+            if let localized = Self.messageProvider?(self) { return localized }
             switch self {
             case .timedOut: return "OAuth callback timed out"
             case let .listenerFailed(msg): return "OAuth callback listener failed: \(msg)"

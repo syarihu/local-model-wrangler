@@ -7,12 +7,18 @@ public enum ExplorationTargetError: LocalizedError, Equatable, Sendable {
     case loadFailed(String)
     case saveFailed(String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (ExplorationTargetError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
         case let .loadFailed(detail):
-            "Failed to load exploration targets: \(detail)"
+            return "Failed to load exploration targets: \(detail)"
         case let .saveFailed(detail):
-            "Failed to save exploration targets: \(detail)"
+            return "Failed to save exploration targets: \(detail)"
         }
     }
 }

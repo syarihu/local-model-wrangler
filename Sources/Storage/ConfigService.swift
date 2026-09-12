@@ -9,12 +9,19 @@ public enum ConfigError: LocalizedError, Equatable, Sendable {
     case modelAlreadyExists(String)
     case modelNotFound(String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback. Returning `nil` from the provider (for a
+    /// case with no catalog entry) also falls through to English.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (ConfigError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
-        case let .loadFailed(msg): "Failed to load models.yaml: \(msg)"
-        case let .saveFailed(msg): "Failed to save models.yaml: \(msg)"
-        case let .modelAlreadyExists(id): "Model '\(id)' already exists"
-        case let .modelNotFound(id): "Model '\(id)' not found"
+        case let .loadFailed(msg): return "Failed to load models.yaml: \(msg)"
+        case let .saveFailed(msg): return "Failed to save models.yaml: \(msg)"
+        case let .modelAlreadyExists(id): return "Model '\(id)' already exists"
+        case let .modelNotFound(id): return "Model '\(id)' not found"
         }
     }
 }

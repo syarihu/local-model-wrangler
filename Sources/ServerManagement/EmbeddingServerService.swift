@@ -20,12 +20,18 @@ public enum EmbeddingServerStartError: LocalizedError, Equatable, Sendable {
     case healthcheckTimeout(Int)
     case startFailed(String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (EmbeddingServerStartError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
-        case .binaryMissing: "Embedding binary is missing"
-        case .exitedImmediately: "Server process exited immediately after launch"
-        case let .healthcheckTimeout(sec): "Server failed to respond to health checks within \(sec) seconds"
-        case let .startFailed(msg): "Failed to start server: \(msg)"
+        case .binaryMissing: return "Embedding binary is missing"
+        case .exitedImmediately: return "Server process exited immediately after launch"
+        case let .healthcheckTimeout(sec): return "Server failed to respond to health checks within \(sec) seconds"
+        case let .startFailed(msg): return "Failed to start server: \(msg)"
         }
     }
 }

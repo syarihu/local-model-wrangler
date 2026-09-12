@@ -98,7 +98,13 @@ public final class MCPOAuthService: ObservableObject {
         case tokenExchangeFailed(String)
         case noToken
 
+        /// Localization hook. The app target installs an `L10n`-backed renderer at
+        /// launch; this module can't reach the app's string catalog, so it ships the
+        /// English text below as the fallback.
+        public nonisolated(unsafe) static var messageProvider: (@Sendable (OAuthError) -> String?)?
+
         public var errorDescription: String? {
+            if let localized = Self.messageProvider?(self) { return localized }
             switch self {
             case .discoveryFailed: return "OAuth authorization server discovery failed"
             case let .registrationFailed(m): return "OAuth client registration failed: \(m)"
@@ -108,6 +114,34 @@ public final class MCPOAuthService: ObservableObject {
             case .noToken: return "No OAuth access token was returned"
             }
         }
+    }
+
+    /// The "why" strings stuffed into an `OAuthError`'s associated value. They are
+    /// modeled as cases rather than literals so they can be localized the same way
+    /// the error itself is — see `detailProvider` / `detailText(_:)`.
+    public enum OAuthErrorDetail: Sendable, Equatable {
+        case noRegistrationEndpoint
+        case missingCode
+        case invalidRegistrationEndpoint
+        case invalidTokenEndpoint
+
+        /// Fallback used when no provider is installed.
+        var englishDescription: String {
+            switch self {
+            case .noRegistrationEndpoint: return "No registration endpoint found"
+            case .missingCode: return "Missing authorization code"
+            case .invalidRegistrationEndpoint: return "Invalid registration endpoint URL"
+            case .invalidTokenEndpoint: return "Invalid token endpoint URL"
+            }
+        }
+    }
+
+    /// Localization hook for `OAuthErrorDetail`. Installed by the app target at
+    /// launch, same as `OAuthError.messageProvider`.
+    public nonisolated(unsafe) static var detailProvider: (@Sendable (OAuthErrorDetail) -> String?)?
+
+    static func detailText(_ detail: OAuthErrorDetail) -> String {
+        detailProvider?(detail) ?? detail.englishDescription
     }
 
     public init() {}
@@ -263,7 +297,7 @@ public final class MCPOAuthService: ObservableObject {
         var clientSecret: String?
         if clientID.isEmpty {
             guard let registrationEndpoint = endpoints.registrationEndpoint else {
-                throw OAuthError.registrationFailed("No registration endpoint found")
+                throw OAuthError.registrationFailed(Self.detailText(.noRegistrationEndpoint))
             }
             let reg = try await registerClient(registrationEndpoint: registrationEndpoint, redirectURI: redirectURI)
             clientID = reg.clientID
@@ -307,7 +341,7 @@ public final class MCPOAuthService: ObservableObject {
             throw OAuthError.authorizationDenied(params["error_description"] ?? err)
         }
         guard params["state"] == state else { throw OAuthError.stateMismatch }
-        guard let code = params["code"] else { throw OAuthError.authorizationDenied("Missing authorization code") }
+        guard let code = params["code"] else { throw OAuthError.authorizationDenied(Self.detailText(.missingCode)) }
 
         var tokens = try await exchangeCode(
             code: code,
@@ -388,7 +422,7 @@ public final class MCPOAuthService: ObservableObject {
 
     private func registerClient(registrationEndpoint: String, redirectURI: String) async throws -> (clientID: String, clientSecret: String?) {
         guard let url = URL(string: registrationEndpoint) else {
-            throw OAuthError.registrationFailed("Invalid registration endpoint URL")
+            throw OAuthError.registrationFailed(Self.detailText(.invalidRegistrationEndpoint))
         }
         let body: [String: Any] = [
             "client_name": Self.clientName,
@@ -491,7 +525,7 @@ public final class MCPOAuthService: ObservableObject {
     // MARK: - HTTP helpers
 
     private func postForm(_ endpoint: String, form: [String: String]) async throws -> [String: Any] {
-        guard let url = URL(string: endpoint) else { throw OAuthError.tokenExchangeFailed("Invalid token endpoint URL") }
+        guard let url = URL(string: endpoint) else { throw OAuthError.tokenExchangeFailed(Self.detailText(.invalidTokenEndpoint)) }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")

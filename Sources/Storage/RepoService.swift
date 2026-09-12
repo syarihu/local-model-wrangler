@@ -11,14 +11,18 @@ public enum RepoError: LocalizedError, Equatable, Sendable {
     case buildFailedExit(Int32)
     case buildFailed(String)
 
+    /// Localization hook. See `ConfigError.messageProvider`.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (RepoError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
-        case let .loadFailed(msg): "Failed to load repos.yaml: \(msg)"
-        case let .saveFailed(msg): "Failed to save repos.yaml: \(msg)"
-        case let .cloneFailed(msg): "Failed to clone repository: \(msg)"
-        case let .pullFailed(msg): "Failed to pull repository: \(msg)"
-        case let .buildFailedExit(code): "Build failed with exit code \(code)"
-        case let .buildFailed(msg): "Build failed: \(msg)"
+        case let .loadFailed(msg): return "Failed to load repos.yaml: \(msg)"
+        case let .saveFailed(msg): return "Failed to save repos.yaml: \(msg)"
+        case let .cloneFailed(msg): return "Failed to clone repository: \(msg)"
+        case let .pullFailed(msg): return "Failed to pull repository: \(msg)"
+        case let .buildFailedExit(code): return "Build failed with exit code \(code)"
+        case let .buildFailed(msg): return "Build failed: \(msg)"
         }
     }
 }

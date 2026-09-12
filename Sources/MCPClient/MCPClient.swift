@@ -19,7 +19,15 @@ public enum MCPError: Error, LocalizedError, Sendable, Equatable {
     case noConnection(toolName: String)
     case invalidServerURL(String)
 
+    /// Localization hook for `errorDescription` only. The app target installs an
+    /// `L10n`-backed renderer at launch; this module can't reach the app's string
+    /// catalog, so it ships the English text below as the fallback.
+    /// `llmDescription` deliberately stays English — see its doc comment.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (MCPError) -> String?)?
+
+    /// User-facing text, localized like any other UI string.
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
         case .invalidResponse: return "Malformed MCP response"
         case .noResponse: return "Empty MCP response (timed out)"
@@ -39,6 +47,9 @@ public enum MCPError: Error, LocalizedError, Sendable, Equatable {
         }
     }
 
+    /// Text for a failed tool call, which is handed to the model as the tool
+    /// result. Deliberately **not** localized: the prompt must not change with the
+    /// UI language (see CLAUDE.md on keeping prompt bytes stable).
     public var llmDescription: String {
         switch self {
         case .invalidResponse: return "Malformed MCP response"

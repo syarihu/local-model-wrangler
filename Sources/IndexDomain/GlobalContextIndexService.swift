@@ -10,18 +10,24 @@ public enum GlobalContextIndexError: LocalizedError, Equatable, Sendable {
     case embeddingsParseFailed
     case httpError(Int)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (GlobalContextIndexError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
         case let .loadFailed(detail):
-            "Failed to load global context index: \(detail)"
+            return "Failed to load global context index: \(detail)"
         case let .saveFailed(detail):
-            "Failed to save global context index: \(detail)"
+            return "Failed to save global context index: \(detail)"
         case .serverNotRunning:
-            "Semantic search server is not running"
+            return "Semantic search server is not running"
         case .embeddingsParseFailed:
-            "Failed to parse the embeddings response"
+            return "Failed to parse the embeddings response"
         case let .httpError(code):
-            "HTTP \(code)"
+            return "HTTP \(code)"
         }
     }
 }

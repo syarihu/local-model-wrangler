@@ -10,13 +10,19 @@ public enum AppSettingsError: LocalizedError, Equatable, Sendable {
     case benchSlugParseFailed
     case benchSlugWriteFailed(String)
 
+    /// Localization hook. The app target installs an `L10n`-backed renderer at
+    /// launch; this module can't reach the app's string catalog, so it ships the
+    /// English text below as the fallback.
+    public nonisolated(unsafe) static var messageProvider: (@Sendable (AppSettingsError) -> String?)?
+
     public var errorDescription: String? {
+        if let localized = Self.messageProvider?(self) { return localized }
         switch self {
-        case let .loadFailed(detail): "Failed to load settings: \(detail)"
-        case let .saveFailed(detail): "Failed to save settings: \(detail)"
-        case .benchSlugReadFailed: "Failed to read bench slug from settings"
-        case .benchSlugParseFailed: "Failed to parse bench slug from settings"
-        case let .benchSlugWriteFailed(detail): "Failed to write bench slug to settings: \(detail)"
+        case let .loadFailed(detail): return "Failed to load settings: \(detail)"
+        case let .saveFailed(detail): return "Failed to save settings: \(detail)"
+        case .benchSlugReadFailed: return "Failed to read bench slug from settings"
+        case .benchSlugParseFailed: return "Failed to parse bench slug from settings"
+        case let .benchSlugWriteFailed(detail): return "Failed to write bench slug to settings: \(detail)"
         }
     }
 }
