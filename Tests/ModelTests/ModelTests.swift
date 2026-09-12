@@ -27,6 +27,112 @@ struct ModelTests {
         #expect(decoded.statusBarDisplayMode == defaults.statusBarDisplayMode)
     }
 
+    @Test("AppSettings decode keeps unrelated fields when one field is invalid")
+    func appSettingsDecodeIsFieldLocalized() throws {
+        // `embedding_model_variant` holds an unknown enum value and
+        // `max_tool_rounds` holds a type mismatch-free valid value. The invalid
+        // field must fall back on its own without dragging the rest to default.
+        let json = """
+        {
+          "embedding_model_variant": "NOT_A_REAL_VARIANT",
+          "max_tool_rounds": 50,
+          "base_directory": "/tmp/custom",
+          "enable_code_auto_rag": false
+        }
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        #expect(decoded.embeddingModelVariant == .q4kM)
+        #expect(decoded.maxToolRounds == 50)
+        #expect(decoded.baseDirectory == "/tmp/custom")
+        #expect(decoded.enableCodeAutoRAG == false)
+
+        // A type mismatch (string where Int is expected) is equally contained.
+        let mismatch = """
+        {
+          "max_tool_rounds": "not-a-number",
+          "base_directory": "/tmp/custom"
+        }
+        """
+        let decodedMismatch = try JSONDecoder().decode(AppSettings.self, from: Data(mismatch.utf8))
+        #expect(decodedMismatch.maxToolRounds == AppSettings.defaultMaxToolRounds)
+        #expect(decodedMismatch.baseDirectory == "/tmp/custom")
+    }
+
+    @Test("AppSettings decode clamps run_command knobs into range")
+    func appSettingsDecodeClampsRunCommandKnobs() throws {
+        let json = """
+        {
+          "run_command_tail_lines": -5,
+          "run_command_error_line_cap": 9999,
+          "run_command_log_retention_days": 99999
+        }
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        #expect(decoded.runCommandTailLines == 0)
+        #expect(decoded.runCommandErrorLineCap == 100)
+        #expect(decoded.runCommandLogRetentionDays == 365)
+
+        let upper = """
+        {
+          "run_command_tail_lines": 9999,
+          "run_command_error_line_cap": -1,
+          "run_command_log_retention_days": -30
+        }
+        """
+        let decodedUpper = try JSONDecoder().decode(AppSettings.self, from: Data(upper.utf8))
+        #expect(decodedUpper.runCommandTailLines == 500)
+        #expect(decodedUpper.runCommandErrorLineCap == 0)
+        #expect(decodedUpper.runCommandLogRetentionDays == 0)
+    }
+
+    @Test("AppSettings decode normalizes empty strings to nil")
+    func appSettingsDecodeNormalizesEmptyStrings() throws {
+        let json = """
+        {
+          "bench_slug": "",
+          "auxiliary_last_start_failure_reason": ""
+        }
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        #expect(decoded.benchSlug == nil)
+        #expect(decoded.auxiliaryLastStartFailureReason == nil)
+
+        let nonEmpty = """
+        {
+          "bench_slug": "bench-medium",
+          "auxiliary_last_start_failure_reason": "boom"
+        }
+        """
+        let decodedNonEmpty = try JSONDecoder().decode(AppSettings.self, from: Data(nonEmpty.utf8))
+        #expect(decodedNonEmpty.benchSlug == "bench-medium")
+        #expect(decodedNonEmpty.auxiliaryLastStartFailureReason == "boom")
+    }
+
+    @Test("AppSettings decode validates web_search_model")
+    func appSettingsDecodeValidatesWebSearchModel() throws {
+        for invalid in ["../evil", "foo/bar", "", "   ", "model?x=1", String(repeating: "a", count: 65)] {
+            let data = try JSONEncoder().encode(["web_search_model": invalid])
+            let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+            #expect(decoded.webSearchModel == AppSettings.defaultWebSearchModel)
+        }
+
+        let validData = try JSONEncoder().encode(["web_search_model": "  gemini-2.5-pro  "])
+        let decodedValid = try JSONDecoder().decode(AppSettings.self, from: validData)
+        #expect(decodedValid.webSearchModel == "gemini-2.5-pro")
+    }
+
+    @Test("AppSettings.isValidWebSearchModelName accepts and rejects the expected shapes")
+    func appSettingsIsValidWebSearchModelName() {
+        #expect(AppSettings.isValidWebSearchModelName("gemini-2.5-flash"))
+        #expect(AppSettings.isValidWebSearchModelName("model_name.v1"))
+        #expect(!AppSettings.isValidWebSearchModelName(""))
+        #expect(!AppSettings.isValidWebSearchModelName("   "))
+        #expect(!AppSettings.isValidWebSearchModelName("../evil"))
+        #expect(!AppSettings.isValidWebSearchModelName("a/b"))
+        #expect(!AppSettings.isValidWebSearchModelName("a#b"))
+        #expect(!AppSettings.isValidWebSearchModelName(String(repeating: "a", count: 65)))
+    }
+
     @Test("SessionMode ranking and comparability")
     func sessionModeRanking() {
         #expect(SessionMode.explore < SessionMode.edit)

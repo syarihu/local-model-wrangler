@@ -233,12 +233,11 @@ enum BuiltinWebSearchTool: BuiltinTool {
     /// "real Gemini model names are under 50 chars even including `-preview-DDDDDD`".
     /// The same check is shared across three places — `endpoint(for:)` runtime,
     /// `AppSettings` decode, and `GeneralSettingsView` save — to reject invalid
-    /// values before they load into memory.
+    /// values before they load into memory. The implementation lives in
+    /// `AppSettings` (the `Model` module) because the decoder there needs it and
+    /// cannot reach this target; this is a thin delegation so the rule is defined once.
     static func isValidModelName(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed.count > 64 { return false }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
-        return !trimmed.unicodeScalars.contains(where: { !allowed.contains($0) })
+        AppSettings.isValidWebSearchModelName(raw)
     }
 
     /// Build the endpoint URL with the Gemini API model ID embedded in the path.

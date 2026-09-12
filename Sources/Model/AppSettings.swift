@@ -150,6 +150,24 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public static let defaultModelListSortOrder: ModelListSortOrder = .configOrder
     public static let defaultAppLanguage: AppLanguage = .system
 
+    /// Characters allowed in a web-search model ID: alphanumerics + hyphen + period +
+    /// underscore. All current Gemini model names (`gemini-2.5-flash` etc.) fit in
+    /// this set. Rejecting `/` `?` `#` `@` etc. prevents typo / attack inputs of the
+    /// "swap the whole path to hit a different API" kind. Empty / whitespace-only is
+    /// invalid. The 64-char length cap leaves headroom over the observation that
+    /// "real Gemini model names are under 50 chars even including `-preview-DDDDDD`".
+    /// The same check is shared across three places — `BuiltinWebSearchTool`'s
+    /// runtime endpoint build, `AppSettings` decode, and `GeneralSettingsView` save —
+    /// to reject invalid values before they load into memory. It lives here (in the
+    /// `Model` module) because the decoder below needs it and cannot reach the app
+    /// target; `BuiltinWebSearchTool.isValidModelName` delegates to this.
+    public static func isValidWebSearchModelName(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.count > 64 { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
+        return !trimmed.unicodeScalars.contains(where: { !allowed.contains($0) })
+    }
+
     public static var `default`: AppSettings {
         AppSettings(
             baseDirectory: defaultBaseDirectory,
@@ -255,29 +273,78 @@ public struct AppSettings: Codable, Sendable, Equatable {
     }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        baseDirectory = try container.decodeIfPresent(String.self, forKey: .baseDirectory) ?? Self.defaultBaseDirectory
-        uvPath = try container.decodeIfPresent(String.self, forKey: .uvPath) ?? Self.defaultUvPath
-        mlxVenvPath = try container.decodeIfPresent(String.self, forKey: .mlxVenvPath) ?? Self.defaultMlxVenvPath
-        statusBarDisplayMode = try container.decodeIfPresent(StatusBarDisplayMode.self, forKey: .statusBarDisplayMode) ?? .iconOnly
-        semanticSearchState = try container.decodeIfPresent(SemanticSearchState.self, forKey: .semanticSearchState) ?? .undecided
-        embeddingModelVariant = try container.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant) ?? .q4kM
-        maxToolRounds = try container.decodeIfPresent(Int.self, forKey: .maxToolRounds) ?? Self.defaultMaxToolRounds
-        enableCodeAutoRAG = try container.decodeIfPresent(Bool.self, forKey: .enableCodeAutoRAG) ?? Self.defaultEnableCodeAutoRAG
-        toolBenchmarkMode = try container.decodeIfPresent(ToolBenchmarkMode.self, forKey: .toolBenchmarkMode) ?? Self.defaultToolBenchmarkMode
-        defaultSessionMode = try container.decodeIfPresent(SessionMode.self, forKey: .defaultSessionMode) ?? Self.defaultDefaultSessionMode
-        webSearchMaxCallsPerSession = try container.decodeIfPresent(Int.self, forKey: .webSearchMaxCallsPerSession) ?? Self.defaultWebSearchMaxCallsPerSession
-        webSearchModel = try container.decodeIfPresent(String.self, forKey: .webSearchModel) ?? Self.defaultWebSearchModel
-        webFetchAllowUnsandboxed = try container.decodeIfPresent(Bool.self, forKey: .webFetchAllowUnsandboxed) ?? Self.defaultWebFetchAllowUnsandboxed
-        benchSlug = try container.decodeIfPresent(String.self, forKey: .benchSlug)
-        auxiliaryLLMState = try container.decodeIfPresent(AuxiliaryLLMState.self, forKey: .auxiliaryLLMState) ?? Self.defaultAuxiliaryLLMState
-        auxiliaryModelVariant = try container.decodeIfPresent(AuxiliaryModelVariant.self, forKey: .auxiliaryModelVariant) ?? Self.defaultAuxiliaryModelVariant
-        auxiliaryLastStartFailureReason = try container.decodeIfPresent(String.self, forKey: .auxiliaryLastStartFailureReason)
-        auxiliaryStartBackoffUntil = try container.decodeIfPresent(Date.self, forKey: .auxiliaryStartBackoffUntil)
-        runCommandTailLines = try container.decodeIfPresent(Int.self, forKey: .runCommandTailLines) ?? Self.defaultRunCommandTailLines
-        runCommandErrorLineCap = try container.decodeIfPresent(Int.self, forKey: .runCommandErrorLineCap) ?? Self.defaultRunCommandErrorLineCap
-        runCommandLogRetentionDays = try container.decodeIfPresent(Int.self, forKey: .runCommandLogRetentionDays) ?? Self.defaultRunCommandLogRetentionDays
-        modelListSortOrder = try container.decodeIfPresent(ModelListSortOrder.self, forKey: .modelListSortOrder) ?? Self.defaultModelListSortOrder
-        appLanguage = try container.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? Self.defaultAppLanguage
+        // Read every field as `decodeIfPresent ?? default`. Previously, if even one
+        // field failed, `init(from:)` threw and `AppSettingsService.load` rolled the
+        // whole thing back with `settings = .default`. For example, opening an old
+        // YAML after a new enum value was added would fail on `embeddingModelVariant`
+        // → everything including `maxToolRounds: 50` reverts to default. Make each
+        // field fall back to its own default instead, so unrelated settings aren't
+        // wiped as collateral damage.
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseDirectory = (try? c.decodeIfPresent(String.self, forKey: .baseDirectory))
+            .flatMap { $0 } ?? Self.defaultBaseDirectory
+        uvPath = (try? c.decodeIfPresent(String.self, forKey: .uvPath))
+            .flatMap { $0 } ?? Self.defaultUvPath
+        mlxVenvPath = (try? c.decodeIfPresent(String.self, forKey: .mlxVenvPath))
+            .flatMap { $0 } ?? Self.defaultMlxVenvPath
+        statusBarDisplayMode = (try? c.decodeIfPresent(StatusBarDisplayMode.self, forKey: .statusBarDisplayMode))
+            .flatMap { $0 } ?? .iconOnly
+        semanticSearchState = (try? c.decodeIfPresent(SemanticSearchState.self, forKey: .semanticSearchState))
+            .flatMap { $0 } ?? .undecided
+        embeddingModelVariant = (try? c.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant))
+            .flatMap { $0 } ?? .q4kM
+        maxToolRounds = (try? c.decodeIfPresent(Int.self, forKey: .maxToolRounds))
+            .flatMap { $0 } ?? Self.defaultMaxToolRounds
+        enableCodeAutoRAG = (try? c.decodeIfPresent(Bool.self, forKey: .enableCodeAutoRAG))
+            .flatMap { $0 } ?? Self.defaultEnableCodeAutoRAG
+        toolBenchmarkMode = (try? c.decodeIfPresent(ToolBenchmarkMode.self, forKey: .toolBenchmarkMode))
+            .flatMap { $0 } ?? Self.defaultToolBenchmarkMode
+        defaultSessionMode = (try? c.decodeIfPresent(SessionMode.self, forKey: .defaultSessionMode))
+            .flatMap { $0 } ?? Self.defaultDefaultSessionMode
+        webSearchMaxCallsPerSession = (try? c.decodeIfPresent(Int.self, forKey: .webSearchMaxCallsPerSession))
+            .flatMap { $0 } ?? Self.defaultWebSearchMaxCallsPerSession
+        // Reject not only empty / whitespace-only but also path-injection candidate
+        // characters at decode time, falling back to default. Sharing the same check
+        // as `BuiltinWebSearchTool.isValidModelName`'s runtime validation keeps
+        // invalid values from ever loading into memory.
+        let rawWebSearchModel = (try? c.decodeIfPresent(String.self, forKey: .webSearchModel))
+            .flatMap { $0 }?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let candidate = rawWebSearchModel, Self.isValidWebSearchModelName(candidate) {
+            webSearchModel = candidate
+        } else {
+            webSearchModel = Self.defaultWebSearchModel
+        }
+        webFetchAllowUnsandboxed = (try? c.decodeIfPresent(Bool.self, forKey: .webFetchAllowUnsandboxed))
+            .flatMap { $0 } ?? Self.defaultWebFetchAllowUnsandboxed
+        // Normalize empty string to nil (rescue for an empty string written in settings.yaml).
+        let rawSlug = (try? c.decodeIfPresent(String.self, forKey: .benchSlug))
+            .flatMap { $0 }
+        benchSlug = (rawSlug?.isEmpty ?? true) ? nil : rawSlug
+        auxiliaryLLMState = (try? c.decodeIfPresent(AuxiliaryLLMState.self, forKey: .auxiliaryLLMState))
+            .flatMap { $0 } ?? Self.defaultAuxiliaryLLMState
+        auxiliaryModelVariant = (try? c.decodeIfPresent(AuxiliaryModelVariant.self, forKey: .auxiliaryModelVariant))
+            .flatMap { $0 } ?? Self.defaultAuxiliaryModelVariant
+        let rawFailureReason = (try? c.decodeIfPresent(String.self, forKey: .auxiliaryLastStartFailureReason))
+            .flatMap { $0 }
+        auxiliaryLastStartFailureReason = (rawFailureReason?.isEmpty ?? true) ? nil : rawFailureReason
+        auxiliaryStartBackoffUntil = (try? c.decodeIfPresent(Date.self, forKey: .auxiliaryStartBackoffUntil))
+            .flatMap { $0 }
+        // run_command output tuning knobs. Clamp runaway values (negative / 0 /
+        // excessive) into a sane range so the labeled result can't become empty or
+        // exceed the outer 16KB cap.
+        let rawTailLines = (try? c.decodeIfPresent(Int.self, forKey: .runCommandTailLines))
+            .flatMap { $0 } ?? Self.defaultRunCommandTailLines
+        runCommandTailLines = min(max(rawTailLines, 0), 500)
+        let rawErrorLineCap = (try? c.decodeIfPresent(Int.self, forKey: .runCommandErrorLineCap))
+            .flatMap { $0 } ?? Self.defaultRunCommandErrorLineCap
+        runCommandErrorLineCap = min(max(rawErrorLineCap, 0), 100)
+        let rawRetentionDays = (try? c.decodeIfPresent(Int.self, forKey: .runCommandLogRetentionDays))
+            .flatMap { $0 } ?? Self.defaultRunCommandLogRetentionDays
+        runCommandLogRetentionDays = min(max(rawRetentionDays, 0), 365)
+        modelListSortOrder = (try? c.decodeIfPresent(ModelListSortOrder.self, forKey: .modelListSortOrder))
+            .flatMap { $0 } ?? Self.defaultModelListSortOrder
+        appLanguage = (try? c.decodeIfPresent(AppLanguage.self, forKey: .appLanguage))
+            .flatMap { $0 } ?? Self.defaultAppLanguage
     }
 }
