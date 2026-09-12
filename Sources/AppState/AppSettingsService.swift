@@ -1,23 +1,54 @@
 import Foundation
 import Model
+import Utility
 import Yams
 
-@MainActor
-class AppSettingsService: ObservableObject, AppSettingsProviding {
-    static let shared = AppSettingsService()
+public enum AppSettingsError: LocalizedError, Equatable, Sendable {
+    case loadFailed(String)
+    case saveFailed(String)
+    case benchSlugReadFailed
+    case benchSlugParseFailed
+    case benchSlugWriteFailed(String)
 
-    @Published var settings: AppSettings = .default
-    @Published var lastError: String?
+    public var errorDescription: String? {
+        switch self {
+        case let .loadFailed(detail): "Failed to load settings: \(detail)"
+        case let .saveFailed(detail): "Failed to save settings: \(detail)"
+        case .benchSlugReadFailed: "Failed to read bench slug from settings"
+        case .benchSlugParseFailed: "Failed to parse bench slug from settings"
+        case let .benchSlugWriteFailed(detail): "Failed to write bench slug to settings: \(detail)"
+        }
+    }
+}
+
+@MainActor
+public final class AppSettingsService: ObservableObject, AppSettingsProviding {
+    public static var shared: AppSettingsService {
+        get {
+            if let instance = _shared { return instance }
+            let instance = AppSettingsService()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: AppSettingsService?
+
+    @Published public var settings: AppSettings = .default
+    @Published public var lastError: String?
 
     /// The `appLanguage` that was in effect when this process launched. The running
     /// process's bundle localization is fixed at launch, so comparing the current
     /// selection against this tells the UI whether a restart is needed to apply a
     /// language change. Set once during init.
-    private(set) var launchAppLanguage: AppLanguage = .system
+    public private(set) var launchAppLanguage: AppLanguage = .system
 
     private let fm = FileManager.default
 
-    init() {
+    public init() {
         loadOrCreate()
         launchAppLanguage = settings.appLanguage
     }
@@ -27,7 +58,7 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
     /// this does not change the current session's language — it takes effect on the
     /// next restart. Call at startup (to keep `UserDefaults` in sync with the persisted
     /// setting, e.g. after an out-of-band `yq` edit) and right after saving a change.
-    func applyAppLanguageToUserDefaults() {
+    public func applyAppLanguageToUserDefaults() {
         let defaults = UserDefaults.standard
         if let value = settings.appLanguage.appleLanguagesValue {
             defaults.set(value, forKey: "AppleLanguages")
@@ -36,47 +67,41 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
         }
     }
 
-    var baseDirectoryURL: URL {
+    public var baseDirectoryURL: URL {
         PathResolver.baseDirectoryURL(for: settings)
     }
 
-    var configDirectoryURL: URL {
+    public var configDirectoryURL: URL {
         PathResolver.configDirectoryURL(for: settings)
     }
 
-    var reposDirectoryURL: URL {
+    public var reposDirectoryURL: URL {
         PathResolver.reposDirectoryURL(for: settings)
     }
 
-    var modelsDirectoryURL: URL {
+    public var modelsDirectoryURL: URL {
         PathResolver.modelsDirectoryURL(for: settings)
     }
 
-    var modelsConfigURL: URL {
+    public var modelsConfigURL: URL {
         PathResolver.modelsConfigURL(for: settings)
     }
 
-    var reposConfigURL: URL {
+    public var reposConfigURL: URL {
         PathResolver.reposConfigURL(for: settings)
     }
 
-    var explorationTargetsConfigURL: URL {
+    public var explorationTargetsConfigURL: URL {
         PathResolver.explorationTargetsConfigURL(for: settings)
     }
 
-    var externalMCPConfigURL: URL {
+    public var externalMCPConfigURL: URL {
         PathResolver.externalMCPConfigURL(for: settings)
     }
 
     // MARK: - Directory Setup
 
-    func ensureDirectoryStructure() {
-        // settings.yaml is written to a fixed location
-        // (`~/.local-model-wrangler/config/settings.yaml`), so always create its
-        // parent directory too. A guard so that even if the user changes
-        // base_directory, save()'s write doesn't fail because the destination
-        // doesn't exist. Idempotent: if settings.baseDirectory is still default it
-        // just duplicates the same URL.
+    public func ensureDirectoryStructure() {
         let dirs = [
             baseDirectoryURL,
             configDirectoryURL,
@@ -106,16 +131,8 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
         PathResolver.settingsURL(for: .default)
     }
 
-    /// Reload `settings.yaml` and update only `benchSlug`. The benchmark slug has a
-    /// "switch without restarting the app" requirement (restarting also restarts
-    /// llama-server, wiping the KV cache and making warmup meaningless), so this is
-    /// designed to "touch no fields other than `benchSlug`," assuming it's called
-    /// every round from `AgentMetricsLogger.logStreamRound`. If you later want to
-    /// reflect another field (e.g. `toolBenchmarkMode`) at runtime, add it
-    /// individually with the same pattern. On failure (no file / parse error) it's
-    /// silently a no-op — in normal operation `benchSlug` isn't touched, so reading
-    /// every time doesn't pollute logs.
-    func reloadBenchSlugFromDisk() {
+    /// Reload `settings.yaml` and update only `benchSlug`.
+    public func reloadBenchSlugFromDisk() {
         let url = settingsFileURL
         guard fm.fileExists(atPath: url.path),
               let content = try? String(contentsOf: url, encoding: .utf8),
@@ -127,15 +144,7 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
     }
 
     /// Re-read only the `run_command` output-tuning knobs
-    /// (`run_command_tail_lines` / `run_command_error_line_cap` /
-    /// `run_command_log_retention_days`) from disk and reflect them in memory. A
-    /// dedicated flow so that A/B-ing the thresholds with `yq` during a bench takes
-    /// effect from the next run_command **without restarting the app
-    /// (= llama-server)**. Like `reloadBenchSlugFromDisk`, it touches no other
-    /// fields and is a silent no-op on failure (no file / parse error).
-    /// `run_command` isn't a high-frequency tool, so a per-call disk read is light
-    /// enough.
-    func reloadRunCommandCapsFromDisk() {
+    public func reloadRunCommandCapsFromDisk() {
         let url = settingsFileURL
         guard fm.fileExists(atPath: url.path),
               let content = try? String(contentsOf: url, encoding: .utf8),
@@ -152,48 +161,26 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
         }
     }
 
-    /// Write only `bench_slug` to `settings.yaml`. Re-encoding all fields via
-    /// `save()` can quietly revert other fields the user edited out-of-band (via
-    /// `yq` etc., e.g. `tool_benchmark_mode` / `max_tool_rounds`) from the
-    /// in-memory snapshot. Since this is a high-frequency path called from
-    /// BenchRunnerService, only here use a dedicated flow that "re-reads the latest
-    /// from disk, swaps only `bench_slug`, and writes it back." The in-memory
-    /// `settings.benchSlug` is updated in sync too.
+    /// Write only `bench_slug` to `settings.yaml`.
     @discardableResult
-    func writeBenchSlugToDisk(_ slug: String?) -> Bool {
+    public func writeBenchSlugToDisk(_ slug: String?) -> Bool {
         ensureDirectoryStructure()
         let url = PathResolver.settingsURL(for: .default)
         let normalized: String? = (slug?.isEmpty ?? true) ? nil : slug
 
-        // Only in the case where disk doesn't exist (= right after launch, before
-        // settings.yaml has been written) do we write the in-memory snapshot as the
-        // initial value. This is "the same accident as a full save," but if disk is
-        // empty there's nothing to revert in the first place.
         if !fm.fileExists(atPath: url.path) {
             var fresh = settings
             fresh.benchSlug = normalized
             return writeFresh(fresh, to: url)
         }
 
-        // If a file already exists on disk, re-read disk as the source of truth and
-        // swap only `bench_slug`. If read or parse fails, give up there and return
-        // false. Overwriting the whole thing from the in-memory snapshot would
-        // revert other fields edited externally (via yq etc.), so deliberately
-        // don't fall back.
-        //
-        // Common to failure paths: force in-memory `benchSlug` to `nil`. If a stale
-        // value diverging from disk remains, `AgentMetricsLogger.logStreamRound`
-        // would write `stream_round` with the wrong tag, so it's prioritized to
-        // fall to the safe side (= excluded from aggregation).
-        // `reloadBenchSlugFromDisk` is also a no-op on parse failure, so we need to
-        // rescue it here.
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            lastError = L10n.settingsErrorBenchSlugReadFailed
+            lastError = AppSettingsError.benchSlugReadFailed.errorDescription
             settings.benchSlug = nil
             return false
         }
         guard var fresh = try? YAMLDecoder().decode(AppSettings.self, from: content) else {
-            lastError = L10n.settingsErrorBenchSlugParseFailed
+            lastError = AppSettingsError.benchSlugParseFailed.errorDescription
             settings.benchSlug = nil
             return false
         }
@@ -205,16 +192,11 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
         do {
             let yaml = try YAMLEncoder().encode(fresh)
             try yaml.write(to: url, atomically: true, encoding: .utf8)
-            // Make disk and in-memory bench_slug agree. Trust the disk-origin
-            // (fresh) for other fields and reflect them in memory — otherwise the
-            // next ordinary save() would rewrite in-memory stale values.
             settings = fresh
             lastError = nil
             return true
         } catch {
-            lastError = L10n.settingsErrorBenchSlugWriteFailed(error.localizedDescription)
-            // Fall to the safe side in memory on write failure too. Prevents a
-            // stale benchSlug from mis-tagging subsequent stream_rounds.
+            lastError = AppSettingsError.benchSlugWriteFailed(error.localizedDescription).errorDescription
             settings.benchSlug = nil
             return false
         }
@@ -227,31 +209,23 @@ class AppSettingsService: ObservableObject, AppSettingsProviding {
             settings = try decoder.decode(AppSettings.self, from: content)
             lastError = nil
         } catch {
-            lastError = L10n.settingsErrorLoadFailed(error.localizedDescription)
+            lastError = AppSettingsError.loadFailed(error.localizedDescription).errorDescription
             settings = .default
         }
     }
 
     @discardableResult
-    func save() -> Bool {
+    public func save() -> Bool {
         ensureDirectoryStructure()
         do {
             let encoder = YAMLEncoder()
             let yamlString = try encoder.encode(settings)
-            // The settings file location must match the load side
-            // (`settingsFileURL`), so fix it with `for: .default`. Using
-            // `for: settings` would make the save destination right after changing
-            // `base_directory` diverge from the load source on next launch, a bug
-            // where the change never reaches runtime. base_directory is limited to
-            // controlling where repos/ / models/ etc. live; the settings file
-            // itself sits at a fixed location for bootstrap
-            // (= ~/.local-model-wrangler/config/settings.yaml).
             let url = PathResolver.settingsURL(for: .default)
             try yamlString.write(to: url, atomically: true, encoding: .utf8)
             lastError = nil
             return true
         } catch {
-            lastError = L10n.settingsErrorSaveFailed(error.localizedDescription)
+            lastError = AppSettingsError.saveFailed(error.localizedDescription).errorDescription
             return false
         }
     }

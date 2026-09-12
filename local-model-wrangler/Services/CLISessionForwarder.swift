@@ -65,7 +65,7 @@ final class CLISessionForwarder {
             }
             .store(in: &rootCancellables)
 
-        ChatService.shared.$isStreaming
+        ChatSessionStore.shared.$isStreaming
             .removeDuplicates()
             .sink { [weak self] streaming in
                 guard let self, !streaming, self.turnActive else { return }

@@ -13,11 +13,18 @@ import SwiftUI
 /// Tolerates partial input from a streaming response: an unterminated code
 /// fence renders the trailing text as code so live-typed code looks right
 /// before the closing fence arrives.
-struct MarkdownText: View {
-    let content: String
+public struct MarkdownText: View {
+    public let content: String
     @Environment(\.chatZoom) private var chatZoom
 
-    var body: some View {
+    public static var copyLabelProvider: @Sendable () -> String = { "Copy" }
+    public static var copiedLabelProvider: @Sendable () -> String = { "Copied" }
+
+    public init(content: String) {
+        self.content = content
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(MarkdownText.cachedBlocks(content).enumerated()), id: \.offset) { _, block in
                 blockView(block)
@@ -237,7 +244,7 @@ struct MarkdownText: View {
     /// cache hit and no synchronous parse runs on the MainActor. `NSCache` is
     /// thread-safe, and `parseBlocks` / `AttributedString(markdown:)` are also
     /// safe off the MainActor.
-    nonisolated static func prewarm(content: String) {
+    public nonisolated static func prewarm(content: String) {
         // Skip if already cached.
         let key = content as NSString
         if blocksCache.object(forKey: key) != nil {
@@ -528,11 +535,15 @@ private final class CachedAttributed {
 /// between the previous and new content and processes only the added delta.
 /// This lowers the cost of the old impl that re-split O(whole text) even when
 /// just one trailing token was appended on a long answer to O(delta).
-struct StreamingMarkdownText: View {
-    let content: String
+public struct StreamingMarkdownText: View {
+    public let content: String
     @StateObject private var parser = StreamingFenceParser()
 
-    var body: some View {
+    public init(content: String) {
+        self.content = content
+    }
+
+    public var body: some View {
         let segments = parser.update(to: content)
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
@@ -701,7 +712,7 @@ private struct CodeBlockView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        Text(copied ? L10n.commonCopied : L10n.commonCopy)
+                        Text(copied ? MarkdownText.copiedLabelProvider() : MarkdownText.copyLabelProvider())
                     }
                     .chatFont(.caption2)
                     .foregroundColor(.secondary)

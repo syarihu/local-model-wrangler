@@ -28,6 +28,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         appSettings.ensureDirectoryStructure()
         BuiltinToolProvider.setupEnvironment()
 
+        // Configure DesignSystem localization hooks
+        MarkdownText.copyLabelProvider = { L10n.commonCopy }
+        MarkdownText.copiedLabelProvider = { L10n.commonCopied }
+
         // Wire infrastructure DI providers and shared instances with AppSettingsService
         CommandLineBuilder.defaultSettings = { AppSettingsService.shared.settings }
         CommandLineBuilder.repoService = { RepoService.shared }

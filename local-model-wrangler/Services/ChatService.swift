@@ -9,16 +9,48 @@ import NaturalLanguage
 class ChatService: ObservableObject {
     static let shared = ChatService()
 
-    @Published var sessions: [ChatSession] = []
-    @Published var currentSessionID: UUID?
-    @Published var isStreaming: Bool = false
-    @Published var lastError: String?
+    var sessionStore: ChatSessionStore {
+        ChatSessionStore.shared
+    }
+
+    var sessions: [ChatSession] {
+        get { sessionStore.sessions }
+        set {
+            sessionStore.sessions = newValue
+            objectWillChange.send()
+        }
+    }
+
+    var currentSessionID: UUID? {
+        get { sessionStore.currentSessionID }
+        set {
+            sessionStore.currentSessionID = newValue
+            objectWillChange.send()
+        }
+    }
+
+    var isStreaming: Bool {
+        get { sessionStore.isStreaming }
+        set {
+            sessionStore.isStreaming = newValue
+            objectWillChange.send()
+        }
+    }
+
+    var lastError: String? {
+        get { sessionStore.lastError }
+        set {
+            sessionStore.lastError = newValue
+            objectWillChange.send()
+        }
+    }
 
     /// Subscribes to `AuxiliaryLLMService.status` and, on the transition to
     /// `.running`, bulk-backfills the sessions still pending in `.queued`. This
     /// is the core of the codex review (H2) design that "retroactively fills in
     /// title generation dropped while the server was not yet running".
     private var auxiliaryStatusSubscription: AnyCancellable?
+    private var sessionStoreSubscription: AnyCancellable?
 
     private var streamTask: Task<Void, Never>?
     /// Generation ID of the in-flight turn. A token that prevents an old turn
@@ -48,6 +80,11 @@ class ChatService: ObservableObject {
     }
 
     init() {
+        sessionStoreSubscription = ChatSessionStore.shared.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+
         // Monitor the auxiliary LLM (title generation etc.) status. On the
         // `.running` transition, retroactively generate pending titles. The
         // call runs on `MainActor`, so the subscriber needs no RunLoop.main

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import DesignSystem
 import Foundation
 import SwiftUI
 
@@ -22,35 +23,25 @@ import SwiftUI
 ///
 /// The value is kept in UserDefaults rather than the main settings (settings.yaml)
 /// to avoid being caught up in the full-YAML save on bench / preset switches.
-///
-/// This service owns the lifetime of the key monitor
-/// (`NSEvent.addLocalMonitorForEvents`). Relying on the view lifecycle is unsafe
-/// because `TabView`'s retention behavior has paths where `onDisappear` is never
-/// called, so we subscribe to `SettingsWindowState`'s `selectedTab` (tab position)
-/// and `isVisible` (whether the settings window is open) via `CombineLatest` and
-/// only activate the monitor when both are true. `willClose` only reacts when
-/// `notification.object` is the **settings window itself** (so closing an
-/// empty-title transient window — status bar menu / SwiftUI Settings scene hidden
-/// windows etc. — doesn't take it down with it).
 @MainActor
-final class ChatFontScaleService: ObservableObject {
-    static let shared = ChatFontScaleService()
+public final class ChatFontScaleService: ObservableObject {
+    public static let shared = ChatFontScaleService()
 
     /// Scale (1.0 = 100% = default). Cmd+= / Cmd+- adjust by `step` and clamp to
     /// `[minScale, maxScale]`. Intended to operate in 0.1 increments.
-    @Published private(set) var scale: Double
+    @Published public private(set) var scale: Double
 
-    static let minScale: Double = 0.7
-    static let maxScale: Double = 2.0
-    static let step: Double = 0.1
-    static let defaultScale: Double = 1.0
+    public static let minScale: Double = 0.7
+    public static let maxScale: Double = 2.0
+    public static let step: Double = 0.1
+    public static let defaultScale: Double = 1.0
 
     private static let storageKey = "chat_font_scale"
 
     private var keyMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
-    init() {
+    public init() {
         let stored = UserDefaults.standard.object(forKey: Self.storageKey) as? Double
         if let stored, stored >= Self.minScale, stored <= Self.maxScale {
             scale = Self.snap(stored)
@@ -64,31 +55,31 @@ final class ChatFontScaleService: ObservableObject {
     // MARK: - Public API
 
     /// Returns the display scale as a string like "100%" for the indicator.
-    var displayPercent: String {
+    public var displayPercent: String {
         "\(Int((scale * 100).rounded()))%"
     }
 
-    var canZoomIn: Bool {
+    public var canZoomIn: Bool {
         scale < Self.maxScale - 1e-6
     }
 
-    var canZoomOut: Bool {
+    public var canZoomOut: Bool {
         scale > Self.minScale + 1e-6
     }
 
-    var isAtDefault: Bool {
+    public var isAtDefault: Bool {
         abs(scale - Self.defaultScale) < 1e-6
     }
 
-    func zoomIn() {
+    public func zoomIn() {
         setScale(scale + Self.step)
     }
 
-    func zoomOut() {
+    public func zoomOut() {
         setScale(scale - Self.step)
     }
 
-    func reset() {
+    public func reset() {
         setScale(Self.defaultScale)
     }
 
@@ -217,100 +208,7 @@ final class ChatFontScaleService: ObservableObject {
 
     /// Round to 0.1 increments. Prevents values like 1.1000000001 (from Double
     /// accumulation error) from showing up in the UI.
-    private static func snap(_ v: Double) -> Double {
+    public static func snap(_ v: Double) -> Double {
         (v * 10).rounded() / 10
-    }
-}
-
-// MARK: - ChatZoomMetrics + Environment
-
-/// Metrics for flowing the chat UI's display scale through the SwiftUI subtree.
-///
-/// `scale = 1.0` is 100%. Received via `@Environment(\.chatZoom)` and multiplied
-/// into the font computation in `.chatFont(...)` and the `NSFont` size when
-/// building `NSAttributedString`. It uses no view transform, so it doesn't collide
-/// with AppKit.
-struct ChatZoomMetrics: Equatable {
-    let scale: CGFloat
-
-    static let defaultMetrics = ChatZoomMetrics(scale: 1.0)
-}
-
-private struct ChatZoomKey: EnvironmentKey {
-    static let defaultValue: ChatZoomMetrics = .defaultMetrics
-}
-
-extension EnvironmentValues {
-    var chatZoom: ChatZoomMetrics {
-        get { self[ChatZoomKey.self] }
-        set { self[ChatZoomKey.self] = newValue }
-    }
-}
-
-// MARK: - chatFont modifier
-
-/// Helper used in place of `.font(.X)` that applies a Font reflecting
-/// `chatZoom.scale`. A simple design that hardcodes macOS's default system font pt
-/// and multiplies by scale.
-enum ChatFontSize {
-    case body, callout, subheadline, footnote, caption, caption2
-    case headline, title, title2, title3, largeTitle
-
-    /// macOS system font default pt (based on NSFont internal values).
-    var basePoints: CGFloat {
-        switch self {
-        case .largeTitle: 26
-        case .title: 22
-        case .title2: 17
-        case .title3: 15
-        case .headline: 13
-        case .body: 13
-        case .callout: 12
-        case .subheadline: 11
-        case .footnote: 10
-        case .caption: 10
-        case .caption2: 10
-        }
-    }
-
-    /// `.headline` is bold by default in SwiftUI. Apply this only when no weight
-    /// is explicitly specified.
-    var defaultWeight: Font.Weight {
-        self == .headline ? .bold : .regular
-    }
-}
-
-private struct ChatFontModifier: ViewModifier {
-    let size: ChatFontSize
-    let design: Font.Design
-    let weight: Font.Weight?
-    let monospacedDigit: Bool
-
-    @Environment(\.chatZoom) private var zoom
-
-    func body(content: Content) -> some View {
-        let pts = size.basePoints * zoom.scale
-        var font: Font = .system(size: pts, weight: weight ?? size.defaultWeight, design: design)
-        if monospacedDigit {
-            font = font.monospacedDigit()
-        }
-        return content.font(font)
-    }
-}
-
-extension View {
-    /// Replacement helper for `.font(.X)` family. Applies a
-    /// `.system(size:weight:design:)` with `@Environment(\.chatZoom).scale`
-    /// multiplied into pt. Maps like `.font(.body)` → `.chatFont(.body)`,
-    /// `.font(.caption.weight(.semibold))` → `.chatFont(.caption, weight: .semibold)`,
-    /// `.font(.system(.body, design: .monospaced))` →
-    /// `.chatFont(.body, design: .monospaced)`.
-    func chatFont(
-        _ size: ChatFontSize,
-        design: Font.Design = .default,
-        weight: Font.Weight? = nil,
-        monospacedDigit: Bool = false
-    ) -> some View {
-        modifier(ChatFontModifier(size: size, design: design, weight: weight, monospacedDigit: monospacedDigit))
     }
 }

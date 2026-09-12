@@ -162,6 +162,43 @@ let package = Package(
             ],
             path: "Tests/IndexDomainTests"
         ),
+        .target(
+            name: "DesignSystem",
+            dependencies: [
+                "Utility"
+            ],
+            path: "Sources/DesignSystem"
+        ),
+        .testTarget(
+            name: "DesignSystemTests",
+            dependencies: [
+                "DesignSystem",
+                "Utility"
+            ],
+            path: "Tests/DesignSystemTests"
+        ),
+        .target(
+            name: "AppState",
+            dependencies: [
+                "Utility",
+                "Model",
+                "Storage",
+                "DesignSystem",
+                .product(name: "Yams", package: "Yams")
+            ],
+            path: "Sources/AppState"
+        ),
+        .testTarget(
+            name: "AppStateTests",
+            dependencies: [
+                "AppState",
+                "Model",
+                "Utility",
+                "Storage",
+                "DesignSystem"
+            ],
+            path: "Tests/AppStateTests"
+        ),
         .executableTarget(
             name: "local-model-wrangler",
             dependencies: [
@@ -175,7 +212,9 @@ let package = Package(
                 "Storage",
                 "ServerManagement",
                 "MCPClient",
-                "IndexDomain"
+                "IndexDomain",
+                "DesignSystem",
+                "AppState"
             ],
             path: "local-model-wrangler"
         ),
