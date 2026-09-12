@@ -1,4 +1,6 @@
 import Foundation
+import Model
+import Utility
 
 /// Resident service that batches file changes detected via FSEvents and re-indexes
 /// them while idle.
@@ -16,8 +18,33 @@ import Foundation
 /// FSEvents callbacks arrive off the MainActor, so hop with `Task @MainActor`
 /// before pushing onto the dirty Set.
 @MainActor
-class IndexJanitorService: ObservableObject {
-    static let shared = IndexJanitorService()
+public class IndexJanitorService: ObservableObject {
+    public static var shared: IndexJanitorService {
+        get {
+            if let instance = _shared { return instance }
+            let instance = IndexJanitorService()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: IndexJanitorService?
+
+    public typealias TargetsProvider = @MainActor @Sendable () -> [ExplorationTarget]
+    public typealias BoolProvider = @MainActor @Sendable () -> Bool
+    public typealias IndexServiceProvider = @MainActor @Sendable () -> SemanticIndexService
+
+    public nonisolated(unsafe) static var defaultTargetsProvider: TargetsProvider?
+    public nonisolated(unsafe) static var defaultIsStreamingProvider: BoolProvider?
+    public nonisolated(unsafe) static var defaultIsBenchRunningProvider: BoolProvider?
+
+    public var targetsProvider: TargetsProvider
+    public var isStreamingProvider: BoolProvider
+    public var isBenchRunningProvider: BoolProvider
+    public var indexServiceProvider: IndexServiceProvider
 
     /// Tick interval (seconds). If processing took a while, sleep this long after
     /// it completes.
@@ -38,26 +65,34 @@ class IndexJanitorService: ObservableObject {
 
     private var loopTask: Task<Void, Never>?
 
-    private let targetService = ExplorationTargetService.shared
-    private let indexService = SemanticIndexService.shared
-    private let chatService = ChatService.shared
-
     /// Name of the target currently being incrementally reindexed (for UI display)
-    @Published private(set) var currentReindexingTarget: String?
+    @Published public private(set) var currentReindexingTarget: String?
     /// Relative path of the file currently being embedded (for UI display)
-    @Published private(set) var currentReindexingFile: String?
+    @Published public private(set) var currentReindexingFile: String?
     /// Number of files processed in the current batch
-    @Published private(set) var currentReindexingDone: Int = 0
+    @Published public private(set) var currentReindexingDone: Int = 0
     /// Total number of files in the current batch
-    @Published private(set) var currentReindexingTotal: Int = 0
+    @Published public private(set) var currentReindexingTotal: Int = 0
     /// Time the last incremental reindex completed
-    @Published private(set) var lastReindexAt: Date?
+    @Published public private(set) var lastReindexAt: Date?
     /// Number of files processed in the last incremental reindex
-    @Published private(set) var lastReindexFileCount: Int = 0
+    @Published public private(set) var lastReindexFileCount: Int = 0
     /// Files processed in the last incremental reindex (up to the 5 most recent)
-    @Published private(set) var lastReindexedFiles: [String] = []
+    @Published public private(set) var lastReindexedFiles: [String] = []
 
-    func start() {
+    public init(
+        targetsProvider: TargetsProvider? = nil,
+        isStreamingProvider: BoolProvider? = nil,
+        isBenchRunningProvider: BoolProvider? = nil,
+        indexServiceProvider: IndexServiceProvider? = nil
+    ) {
+        self.targetsProvider = targetsProvider ?? Self.defaultTargetsProvider ?? { [] }
+        self.isStreamingProvider = isStreamingProvider ?? Self.defaultIsStreamingProvider ?? { false }
+        self.isBenchRunningProvider = isBenchRunningProvider ?? Self.defaultIsBenchRunningProvider ?? { false }
+        self.indexServiceProvider = indexServiceProvider ?? { SemanticIndexService.shared }
+    }
+
+    public func start() {
         guard loopTask == nil else { return }
         reconcileWatchers()
         loopTask = Task { @MainActor [weak self] in
@@ -65,7 +100,7 @@ class IndexJanitorService: ObservableObject {
         }
     }
 
-    func stop() {
+    public func stop() {
         loopTask?.cancel()
         loopTask = nil
         for watcher in watchers.values {
@@ -77,7 +112,7 @@ class IndexJanitorService: ObservableObject {
     /// Call this when a target newly becomes indexed (e.g. right after
     /// `indexTarget` completes) to spin up its watcher without waiting for the next
     /// tick.
-    func refresh() {
+    public func refresh() {
         reconcileWatchers()
     }
 
@@ -99,6 +134,8 @@ class IndexJanitorService: ObservableObject {
     private func tick() async {
         reconcileWatchers()
 
+        let indexService = indexServiceProvider()
+
         // Don't touch anything at all during full indexing. It's handled on the
         // next tick after completion.
         if indexService.isIndexing { return }
@@ -108,10 +145,10 @@ class IndexJanitorService: ObservableObject {
         // but unless the janitor stops draining itself, you get "emptied dirty,
         // then refused" → edit diffs silently discarded → "looks processed
         // (lastReindexAt updated)" accidents.
-        if BenchRunnerService.shared.isRunning { return }
+        if isBenchRunningProvider() { return }
 
         let now = Date()
-        for target in targetService.targets {
+        for target in targetsProvider() {
             if Task.isCancelled { return }
             guard indexService.indexedTargetIDs.contains(target.id) else { continue }
             let dirty = dirtyFiles[target.id] ?? []
@@ -121,7 +158,7 @@ class IndexJanitorService: ObservableObject {
                 continue
             }
             // Skip this time if chat is streaming; re-evaluate next tick
-            if chatService.isStreaming { continue }
+            if isStreamingProvider() { continue }
 
             dirtyFiles[target.id] = []
             let urls = Array(dirty)
@@ -139,8 +176,8 @@ class IndexJanitorService: ObservableObject {
                     // normally prevents reaching here, but this insures against the
                     // race where a bench starts while `reindexFiles` is in progress.
                     guard let self else { return false }
-                    if self.chatService.isStreaming { return false }
-                    if BenchRunnerService.shared.isRunning { return false }
+                    if self.isStreamingProvider() { return false }
+                    if self.isBenchRunningProvider() { return false }
                     return true
                 },
                 onProgress: { [weak self] fileURL in
@@ -179,7 +216,7 @@ class IndexJanitorService: ObservableObject {
     private func scheduleStaleCheck(for target: ExplorationTarget) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let stale = await self.indexService.detectStaleFiles(in: target)
+            let stale = await self.indexServiceProvider().detectStaleFiles(in: target)
             guard !stale.isEmpty else { return }
             for url in stale {
                 self.dirtyFiles[target.id, default: []].insert(url)
@@ -203,8 +240,10 @@ class IndexJanitorService: ObservableObject {
     // MARK: - Watcher reconciliation
 
     private func reconcileWatchers() {
+        let targets = targetsProvider()
+        let indexService = indexServiceProvider()
         // Create a watcher for each indexed target that lacks one
-        for target in targetService.targets {
+        for target in targets {
             guard indexService.indexedTargetIDs.contains(target.id) else { continue }
             if watchers[target.id] != nil { continue }
             let rootPath = PathResolver.expandTilde(target.path)
@@ -227,7 +266,7 @@ class IndexJanitorService: ObservableObject {
             scheduleStaleCheck(for: target)
         }
         // No longer indexed / target itself gone → stop the watcher
-        let activeIDs = Set(targetService.targets
+        let activeIDs = Set(targets
             .filter { indexService.indexedTargetIDs.contains($0.id) }
             .map(\.id))
         for (id, watcher) in watchers where !activeIDs.contains(id) {

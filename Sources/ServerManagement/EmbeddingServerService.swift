@@ -1,6 +1,9 @@
 import Foundation
+import Model
+import Storage
+import Utility
 
-enum EmbeddingServerStatus: Equatable {
+public enum EmbeddingServerStatus: Equatable, Sendable {
     case disabled // SemanticSearchState != .enabled
     case modelMissing // model file not yet downloaded
     case downloading(progress: Double)
@@ -11,25 +14,53 @@ enum EmbeddingServerStatus: Equatable {
     case error(String)
 }
 
+public enum EmbeddingServerStartError: LocalizedError, Equatable, Sendable {
+    case binaryMissing
+    case exitedImmediately
+    case healthcheckTimeout(Int)
+    case startFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .binaryMissing: "Embedding binary is missing"
+        case .exitedImmediately: "Server process exited immediately after launch"
+        case let .healthcheckTimeout(sec): "Server failed to respond to health checks within \(sec) seconds"
+        case let .startFailed(msg): "Failed to start server: \(msg)"
+        }
+    }
+}
+
 /// Lifecycle management for the embeddings-only llama-server process.
 ///
 /// Runs resident on a separate port (8081) from the chat llama.cpp and is
 /// called by `SemanticIndexService` via `/v1/embeddings`. If the model file
 /// is missing, it is auto-downloaded from HuggingFace.
 @MainActor
-class EmbeddingServerService: ObservableObject {
-    static let shared = EmbeddingServerService()
+public final class EmbeddingServerService: ObservableObject {
+    public static var shared: EmbeddingServerService {
+        get {
+            if let instance = _shared { return instance }
+            let instance = EmbeddingServerService()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
 
-    static let port = 8081
+    private static var _shared: EmbeddingServerService?
 
-    @Published private(set) var status: EmbeddingServerStatus = .disabled
-    @Published private(set) var lastError: String?
+    public static let port = 8081
+
+    @Published public private(set) var status: EmbeddingServerStatus = .disabled
+    @Published public private(set) var lastError: String?
 
     /// Log lines are split out into `logBuffer` so they don't fire the
     /// service's own `@Published`. This keeps upper Views that only care about
     /// status (e.g. during embedding model download) from being re-evaluated
     /// on log flushes.
-    let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 100)
+    public let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 100)
 
     private var process: Process?
     private var downloadTask: URLSessionDownloadTask?
@@ -43,16 +74,17 @@ class EmbeddingServerService: ObservableObject {
     private var lastProgressPublishAt: Date = .distantPast
     private static let progressPublishInterval: TimeInterval = 0.1
 
-    private let appSettings = AppSettingsService.shared
+    private let settingsProvider: (any AppSettingsProviding)?
 
-    init() {
+    public init(settingsProvider: (any AppSettingsProviding)? = nil) {
+        self.settingsProvider = settingsProvider
         refreshStatus()
     }
 
     // MARK: - Public API
 
-    func refreshStatus() {
-        let settings = appSettings.settings
+    public func refreshStatus() {
+        let settings = settingsProvider?.settings ?? AppSettings.default
         if settings.semanticSearchState != .enabled {
             status = .disabled
             return
@@ -77,9 +109,13 @@ class EmbeddingServerService: ObservableObject {
 
     /// Called when the user approves "enable". Switches state to `.enabled`
     /// and immediately starts downloading if the model is missing.
-    func enable() async {
-        appSettings.settings.semanticSearchState = .enabled
-        appSettings.save()
+    /// Called when the user approves "enable". Switches state to `.enabled`
+    /// and immediately starts downloading if the model is missing.
+    public func enable() async {
+        if let settingsProvider {
+            settingsProvider.settings.semanticSearchState = .enabled
+            settingsProvider.save()
+        }
         refreshStatus()
         if case .modelMissing = status {
             await downloadModel()
@@ -87,20 +123,24 @@ class EmbeddingServerService: ObservableObject {
     }
 
     /// Called when the user chooses "don't use".
-    func decline() {
+    public func decline() {
         stopServer()
-        appSettings.settings.semanticSearchState = .declined
-        appSettings.save()
+        if let settingsProvider {
+            settingsProvider.settings.semanticSearchState = .declined
+            settingsProvider.save()
+        }
         status = .disabled
     }
 
     /// Switches the model variant. If the new variant's file is missing,
     /// prompts a download.
-    func setVariant(_ variant: EmbeddingModelVariant) async {
+    public func setVariant(_ variant: EmbeddingModelVariant) async {
         let wasRunning = (status == .running)
         if wasRunning { stopServer() }
-        appSettings.settings.embeddingModelVariant = variant
-        appSettings.save()
+        if let settingsProvider {
+            settingsProvider.settings.embeddingModelVariant = variant
+            settingsProvider.save()
+        }
         refreshStatus()
         if case .modelMissing = status {
             await downloadModel()
@@ -110,24 +150,25 @@ class EmbeddingServerService: ObservableObject {
         }
     }
 
-    func cancelDownload() {
+    public func cancelDownload() {
         downloadTask?.cancel()
         downloadTask = nil
         downloadDelegate = nil
         refreshStatus()
     }
 
-    func deleteModel() {
+    public func deleteModel() {
         stopServer()
-        let url = PathResolver.embeddingModelURL(for: appSettings.settings)
+        let settings = settingsProvider?.settings ?? AppSettings.default
+        let url = PathResolver.embeddingModelURL(for: settings)
         try? FileManager.default.removeItem(at: url)
         refreshStatus()
     }
 
     // MARK: - Download
 
-    func downloadModel() async {
-        let settings = appSettings.settings
+    public func downloadModel() async {
+        let settings = settingsProvider?.settings ?? AppSettings.default
         let variant = settings.embeddingModelVariant
         let destinationURL = PathResolver.embeddingModelURL(for: settings)
 
@@ -182,9 +223,9 @@ class EmbeddingServerService: ObservableObject {
 
     // MARK: - Server lifecycle
 
-    func startServer() {
+    public func startServer() {
         guard process?.isRunning != true else { return }
-        let settings = appSettings.settings
+        let settings = settingsProvider?.settings ?? AppSettings.default
         guard settings.semanticSearchState == .enabled else { return }
 
         let modelURL = PathResolver.embeddingModelURL(for: settings)
@@ -195,7 +236,7 @@ class EmbeddingServerService: ObservableObject {
 
         let serverURL = CommandLineBuilder.llamaServerPath
         guard FileManager.default.fileExists(atPath: serverURL.path) else {
-            status = .error(L10n.serverStartErrorBinaryMissing)
+            status = .error(EmbeddingServerStartError.binaryMissing.errorDescription ?? "Binary missing")
             return
         }
 
@@ -244,20 +285,20 @@ class EmbeddingServerService: ObservableObject {
                         return
                     }
                     if proc.isRunning == false {
-                        self.status = .error(L10n.serverStartErrorExitedImmediately)
+                        self.status = .error(EmbeddingServerStartError.exitedImmediately.errorDescription ?? "Exited immediately")
                         self.process = nil
                         return
                     }
                 }
-                self.status = .error(L10n.serverStartErrorHealthcheckTimeout(15))
+                self.status = .error(EmbeddingServerStartError.healthcheckTimeout(15).errorDescription ?? "Healthcheck timeout")
             }
         } catch {
-            status = .error(L10n.serverStartErrorStartFailed(error.localizedDescription))
+            status = .error(EmbeddingServerStartError.startFailed(error.localizedDescription).errorDescription ?? error.localizedDescription)
             process = nil
         }
     }
 
-    func stopServer() {
+    public func stopServer() {
         guard let proc = process else {
             if case .running = status { status = .stopped }
             return
@@ -284,7 +325,7 @@ class EmbeddingServerService: ObservableObject {
     /// must reliably terminate the child process before returning. `stopServer`'s
     /// async dispatch risks losing the race against app exit and leaving an
     /// orphaned process.
-    func stopServerSync(timeout: TimeInterval = 2.0) {
+    public func stopServerSync(timeout: TimeInterval = 2.0) {
         guard let proc = process else { return }
         process = nil
         status = .stopped

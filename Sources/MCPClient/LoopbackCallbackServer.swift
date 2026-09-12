@@ -7,7 +7,7 @@ import Network
 /// then tears itself down.
 ///
 /// The app is not sandboxed, so binding a localhost listener needs no entitlement.
-final class LoopbackCallbackServer: @unchecked Sendable {
+public final class LoopbackCallbackServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "oauth-callback-server")
 
@@ -20,19 +20,27 @@ final class LoopbackCallbackServer: @unchecked Sendable {
     private var pendingResult: Result<[String: String], Error>?
     private var startContinuation: CheckedContinuation<Int, Error>?
 
-    enum CallbackError: Error, LocalizedError {
+    public nonisolated(unsafe) static var htmlResponseProvider: @Sendable () -> String = {
+        """
+        <!doctype html><html><head><meta charset="utf-8"><title>Authorization Successful</title></head>
+        <body style="font-family:-apple-system,sans-serif;text-align:center;padding-top:60px">
+        <h2>Authorization Successful</h2><p>You can close this tab and return to the app.</p></body></html>
+        """
+    }
+
+    public enum CallbackError: Error, LocalizedError, Sendable {
         case timedOut
         case listenerFailed(String)
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
-            case .timedOut: return L10n.oauthCallbackErrorTimedOut
-            case let .listenerFailed(msg): return L10n.oauthCallbackErrorListenerFailed(msg)
+            case .timedOut: return "OAuth callback timed out"
+            case let .listenerFailed(msg): return "OAuth callback listener failed: \(msg)"
             }
         }
     }
 
-    init() throws {
+    public init() throws {
         let params = NWParameters.tcp
         // Loopback only.
         params.requiredInterfaceType = .loopback
@@ -41,7 +49,7 @@ final class LoopbackCallbackServer: @unchecked Sendable {
 
     /// Start listening and return the bound port. Must be called before
     /// `waitForCallback()`.
-    func start() async throws -> Int {
+    public func start() async throws -> Int {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int, Error>) in
             lock.lock()
             startContinuation = cont
@@ -82,7 +90,7 @@ final class LoopbackCallbackServer: @unchecked Sendable {
 
     /// Await the redirect's query parameters (e.g. `code`, `state`). Times out
     /// after `timeout` seconds. The listener is cancelled on completion.
-    func waitForCallback(timeout: TimeInterval = 300) async throws -> [String: String] {
+    public func waitForCallback(timeout: TimeInterval = 300) async throws -> [String: String] {
         defer { listener.cancel() }
         return try await withCheckedThrowingContinuation { cont in
             lock.lock()
@@ -115,14 +123,7 @@ final class LoopbackCallbackServer: @unchecked Sendable {
             let request = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let query = Self.parseQuery(fromRequestLine: request)
 
-            // Interpolated rather than inlined so the page follows the app's
-            // language like the rest of the UI. The values come from the catalog,
-            // never from the request, so there is nothing to HTML-escape.
-            let body = """
-            <!doctype html><html><head><meta charset="utf-8"><title>\(L10n.oauthCallbackPageTitle)</title></head>
-            <body style="font-family:-apple-system,sans-serif;text-align:center;padding-top:60px">
-            <h2>\(L10n.oauthCallbackPageHeading)</h2><p>\(L10n.oauthCallbackPageBody)</p></body></html>
-            """
+            let body = Self.htmlResponseProvider()
             let response = """
             HTTP/1.1 200 OK\r
             Content-Type: text/html; charset=utf-8\r

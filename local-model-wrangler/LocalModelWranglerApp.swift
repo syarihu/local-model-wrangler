@@ -51,9 +51,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             auxiliary.startServer()
         }
 
+        IndexJanitorService.defaultTargetsProvider = { ExplorationTargetService.shared.targets }
+        IndexJanitorService.defaultIsStreamingProvider = { ChatService.shared.isStreaming }
+        IndexJanitorService.defaultIsBenchRunningProvider = { BenchRunnerService.shared.isRunning }
+        SemanticIndexService.defaultSettingsProvider = { AppSettingsService.shared }
+        SemanticIndexService.defaultIsBenchRunningProvider = { BenchRunnerService.shared.isRunning }
+        GlobalContextIndexService.defaultSettingsProvider = { AppSettingsService.shared }
+
         // Run the janitor (FSEvents watching + idle re-indexing) as a resident
         // service. Watchers are attached only to indexed targets and processed
         // in batches when idle.
+        IndexJanitorService.shared.targetsProvider = { ExplorationTargetService.shared.targets }
+        IndexJanitorService.shared.isStreamingProvider = { ChatService.shared.isStreaming }
+        IndexJanitorService.shared.isBenchRunningProvider = { BenchRunnerService.shared.isRunning }
         IndexJanitorService.shared.start()
 
         // Track each target's current git branch. Watches `.git/HEAD` via

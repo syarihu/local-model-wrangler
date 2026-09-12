@@ -1,26 +1,48 @@
 import AppKit
 import CryptoKit
 import Foundation
+import Model
 import Security
+import Storage
 
 /// Per-server OAuth token bundle, persisted in the Keychain (never the YAML
 /// config). Carries enough to refresh without re-running discovery.
-struct OAuthTokenSet: Codable {
-    var accessToken: String
-    var refreshToken: String?
-    var expiresAt: Date?
-    var tokenEndpoint: String
-    var clientID: String
-    var clientSecret: String?
-    var scopes: [String]
+public struct OAuthTokenSet: Codable, Sendable {
+    public var accessToken: String
+    public var refreshToken: String?
+    public var expiresAt: Date?
+    public var tokenEndpoint: String
+    public var clientID: String
+    public var clientSecret: String?
+    public var scopes: [String]
     /// MCP server URL the token was issued for. Tokens are keyed by serverID in
     /// the Keychain, so without this a URL edit under the same id would send the
     /// old token to the new endpoint.
-    var resource: String?
+    public var resource: String?
+
+    public init(
+        accessToken: String,
+        refreshToken: String? = nil,
+        expiresAt: Date? = nil,
+        tokenEndpoint: String,
+        clientID: String,
+        clientSecret: String? = nil,
+        scopes: [String] = [],
+        resource: String? = nil
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.tokenEndpoint = tokenEndpoint
+        self.clientID = clientID
+        self.clientSecret = clientSecret
+        self.scopes = scopes
+        self.resource = resource
+    }
 }
 
 /// UI-facing authorization state for an external MCP server.
-enum MCPAuthState: Equatable {
+public enum MCPAuthState: Equatable, Sendable {
     case unauthenticated
     case authenticating
     case authenticated
@@ -33,15 +55,27 @@ enum MCPAuthState: Equatable {
 /// redirect, and token storage/refresh. Tokens live in the Keychain under
 /// `mcp_oauth_<serverID>`.
 @MainActor
-final class MCPOAuthService: ObservableObject {
-    static let shared = MCPOAuthService()
+public final class MCPOAuthService: ObservableObject {
+    public static var shared: MCPOAuthService {
+        get {
+            if let instance = _shared { return instance }
+            let instance = MCPOAuthService()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: MCPOAuthService?
 
     /// Published overrides so the UI can reflect in-flight/just-changed state. When
     /// absent, state is derived from Keychain presence.
-    @Published private(set) var states: [String: MCPAuthState] = [:]
+    @Published public private(set) var states: [String: MCPAuthState] = [:]
 
     /// Optional callback invoked when auth generation bumps (decoupling from MCPRegistry.shared).
-    var onDirty: (@MainActor () -> Void)?
+    public var onDirty: (@MainActor () -> Void)?
 
     /// In-flight refresh per server. Parallel tool calls hitting an expired token
     /// must share one refresh — racing a rotating refresh token invalidates it and
@@ -56,7 +90,7 @@ final class MCPOAuthService: ObservableObject {
 
     private static let clientName = "Local Model Wrangler"
 
-    enum OAuthError: Error, LocalizedError {
+    public enum OAuthError: Error, LocalizedError, Sendable, Equatable {
         case discoveryFailed
         case registrationFailed(String)
         case stateMismatch
@@ -64,17 +98,19 @@ final class MCPOAuthService: ObservableObject {
         case tokenExchangeFailed(String)
         case noToken
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
-            case .discoveryFailed: return L10n.oauthErrorDiscoveryFailed
-            case let .registrationFailed(m): return L10n.oauthErrorRegistrationFailed(m)
-            case .stateMismatch: return L10n.oauthErrorStateMismatch
-            case let .authorizationDenied(m): return L10n.oauthErrorAuthorizationDenied(m)
-            case let .tokenExchangeFailed(m): return L10n.oauthErrorTokenExchangeFailed(m)
-            case .noToken: return L10n.oauthErrorNoToken
+            case .discoveryFailed: return "OAuth authorization server discovery failed"
+            case let .registrationFailed(m): return "OAuth client registration failed: \(m)"
+            case .stateMismatch: return "OAuth state mismatch (possible CSRF)"
+            case let .authorizationDenied(m): return "OAuth authorization was denied: \(m)"
+            case let .tokenExchangeFailed(m): return "OAuth token exchange failed: \(m)"
+            case .noToken: return "No OAuth access token was returned"
             }
         }
     }
+
+    public init() {}
 
     // MARK: - State
 
@@ -86,7 +122,7 @@ final class MCPOAuthService: ObservableObject {
     /// scheme/host, no fragment, and a bare origin instead of a lone trailing
     /// slash. Used for the `resource` parameter and for token matching, so the
     /// same endpoint typed differently doesn't fracture into distinct resources.
-    static func canonicalResource(_ urlString: String) -> String {
+    public nonisolated static func canonicalResource(_ urlString: String) -> String {
         guard var components = URLComponents(string: urlString) else { return urlString }
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
@@ -95,7 +131,7 @@ final class MCPOAuthService: ObservableObject {
         return components.string ?? urlString
     }
 
-    func authState(_ serverID: String) -> MCPAuthState {
+    public func authState(_ serverID: String) -> MCPAuthState {
         if let override = states[serverID] { return override }
         return KeychainService.has(account: account(serverID)) ? .authenticated : .unauthenticated
     }
@@ -112,19 +148,19 @@ final class MCPOAuthService: ObservableObject {
         KeychainService.set(json, account: account(serverID))
     }
 
-    func signOut(_ serverID: String) {
+    public func signOut(_ serverID: String) {
         KeychainService.delete(account: account(serverID))
         states[serverID] = .unauthenticated
         bumpAuthGeneration(serverID)
     }
 
     /// Called by the transport on a 401 it couldn't refresh past.
-    func markNeedsReauth(_ serverID: String) {
+    public func markNeedsReauth(_ serverID: String) {
         states[serverID] = .needsReauth
         bumpAuthGeneration(serverID)
     }
 
-    func authGeneration(_ serverID: String) -> Int {
+    public func authGeneration(_ serverID: String) -> Int {
         authGenerations[serverID] ?? 0
     }
 
@@ -145,7 +181,7 @@ final class MCPOAuthService: ObservableObject {
 
     /// Returns a usable access token, refreshing if expired. nil means the user
     /// needs to (re)authorize.
-    func validAccessToken(for server: ExternalMCPServer) async -> String? {
+    public func validAccessToken(for server: ExternalMCPServer) async -> String? {
         guard var tokens = matchedTokens(for: server) else { return nil }
         if let expiry = tokens.expiresAt, expiry.timeIntervalSinceNow < 60 {
             guard let refreshed = await coalescedRefresh(tokens, serverID: server.id) else {
@@ -158,7 +194,7 @@ final class MCPOAuthService: ObservableObject {
     }
 
     /// Force a refresh (after a hard 401). nil marks the server as needing reauth.
-    func forceRefreshToken(for server: ExternalMCPServer) async -> String? {
+    public func forceRefreshToken(for server: ExternalMCPServer) async -> String? {
         guard let tokens = matchedTokens(for: server),
               let refreshed = await coalescedRefresh(tokens, serverID: server.id)
         else {
@@ -204,7 +240,7 @@ final class MCPOAuthService: ObservableObject {
 
     // MARK: - Authorize
 
-    func authorize(_ server: ExternalMCPServer) async {
+    public func authorize(_ server: ExternalMCPServer) async {
         states[server.id] = .authenticating
         do {
             try await runAuthorization(server)
@@ -227,7 +263,7 @@ final class MCPOAuthService: ObservableObject {
         var clientSecret: String?
         if clientID.isEmpty {
             guard let registrationEndpoint = endpoints.registrationEndpoint else {
-                throw OAuthError.registrationFailed(L10n.oauthDetailNoRegistrationEndpoint)
+                throw OAuthError.registrationFailed("No registration endpoint found")
             }
             let reg = try await registerClient(registrationEndpoint: registrationEndpoint, redirectURI: redirectURI)
             clientID = reg.clientID
@@ -271,7 +307,7 @@ final class MCPOAuthService: ObservableObject {
             throw OAuthError.authorizationDenied(params["error_description"] ?? err)
         }
         guard params["state"] == state else { throw OAuthError.stateMismatch }
-        guard let code = params["code"] else { throw OAuthError.authorizationDenied(L10n.oauthDetailMissingCode) }
+        guard let code = params["code"] else { throw OAuthError.authorizationDenied("Missing authorization code") }
 
         var tokens = try await exchangeCode(
             code: code,
@@ -352,7 +388,7 @@ final class MCPOAuthService: ObservableObject {
 
     private func registerClient(registrationEndpoint: String, redirectURI: String) async throws -> (clientID: String, clientSecret: String?) {
         guard let url = URL(string: registrationEndpoint) else {
-            throw OAuthError.registrationFailed(L10n.oauthDetailInvalidRegistrationEndpoint)
+            throw OAuthError.registrationFailed("Invalid registration endpoint URL")
         }
         let body: [String: Any] = [
             "client_name": Self.clientName,
@@ -455,7 +491,7 @@ final class MCPOAuthService: ObservableObject {
     // MARK: - HTTP helpers
 
     private func postForm(_ endpoint: String, form: [String: String]) async throws -> [String: Any] {
-        guard let url = URL(string: endpoint) else { throw OAuthError.tokenExchangeFailed(L10n.oauthDetailInvalidTokenEndpoint) }
+        guard let url = URL(string: endpoint) else { throw OAuthError.tokenExchangeFailed("Invalid token endpoint URL") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -532,26 +568,26 @@ final class MCPOAuthService: ObservableObject {
 /// Bridges an external MCP server's OAuth state into the HTTP transport's
 /// `Authorization` header.
 @MainActor
-final class OAuthMCPAuthProvider: MCPAuthProvider {
+public final class OAuthMCPAuthProvider: MCPAuthProvider {
     /// Snapshot of the server config this transport was built for. Token lookups
     /// validate against it, so a config edit can't reuse mismatched credentials.
     private let server: ExternalMCPServer
 
-    init(server: ExternalMCPServer) {
+    public init(server: ExternalMCPServer) {
         self.server = server
     }
 
-    func authorizationHeader() async -> String? {
+    public func authorizationHeader() async -> String? {
         guard let token = await MCPOAuthService.shared.validAccessToken(for: server) else { return nil }
         return "Bearer \(token)"
     }
 
-    func refreshedAuthorizationHeader() async -> String? {
+    public func refreshedAuthorizationHeader() async -> String? {
         guard let token = await MCPOAuthService.shared.forceRefreshToken(for: server) else { return nil }
         return "Bearer \(token)"
     }
 
-    func onUnauthorized() {
+    public func onUnauthorized() {
         MCPOAuthService.shared.markNeedsReauth(server.id)
     }
 }

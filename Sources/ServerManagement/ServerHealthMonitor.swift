@@ -1,8 +1,8 @@
 import Foundation
 
 @MainActor
-class ServerHealthMonitor {
-    static let shared = ServerHealthMonitor()
+public final class ServerHealthMonitor {
+    public static let shared = ServerHealthMonitor()
 
     private var monitors: [String: MonitorState] = [:]
     private let maxFailures = 3
@@ -15,21 +15,21 @@ class ServerHealthMonitor {
         var callback: @Sendable (Bool) -> Void
     }
 
-    private init() {}
+    public init() {}
 
     // MARK: - Single Monitor (legacy, used by ProcessManager)
 
-    func startMonitoring(url: String = "http://localhost:8080/health", onStatusChange: @escaping @Sendable (Bool) -> Void) {
+    public func startMonitoring(url: String = "http://localhost:8080/health", onStatusChange: @escaping @Sendable (Bool) -> Void) {
         startMonitoring(id: "__llm_server__", url: url, onStatusChange: onStatusChange)
     }
 
-    func stopMonitoring() {
+    public func stopMonitoring() {
         stopMonitoring(id: "__llm_server__")
     }
 
     // MARK: - Multi Monitor
 
-    func startMonitoring(id: String, url: String, onStatusChange: @escaping @Sendable (Bool) -> Void) {
+    public func startMonitoring(id: String, url: String, onStatusChange: @escaping @Sendable (Bool) -> Void) {
         stopMonitoring(id: id)
 
         let generation = (monitors[id]?.generation ?? 0) + 1
@@ -51,12 +51,12 @@ class ServerHealthMonitor {
         monitors[id] = state
     }
 
-    func stopMonitoring(id: String) {
+    public func stopMonitoring(id: String) {
         monitors[id]?.timer?.invalidate()
         monitors.removeValue(forKey: id)
     }
 
-    func stopAll() {
+    public func stopAll() {
         for (id, _) in monitors {
             stopMonitoring(id: id)
         }

@@ -1,5 +1,35 @@
 import CryptoKit
 import Foundation
+import Model
+import ServerManagement
+import Storage
+import Utility
+
+public enum SemanticIndexError: LocalizedError, Equatable, Sendable {
+    case loadFailed(String)
+    case saveFailed(String)
+    case benchRunning
+    case serverNotRunning
+    case embeddingsParseFailed
+    case httpError(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .loadFailed(detail):
+            "Failed to load index: \(detail)"
+        case let .saveFailed(detail):
+            "Failed to save index: \(detail)"
+        case .benchRunning:
+            "Cannot start indexing while benchmark is running"
+        case .serverNotRunning:
+            "Semantic search server is not running"
+        case .embeddingsParseFailed:
+            "Failed to parse the embeddings response"
+        case let .httpError(code):
+            "HTTP \(code)"
+        }
+    }
+}
 
 /// Index service that makes project exploration target code semantically searchable.
 ///
@@ -12,12 +42,14 @@ import Foundation
 /// isIndexing toggles, so only the indexing banner subscribes to this progress;
 /// ChatView as a whole subscribes only to the service itself, avoiding extra re-evaluation.
 @MainActor
-final class SemanticIndexProgress: ObservableObject {
-    @Published private(set) var progress: Double = 0
-    @Published private(set) var filesTotal: Int = 0
-    @Published private(set) var filesDone: Int = 0
-    @Published private(set) var chunkCount: Int = 0
-    @Published private(set) var currentFile: String?
+public final class SemanticIndexProgress: ObservableObject {
+    @Published public private(set) var progress: Double = 0
+    @Published public private(set) var filesTotal: Int = 0
+    @Published public private(set) var filesDone: Int = 0
+    @Published public private(set) var chunkCount: Int = 0
+    @Published public private(set) var currentFile: String?
+
+    public init() {}
 
     fileprivate func reset() {
         progress = 0
@@ -44,10 +76,39 @@ final class SemanticIndexProgress: ObservableObject {
 }
 
 @MainActor
-class SemanticIndexService: ObservableObject {
-    static let shared = SemanticIndexService()
+public class SemanticIndexService: ObservableObject {
+    public static var shared: SemanticIndexService {
+        get {
+            if let instance = _shared { return instance }
+            let instance = SemanticIndexService()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
 
-    let progress = SemanticIndexProgress()
+    private static var _shared: SemanticIndexService?
+
+    public typealias BoolProvider = @MainActor @Sendable () -> Bool
+
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
+    public nonisolated(unsafe) static var defaultIsBenchRunningProvider: BoolProvider?
+
+    public var settingsProvider: (any AppSettingsProviding)?
+    public var isBenchRunningProvider: BoolProvider
+    public var customEmbeddingsDirectoryURL: URL?
+
+    public var embeddingsDirectoryURL: URL {
+        if let dir = customEmbeddingsDirectoryURL { return dir }
+        if let sp = settingsProvider ?? Self.defaultSettingsProvider?() {
+            return PathResolver.embeddingsDirectoryURL(for: sp.settings)
+        }
+        return PathResolver.embeddingsDirectoryURL(for: AppSettings.default)
+    }
+
+    public let progress = SemanticIndexProgress()
 
     private static let chunkLines = 50
     private static let overlapLines = 5
@@ -57,7 +118,7 @@ class SemanticIndexService: ObservableObject {
     /// up front (minified JS / base64 / test data with thousands of chars on one line)
     /// to keep indexing from hanging.
     private static let maxChunkChars = 12 * 1024
-    nonisolated static let allowedExtensions: Set<String> = [
+    public nonisolated static let allowedExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "java", "kt", "go",
         "rs", "rb", "c", "h", "cpp", "hpp", "m", "mm",
         "md", "yaml", "yml", "toml", "json", "txt", "sh"
@@ -66,7 +127,7 @@ class SemanticIndexService: ObservableObject {
     /// `.gitignore` filters these out, but real cases exist where they get accidentally
     /// tracked or a per-module `build/` isn't caught by the root `.gitignore`, so if a
     /// path component contains one we hard-code its exclusion on both the git and fallback paths.
-    nonisolated static let ignoredDirectoryNames: Set<String> = [
+    public nonisolated static let ignoredDirectoryNames: Set<String> = [
         "node_modules", "Pods", "build", "dist", "target",
         "DerivedData", "__pycache__", "vendor",
         ".gradle", ".idea", "out" // common Android / IntelliJ / Kotlin build outputs
@@ -83,18 +144,17 @@ class SemanticIndexService: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    @Published private(set) var indexedTargetIDs: Set<UUID> = []
-    @Published private(set) var totalChunks: Int = 0
-    @Published private(set) var isIndexing: Bool = false
+    @Published public private(set) var indexedTargetIDs: Set<UUID> = []
+    @Published public private(set) var totalChunks: Int = 0
+    @Published public private(set) var isIndexing: Bool = false
     /// Flag for incremental reindex in progress via FSEvents. Internal mutex solely to
     /// keep it from running concurrently with a full `indexTarget`; separate from
     /// `isIndexing`. No UI impact on chat.
-    @Published private(set) var isReindexingIncremental: Bool = false
-    @Published private(set) var indexingTargetName: String?
-    @Published private(set) var lastError: String?
+    @Published public private(set) var isReindexingIncremental: Bool = false
+    @Published public private(set) var indexingTargetName: String?
+    @Published public private(set) var lastError: String?
 
     private var chunks: [IndexedChunk] = []
-    private let appSettings = AppSettingsService.shared
 
     // Touching @Published directly per file/per chunk would re-evaluate the whole
     // ChatView observing the indexing banner thousands to tens of thousands of times.
@@ -128,15 +188,21 @@ class SemanticIndexService: ObservableObject {
         lastProgressPublishAt = Date()
     }
 
-    init() {
+    public init(
+        embeddingsDirectoryURL: URL? = nil,
+        settingsProvider: (any AppSettingsProviding)? = nil,
+        isBenchRunningProvider: BoolProvider? = nil
+    ) {
+        customEmbeddingsDirectoryURL = embeddingsDirectoryURL
+        self.settingsProvider = settingsProvider ?? Self.defaultSettingsProvider?()
+        self.isBenchRunningProvider = isBenchRunningProvider ?? Self.defaultIsBenchRunningProvider ?? { false }
         load()
     }
 
     // MARK: - Persistence
 
     private var storeURL: URL {
-        PathResolver.embeddingsDirectoryURL(for: appSettings.settings)
-            .appendingPathComponent("index.json")
+        embeddingsDirectoryURL.appendingPathComponent("index.json")
     }
 
     private func load() {
@@ -148,7 +214,7 @@ class SemanticIndexService: ObservableObject {
             totalChunks = chunks.count
             indexedTargetIDs = Set(store.chunks.map(\.targetID))
         } catch {
-            lastError = L10n.indexErrorLoadFailed(error.localizedDescription)
+            lastError = SemanticIndexError.loadFailed(error.localizedDescription).localizedDescription
         }
     }
 
@@ -160,7 +226,7 @@ class SemanticIndexService: ObservableObject {
     private func save() {
         let snapshot = chunks
         let url = storeURL
-        let dir = PathResolver.embeddingsDirectoryURL(for: appSettings.settings)
+        let dir = embeddingsDirectoryURL
         Task.detached(priority: .utility) { [weak self] in
             do {
                 if !FileManager.default.fileExists(atPath: dir.path) {
@@ -170,7 +236,7 @@ class SemanticIndexService: ObservableObject {
                 let data = try JSONEncoder().encode(store)
                 try data.write(to: url, options: .atomic)
             } catch {
-                let message = L10n.indexErrorSaveFailed(error.localizedDescription)
+                let message = SemanticIndexError.saveFailed(error.localizedDescription).localizedDescription
                 await MainActor.run { [weak self] in
                     self?.lastError = message
                 }
@@ -180,17 +246,17 @@ class SemanticIndexService: ObservableObject {
 
     // MARK: - Indexing
 
-    func indexTarget(_ target: ExplorationTarget) async {
+    public func indexTarget(_ target: ExplorationTarget) async {
         guard !isIndexing else { return }
         // During benchmark runs we keep chatting while llama-server's prompt cache stays
         // warm, so avoid GPU contention from the embedding API. Rejecting here on the
         // service side provides defense-in-depth even if the UI fails to disable it.
-        if BenchRunnerService.shared.isRunning {
-            lastError = L10n.indexErrorBenchRunning
+        if isBenchRunningProvider() {
+            lastError = SemanticIndexError.benchRunning.localizedDescription
             return
         }
         guard EmbeddingServerService.shared.status == .running else {
-            lastError = L10n.indexErrorServerNotRunning
+            lastError = SemanticIndexError.serverNotRunning.localizedDescription
             return
         }
         isIndexing = true
@@ -283,7 +349,7 @@ class SemanticIndexService: ObservableObject {
     /// full completion, and the original `urls` unchanged when start is rejected
     /// (= nothing was processed, so all can be re-queued).
     @discardableResult
-    func reindexFiles(
+    public func reindexFiles(
         _ urls: [URL],
         in target: ExplorationTarget,
         shouldContinue: @MainActor () -> Bool = { true },
@@ -294,7 +360,7 @@ class SemanticIndexService: ObservableObject {
         // The janitor-driven incremental reindex is a user-invisible path, but it would
         // pollute the benchmark samples, so reject it too. Return the original URL list
         // unchanged so it gets re-queued.
-        if BenchRunnerService.shared.isRunning { return urls }
+        if isBenchRunningProvider() { return urls }
         guard !urls.isEmpty else { return [] }
         isReindexingIncremental = true
         defer { isReindexingIncremental = false }
@@ -359,7 +425,7 @@ class SemanticIndexService: ObservableObject {
     /// URLs so the caller can enqueue them into `IndexJanitorService`'s dirty queue to be
     /// processed via the normal idle path.
     /// - Heavy (scans files on large repos), so call it detached.
-    func detectStaleFiles(in target: ExplorationTarget) async -> [URL] {
+    public func detectStaleFiles(in target: ExplorationTarget) async -> [URL] {
         guard indexedTargetIDs.contains(target.id) else { return [] }
         let rootURL = URL(fileURLWithPath: PathResolver.expandTilde(target.path))
 
@@ -413,14 +479,14 @@ class SemanticIndexService: ObservableObject {
         return stale
     }
 
-    func removeTarget(_ target: ExplorationTarget) {
+    public func removeTarget(_ target: ExplorationTarget) {
         chunks.removeAll { $0.targetID == target.id }
         indexedTargetIDs.remove(target.id)
         totalChunks = chunks.count
         save()
     }
 
-    func clearAll() {
+    public func clearAll() {
         chunks.removeAll()
         indexedTargetIDs.removeAll()
         totalChunks = 0
@@ -515,7 +581,7 @@ class SemanticIndexService: ObservableObject {
     }
 
     /// Returns SHA256 as a hex string. CryptoKit requires macOS 10.15+.
-    nonisolated static func sha256(_ text: String) -> String {
+    public nonisolated static func sha256(_ text: String) -> String {
         let digest = SHA256.hash(data: Data(text.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -531,7 +597,7 @@ class SemanticIndexService: ObservableObject {
     ///   within one file from monopolizing the top and skewing results.
     /// - `mergeAdjacent`: whether to merge chunks with nearby line ranges (gap ≤ 5) within
     ///   the same file into one. Reduces the count when injecting into auto-RAG.
-    func search(
+    public func search(
         query: String,
         k: Int = 10,
         targetIDs: Set<UUID>? = nil,
@@ -734,7 +800,7 @@ class SemanticIndexService: ObservableObject {
                 code: -1,
                 // Reaches `lastError` through the per-file catch in the indexing
                 // loop, so keep the description localized.
-                userInfo: [NSLocalizedDescriptionKey: L10n.indexErrorEmbeddingsParseFailed]
+                userInfo: [NSLocalizedDescriptionKey: SemanticIndexError.embeddingsParseFailed.localizedDescription]
             )
         }
         return embeddingArr.map { Float($0) }
@@ -780,7 +846,7 @@ class SemanticIndexService: ObservableObject {
 
     /// Version callable from both the main thread and the background. Marked nonisolated
     /// since it touches no global state, so it can be called from Task.detached.
-    nonisolated static func collectFilesNonIsolated(under root: URL) -> [URL] {
+    public nonisolated static func collectFilesNonIsolated(under root: URL) -> [URL] {
         // Worktrees nested under the parent repo (e.g. `.claude/worktrees/feature-x`) are
         // meant to be indexed independently as separate targets, so exclude them when
         // collecting the parent repo. Including them would explode embeds to (worktree count
@@ -804,7 +870,7 @@ class SemanticIndexService: ObservableObject {
     /// HEAD def456
     /// branch refs/heads/feature-x
     /// ```
-    nonisolated static func nestedWorktreePathsNonIsolated(under root: URL) -> Set<String> {
+    public nonisolated static func nestedWorktreePathsNonIsolated(under root: URL) -> Set<String> {
         let gitDir = root.appendingPathComponent(".git")
         guard FileManager.default.fileExists(atPath: gitDir.path) else { return [] }
 
@@ -845,7 +911,7 @@ class SemanticIndexService: ObservableObject {
     /// Gets the list of "tracked + untracked but not gitignored" files via
     /// `git ls-files -co --exclude-standard`. Respects .gitignore / .git/info/exclude /
     /// global gitignore all. Files under paths in `excluding` are excluded (nested worktrees etc.).
-    nonisolated static func gitTrackedFilesNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL]? {
+    public nonisolated static func gitTrackedFilesNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL]? {
         let gitDir = root.appendingPathComponent(".git")
         guard FileManager.default.fileExists(atPath: gitDir.path) else { return nil }
 
@@ -902,7 +968,7 @@ class SemanticIndexService: ObservableObject {
         return files
     }
 
-    nonisolated static func fallbackFileWalkNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL] {
+    public nonisolated static func fallbackFileWalkNonIsolated(under root: URL, excluding: Set<String> = []) -> [URL] {
         // Skip the entire subtree when a path in `excluding` is reached. Normalize by trailing `/`.
         let excludePaths: Set<String> = Set(excluding.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
         guard let enumerator = FileManager.default.enumerator(
@@ -933,25 +999,25 @@ class SemanticIndexService: ObservableObject {
 
 // MARK: - Models
 
-struct IndexedChunk: Codable {
-    let id: UUID
-    let targetID: UUID
-    let relativePath: String
-    let absolutePath: String
-    let startLine: Int
-    let endLine: Int
-    let content: String
-    let vector: [Float]
+public struct IndexedChunk: Codable, Sendable {
+    public let id: UUID
+    public let targetID: UUID
+    public let relativePath: String
+    public let absolutePath: String
+    public let startLine: Int
+    public let endLine: Int
+    public let content: String
+    public let vector: [Float]
     /// SHA256 (hex) of the chunk body. For the content hash cache — if a chunk with
     /// identical content is already indexed, the vector is reused and no embed call is
     /// needed. Optional for compatibility with old data; nil chunks are treated as a cache
     /// miss and kept until re-embedded.
-    let contentHash: String?
+    public let contentHash: String?
     /// The file's mtime at ingest time (epoch seconds). Used by launch-time catchup to detect
     /// files that changed while the app was down. Optional for compatibility with old data.
-    let fileMtime: TimeInterval?
+    public let fileMtime: TimeInterval?
 
-    init(
+    public init(
         id: UUID,
         targetID: UUID,
         relativePath: String,
@@ -975,7 +1041,7 @@ struct IndexedChunk: Codable {
         self.fileMtime = fileMtime
     }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         // To decode old JSON (without contentHash / fileMtime), allow nil for the new fields
         // via `decodeIfPresent`.
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -992,13 +1058,29 @@ struct IndexedChunk: Codable {
     }
 }
 
-struct SearchResult {
-    let score: Float
-    let relativePath: String
-    let absolutePath: String
-    let startLine: Int
-    let endLine: Int
-    let content: String
+public struct SearchResult: Sendable {
+    public let score: Float
+    public let relativePath: String
+    public let absolutePath: String
+    public let startLine: Int
+    public let endLine: Int
+    public let content: String
+
+    public init(
+        score: Float,
+        relativePath: String,
+        absolutePath: String,
+        startLine: Int,
+        endLine: Int,
+        content: String
+    ) {
+        self.score = score
+        self.relativePath = relativePath
+        self.absolutePath = absolutePath
+        self.startLine = startLine
+        self.endLine = endLine
+        self.content = content
+    }
 }
 
 private struct IndexStore: Codable {

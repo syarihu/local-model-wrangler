@@ -1,145 +1,41 @@
 import Foundation
-
-/// Dedicated ObservableObject that decouples high-frequency log lines from
-/// the host service's subscribers. Upper-level Views like `ChatView` /
-/// `ServerManagementView` often only want to observe low-frequency values
-/// such as status, so we confine log publishing to this buffer and let only
-/// the log-display View subscribe to it.
-/// Shared by single-stream uses (`ProcessManager` / `EmbeddingServerService`).
-@MainActor
-final class LogBuffer: ObservableObject {
-    @Published private(set) var logLines: [String] = []
-
-    private var pendingLogLines: [String] = []
-    private var logFlushTask: Task<Void, Never>?
-    private let flushInterval: TimeInterval
-    private let maxLines: Int
-
-    init(flushInterval: TimeInterval = 0.15, maxLines: Int = 200) {
-        self.flushInterval = flushInterval
-        self.maxLines = maxLines
-    }
-
-    /// Splits `text` by newlines, skips empty lines and lines matching the
-    /// exclusion patterns, and queues the rest into pending. Publishes them
-    /// together after `flushInterval`.
-    func append(_ text: String, dropContaining: [String] = []) {
-        let lines = text.components(separatedBy: .newlines)
-        for line in lines where !line.isEmpty {
-            if dropContaining.contains(where: { line.contains($0) }) { continue }
-            pendingLogLines.append(line)
-        }
-        scheduleFlush()
-    }
-
-    private func scheduleFlush() {
-        guard logFlushTask == nil else { return }
-        logFlushTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: UInt64(self.flushInterval * 1_000_000_000))
-            self.logFlushTask = nil
-            self.flush()
-        }
-    }
-
-    private func flush() {
-        guard !pendingLogLines.isEmpty else { return }
-        var merged = logLines
-        merged.append(contentsOf: pendingLogLines)
-        if merged.count > maxLines {
-            merged = Array(merged.suffix(maxLines))
-        }
-        logLines = merged
-        pendingLogLines.removeAll(keepingCapacity: true)
-    }
-}
-
-/// Dict-keyed variant that holds a line array per repoID. Used when one
-/// service aggregates multiple log streams, like `MCPServerManager.serverLogs`
-/// / `RepoService.buildLog`. Separating observation lets upper Views subscribe
-/// only to the card-list state (server status / config) so they aren't
-/// re-evaluated on log updates.
-@MainActor
-final class KeyedLogBuffer: ObservableObject {
-    @Published private(set) var logs: [String: [String]] = [:]
-
-    private var pendingLogs: [String: [String]] = [:]
-    private var logFlushTask: Task<Void, Never>?
-    private let flushInterval: TimeInterval
-    private let maxLinesPerKey: Int
-
-    init(flushInterval: TimeInterval = 0.15, maxLinesPerKey: Int = 500) {
-        self.flushInterval = flushInterval
-        self.maxLinesPerKey = maxLinesPerKey
-    }
-
-    func logs(for key: String) -> [String] {
-        logs[key] ?? []
-    }
-
-    /// Splits and appends `text` into the queue for the given key. Publishes
-    /// them together after `flushInterval`.
-    func append(key: String, text: String) {
-        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return }
-        pendingLogs[key, default: []].append(contentsOf: lines)
-        scheduleFlush()
-    }
-
-    func reset(key: String) {
-        pendingLogs[key] = nil
-        if logs[key] != nil {
-            logs[key] = []
-        }
-    }
-
-    private func scheduleFlush() {
-        guard logFlushTask == nil else { return }
-        logFlushTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: UInt64(self.flushInterval * 1_000_000_000))
-            self.logFlushTask = nil
-            self.flush()
-        }
-    }
-
-    private func flush() {
-        guard !pendingLogs.isEmpty else { return }
-        // Repeating `logs[key] = ...` per key would fire @Published once per
-        // key, causing Views that subscribe to the whole object (LogPanelView /
-        // ServerEditSheet) to be re-evaluated multiple times per flush. Merge
-        // locally first, then assign to self.logs exactly once at the end.
-        var next = logs
-        for (key, newLines) in pendingLogs {
-            var existing = next[key] ?? []
-            existing.append(contentsOf: newLines)
-            if existing.count > maxLinesPerKey {
-                existing = Array(existing.suffix(maxLinesPerKey))
-            }
-            next[key] = existing
-        }
-        pendingLogs.removeAll(keepingCapacity: true)
-        logs = next
-    }
-}
+import Model
+import Storage
+import Utility
 
 @MainActor
-class ProcessManager: ObservableObject {
+public final class ProcessManager: ObservableObject {
     /// Canonical instance referenced when services outside the UI hierarchy
     /// (e.g. `SemanticIndexService`) pause/restart the chat server.
     /// `StatusBarManager` and `SettingsWindow` share the same instance.
-    static let shared = ProcessManager()
+    public static var shared: ProcessManager {
+        get {
+            if let instance = _shared { return instance }
+            let instance = ProcessManager()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
 
-    @Published var status: ServerStatus = .stopped
-    @Published var sandboxEnabled: Bool = UserDefaults.standard.object(forKey: "sandboxEnabled") as? Bool ?? true
-    @Published var useMLXProxy: Bool = UserDefaults.standard.object(forKey: "useMLXProxy") as? Bool ?? false
-    @Published var toolMode: String = UserDefaults.standard.string(forKey: "toolMode") ?? "slim"
-    @Published var verboseProxy: Bool = UserDefaults.standard.object(forKey: "verboseProxy") as? Bool ?? false
+    private static var _shared: ProcessManager?
+
+    public static var baseDirectoryURLProvider: @Sendable () -> URL = {
+        PathResolver.baseDirectoryURL(for: AppSettings.default)
+    }
+
+    @Published public var status: ServerStatus = .stopped
+    @Published public var sandboxEnabled: Bool = UserDefaults.standard.object(forKey: "sandboxEnabled") as? Bool ?? true
+    @Published public var useMLXProxy: Bool = UserDefaults.standard.object(forKey: "useMLXProxy") as? Bool ?? false
+    @Published public var toolMode: String = UserDefaults.standard.string(forKey: "toolMode") ?? "slim"
+    @Published public var verboseProxy: Bool = UserDefaults.standard.object(forKey: "verboseProxy") as? Bool ?? false
 
     /// Log lines are published separately via `logBuffer`. Since this does not
     /// fire `ProcessManager`'s own `@Published`, subscribers that only care
     /// about `status` (like `ChatView`) aren't dragged in on log flushes.
-    let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 200)
+    public let logBuffer = LogBuffer(flushInterval: 0.15, maxLines: 200)
 
     /// Write queue that persists llama-server / mlx-lm stdout+stderr to a file.
     /// The UI's `LogBuffer` is capped at 200 lines, so long-lived logs needed
@@ -152,8 +48,8 @@ class ProcessManager: ObservableObject {
     )
 
     /// `~/.local-model-wrangler/logs/llama-server.log`
-    var serverLogFileURL: URL {
-        AppSettingsService.shared.baseDirectoryURL
+    public var serverLogFileURL: URL {
+        Self.baseDirectoryURLProvider()
             .appendingPathComponent("logs", isDirectory: true)
             .appendingPathComponent("llama-server.log")
     }
@@ -173,38 +69,40 @@ class ProcessManager: ObservableObject {
     private let startupGracePeriod: TimeInterval = 10
     private let healthMonitor = ServerHealthMonitor.shared
 
-    var hasProcess: Bool {
+    public init() {}
+
+    public var hasProcess: Bool {
         process != nil
     }
 
     /// True when the Anthropic-compatible proxy (the Claude Code endpoint) is
     /// up — either because the server was started in proxy mode (`useMLXProxy`),
     /// or because a standalone proxy was started after the fact.
-    var anthropicProxyRunning: Bool {
+    public var anthropicProxyRunning: Bool {
         if status == .running, useMLXProxy { return true }
         if auxProxyProcess?.isRunning == true { return true }
         return anthropicProxyAdopted
     }
 
-    func setSandboxEnabled(_ enabled: Bool) {
+    public func setSandboxEnabled(_ enabled: Bool) {
         guard status == .stopped else { return }
         sandboxEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "sandboxEnabled")
     }
 
-    func setUseMLXProxy(_ enabled: Bool) {
+    public func setUseMLXProxy(_ enabled: Bool) {
         guard status == .stopped else { return }
         useMLXProxy = enabled
         UserDefaults.standard.set(enabled, forKey: "useMLXProxy")
     }
 
-    func setToolMode(_ mode: String) {
+    public func setToolMode(_ mode: String) {
         guard status == .stopped else { return }
         toolMode = mode
         UserDefaults.standard.set(mode, forKey: "toolMode")
     }
 
-    func setVerboseProxy(_ enabled: Bool) {
+    public func setVerboseProxy(_ enabled: Bool) {
         guard status == .stopped else { return }
         verboseProxy = enabled
         UserDefaults.standard.set(enabled, forKey: "verboseProxy")
@@ -212,7 +110,7 @@ class ProcessManager: ObservableObject {
 
     // MARK: - Start
 
-    func start(model: ModelConfig) {
+    public func start(model: ModelConfig) {
         guard status == .stopped || status == .error else { return }
 
         if process != nil {
@@ -331,7 +229,7 @@ class ProcessManager: ObservableObject {
     ///
     /// Used by the CLI bridge for `lmw run claude` so the user doesn't have to
     /// flip the proxy toggle and restart the server by hand.
-    func ensureAnthropicProxy() async -> Bool {
+    public func ensureAnthropicProxy() async -> Bool {
         if anthropicProxyRunning { return true }
 
         // A proxy may already be listening on the port — started in proxy mode,
@@ -448,7 +346,7 @@ class ProcessManager: ObservableObject {
 
     // MARK: - Stop
 
-    func stop() {
+    public func stop() {
         healthMonitor.stopMonitoring()
         status = .stopped
 
@@ -467,7 +365,7 @@ class ProcessManager: ObservableObject {
     /// must reliably kill child processes before the app exits. `stop`'s async
     /// dispatch loses the race and leaves orphaned processes when the app
     /// itself disappears, so use this at shutdown time.
-    func stopSync(timeout: TimeInterval = 2.0) {
+    public func stopSync(timeout: TimeInterval = 2.0) {
         healthMonitor.stopMonitoring()
         status = .stopped
 
@@ -599,7 +497,7 @@ class ProcessManager: ObservableObject {
         }
     }
 
-    private func observePipe(_ pipe: Pipe, queue: DispatchQueue, handler: @escaping (String) -> Void) {
+    private func observePipe(_ pipe: Pipe, queue: DispatchQueue, handler: @escaping @Sendable (String) -> Void) {
         let fileHandle = pipe.fileHandleForReading
         queue.async {
             while true {

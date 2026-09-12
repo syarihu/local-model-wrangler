@@ -3,20 +3,6 @@ import Model
 import Yams
 
 @MainActor
-public protocol AppSettingsProviding: AnyObject {
-    var settings: AppSettings { get }
-    var baseDirectoryURL: URL { get }
-    var configDirectoryURL: URL { get }
-    var reposDirectoryURL: URL { get }
-    var modelsDirectoryURL: URL { get }
-    var modelsConfigURL: URL { get }
-    var reposConfigURL: URL { get }
-    var explorationTargetsConfigURL: URL { get }
-    var externalMCPConfigURL: URL { get }
-    func ensureDirectoryStructure()
-}
-
-@MainActor
 class AppSettingsService: ObservableObject, AppSettingsProviding {
     static let shared = AppSettingsService()
 

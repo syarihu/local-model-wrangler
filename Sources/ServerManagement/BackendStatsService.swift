@@ -1,4 +1,5 @@
 import Foundation
+import Model
 
 /// Live context-window / token-throughput stats for the chat backend.
 ///
@@ -12,18 +13,20 @@ import Foundation
 ///   all tool-call rounds.
 /// - `tokensPerSecond`: derived from first→last token time within the turn.
 @MainActor
-class BackendStatsService: ObservableObject {
-    static let shared = BackendStatsService()
+public final class BackendStatsService: ObservableObject {
+    public static let shared = BackendStatsService()
 
-    @Published var maxContext: Int?
-    @Published var displayedTotalContext: Int = 0
-    @Published var turnOutputTokens: Int = 0
-    @Published var firstTokenAt: Date?
-    @Published var lastTokenAt: Date?
+    @Published public var maxContext: Int?
+    @Published public var displayedTotalContext: Int = 0
+    @Published public var turnOutputTokens: Int = 0
+    @Published public var firstTokenAt: Date?
+    @Published public var lastTokenAt: Date?
 
     private var lastModelKey: String?
 
-    var tokensPerSecond: Double? {
+    public init() {}
+
+    public var tokensPerSecond: Double? {
         guard let first = firstTokenAt,
               let last = lastTokenAt,
               turnOutputTokens > 1
@@ -35,20 +38,20 @@ class BackendStatsService: ObservableObject {
 
     // MARK: - Turn lifecycle
 
-    func startTurn() {
+    public func startTurn() {
         turnOutputTokens = 0
         firstTokenAt = nil
         lastTokenAt = nil
     }
 
-    func recordOutputToken() {
+    public func recordOutputToken() {
         recordOutputTokens(count: 1)
     }
 
     /// Adds the token count observed over a window in one shot. During
     /// streaming, the SSE receive loop buffers for ~30ms before calling this,
     /// compressing @Published firings from one-per-token to one-per-flush.
-    func recordOutputTokens(count: Int) {
+    public func recordOutputTokens(count: Int) {
         guard count > 0 else { return }
         let now = Date()
         if firstTokenAt == nil { firstTokenAt = now }
@@ -57,7 +60,7 @@ class BackendStatsService: ObservableObject {
         displayedTotalContext += count
     }
 
-    func setUsage(promptTokens: Int, completionTokens _: Int, totalTokens: Int) {
+    public func setUsage(promptTokens: Int, completionTokens _: Int, totalTokens: Int) {
         // `totalTokens` is authoritative for the just-completed request and
         // matches the full prompt + completion at that point in time, so we
         // overwrite our running estimate with it.
@@ -70,7 +73,7 @@ class BackendStatsService: ObservableObject {
     /// Resolve and cache `maxContext` for the current model. Cheap (returns
     /// immediately if already cached for the same model), so safe to call on
     /// every send.
-    func refreshMaxContext(serverURL: URL, model: ModelConfig?) async {
+    public func refreshMaxContext(serverURL: URL, model: ModelConfig?) async {
         let key = modelKey(for: model)
         if maxContext != nil, lastModelKey == key { return }
 

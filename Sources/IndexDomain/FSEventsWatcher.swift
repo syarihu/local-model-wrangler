@@ -12,8 +12,8 @@ import Foundation
 ///   (the default is per-directory, which then needs an `enumerator` and is awkward)
 /// - `kFSEventStreamCreateFlagNoDefer` shortens the delay of the first event
 /// - Stores self in the `info` pointer to thread it through the C callback
-final class FSEventsWatcher {
-    typealias ChangeHandler = @Sendable ([URL]) -> Void
+public final class FSEventsWatcher: @unchecked Sendable {
+    public typealias ChangeHandler = @Sendable ([URL]) -> Void
 
     private let path: String
     private let latency: CFTimeInterval
@@ -26,7 +26,7 @@ final class FSEventsWatcher {
     ///   - latency: event coalescing interval (seconds). Multiple events
     ///     occurring within this window are delivered together in one callback.
     ///   - onChange: handler receiving the array of changed file URLs
-    init(path: String, latency: CFTimeInterval = 1.0, onChange: @escaping ChangeHandler) {
+    public init(path: String, latency: CFTimeInterval = 1.0, onChange: @escaping ChangeHandler) {
         self.path = path
         self.latency = latency
         self.onChange = onChange
@@ -37,7 +37,7 @@ final class FSEventsWatcher {
         stopUnsafe()
     }
 
-    func start() {
+    public func start() {
         guard stream == nil else { return }
 
         var context = FSEventStreamContext(
@@ -91,7 +91,7 @@ final class FSEventsWatcher {
         stream = s
     }
 
-    func stop() {
+    public func stop() {
         stopUnsafe()
     }
 

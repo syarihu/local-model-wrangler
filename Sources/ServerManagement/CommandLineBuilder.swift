@@ -1,53 +1,59 @@
 import Foundation
+import Model
+import Storage
+import Utility
 
 @MainActor
-struct CommandLineBuilder {
-    static var llamaServerPath: URL {
-        let repoService = RepoService.shared
-        if let repo = repoService.reposConfig.repos["llama-cpp"] {
-            return repoService.repoLocalURL(for: repo)
+public struct CommandLineBuilder {
+    public static var defaultSettings: @MainActor () -> AppSettings = { AppSettings.default }
+    public static var repoService: @MainActor () -> RepoService = { RepoService.shared }
+
+    public static var llamaServerPath: URL {
+        let repoSvc = repoService()
+        if let repo = repoSvc.reposConfig.repos["llama-cpp"] {
+            return repoSvc.repoLocalURL(for: repo)
                 .appendingPathComponent("build/bin/llama-server")
         }
         return URL(fileURLWithPath: PathResolver.expandTilde("~/git/oss/llama.cpp/build/bin/llama-server"))
     }
 
-    static var mlxServerPath: URL {
-        let path = AppSettingsService.shared.settings.mlxVenvPath
+    public static var mlxServerPath: URL {
+        let path = defaultSettings().mlxVenvPath
         return URL(fileURLWithPath: PathResolver.expandTilde(path))
     }
 
-    static var uvPath: URL {
-        let path = AppSettingsService.shared.settings.uvPath
+    public static var uvPath: URL {
+        let path = defaultSettings().uvPath
         return URL(fileURLWithPath: PathResolver.expandTilde(path))
     }
 
-    static var mlxProxyRepoPath: URL {
-        let repoService = RepoService.shared
-        if let repo = repoService.reposConfig.repos["claude-code-mlx-proxy"] {
-            return repoService.repoLocalURL(for: repo)
+    public static var mlxProxyRepoPath: URL {
+        let repoSvc = repoService()
+        if let repo = repoSvc.reposConfig.repos["claude-code-mlx-proxy"] {
+            return repoSvc.repoLocalURL(for: repo)
         }
         return URL(fileURLWithPath: PathResolver.expandTilde("~/git/oss/claude-code-mlx-proxy"))
     }
 
-    static let mlxBackendPort = 8080
-    static let mlxProxyPort = 8888
+    public static let mlxBackendPort = 8080
+    public static let mlxProxyPort = 8888
 
-    static let sandboxProfile = """
+    public static let sandboxProfile = """
     (version 1)
     (allow default)
     (deny network-outbound (remote ip "*:*"))
     (allow network-outbound (remote ip "localhost:*"))
     """
 
-    static func serverPath(for model: ModelConfig) -> URL {
+    public static func serverPath(for model: ModelConfig) -> URL {
         model.isMLX ? mlxServerPath : llamaServerPath
     }
 
-    static func buildArguments(for model: ModelConfig) -> [String] {
+    public static func buildArguments(for model: ModelConfig) -> [String] {
         model.isMLX ? buildMLXArguments(for: model) : buildLlamaArguments(for: model)
     }
 
-    static func buildMLXArguments(for model: ModelConfig) -> [String] {
+    public static func buildMLXArguments(for model: ModelConfig) -> [String] {
         var args: [String] = []
 
         if let hfRepo = model.hfRepo {
@@ -85,7 +91,7 @@ struct CommandLineBuilder {
         return args
     }
 
-    static func healthCheckURL(for model: ModelConfig, useMLXProxy: Bool) -> String {
+    public static func healthCheckURL(for model: ModelConfig, useMLXProxy: Bool) -> String {
         if model.isMLX {
             if useMLXProxy {
                 return "http://localhost:\(mlxProxyPort)/health"
@@ -96,7 +102,7 @@ struct CommandLineBuilder {
         return "http://localhost:8080/health"
     }
 
-    static func buildMLXProxyEnvironment(
+    public static func buildMLXProxyEnvironment(
         for model: ModelConfig,
         toolMode: String = "slim",
         toolDescLimit: Int = 200,
@@ -121,7 +127,7 @@ struct CommandLineBuilder {
         return env
     }
 
-    static func buildLlamaArguments(for model: ModelConfig) -> [String] {
+    public static func buildLlamaArguments(for model: ModelConfig) -> [String] {
         var args: [String] = []
 
         if let hfRepo = model.hfRepo {
@@ -248,7 +254,7 @@ struct CommandLineBuilder {
         return args
     }
 
-    static func buildCommand(for model: ModelConfig, sandboxEnabled: Bool, useMLXProxy: Bool = false) -> String {
+    public static func buildCommand(for model: ModelConfig, sandboxEnabled: Bool, useMLXProxy: Bool = false) -> String {
         if model.isMLX {
             if useMLXProxy {
                 let uvBinary = shellEscape(expandTilde(uvPath.path))

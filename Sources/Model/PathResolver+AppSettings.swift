@@ -1,9 +1,7 @@
-@_exported import CommandSecurity
 import Foundation
-@_exported import ToolDomain
-@_exported import Utility
+import Utility
 
-extension PathResolver {
+public extension PathResolver {
     static func baseDirectoryURL(for settings: AppSettings) -> URL {
         URL(fileURLWithPath: expandTilde(settings.baseDirectory))
     }
@@ -73,5 +71,22 @@ extension PathResolver {
 
     static func settingsURL(for settings: AppSettings) -> URL {
         configDirectoryURL(for: settings).appendingPathComponent("settings.yaml")
+    }
+
+    static func ensureDirectoryStructure(for settings: AppSettings) {
+        let fm = FileManager.default
+        let dirs = [
+            baseDirectoryURL(for: settings),
+            configDirectoryURL(for: settings),
+            reposDirectoryURL(for: settings),
+            modelsDirectoryURL(for: settings),
+            embeddingsDirectoryURL(for: settings),
+            auxiliaryModelsDirectoryURL(for: settings),
+            logsDirectoryURL(for: settings),
+            commandLogsDirectoryURL(for: settings)
+        ]
+        for dir in dirs {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
     }
 }

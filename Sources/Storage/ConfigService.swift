@@ -1,20 +1,51 @@
 import Foundation
+import Model
+import Utility
 import Yams
 
+public enum ConfigError: LocalizedError, Equatable, Sendable {
+    case loadFailed(String)
+    case saveFailed(String)
+    case modelAlreadyExists(String)
+    case modelNotFound(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .loadFailed(msg): "Failed to load models.yaml: \(msg)"
+        case let .saveFailed(msg): "Failed to save models.yaml: \(msg)"
+        case let .modelAlreadyExists(id): "Model '\(id)' already exists"
+        case let .modelNotFound(id): "Model '\(id)' not found"
+        }
+    }
+}
+
 @MainActor
-class ConfigService: ObservableObject {
-    static let shared = ConfigService()
+public final class ConfigService: ObservableObject {
+    public static var shared: ConfigService {
+        get {
+            if let instance = _shared { return instance }
+            let defaultPath = PathResolver.modelsConfigURL(for: AppSettings.default)
+            let instance = ConfigService(configPath: defaultPath)
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
 
-    @Published var config: ModelsConfig = .init(models: [:])
-    @Published var selectedModelID: String?
-    @Published var lastError: String?
+    private static var _shared: ConfigService?
 
-    private let settingsProvider: AppSettingsProviding
+    @Published public var config: ModelsConfig = .init(models: [:])
+    @Published public var selectedModelID: String?
+    @Published public var lastError: String?
+
+    private let settingsProvider: (any AppSettingsProviding)?
     private var configPath: URL
 
-    init(configPath: URL? = nil, settingsProvider: AppSettingsProviding = AppSettingsService.shared) {
+    public init(configPath: URL? = nil, settingsProvider: (any AppSettingsProviding)? = nil) {
         self.settingsProvider = settingsProvider
-        let defaultPath = settingsProvider.modelsConfigURL
+        let defaultPath = settingsProvider?.modelsConfigURL ?? PathResolver.modelsConfigURL(for: AppSettings.default)
         self.configPath = configPath ?? defaultPath
         _ = load()
     }
@@ -22,7 +53,7 @@ class ConfigService: ObservableObject {
     // MARK: - Load
 
     @discardableResult
-    func load() -> Bool {
+    public func load() -> Bool {
         do {
             let content = try String(contentsOf: configPath, encoding: .utf8)
             let yamlNode = try Yams.load(yaml: content)
@@ -49,7 +80,7 @@ class ConfigService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = L10n.configErrorLoadFailed(error.localizedDescription)
+            lastError = ConfigError.loadFailed(error.localizedDescription).errorDescription
             return false
         }
     }
@@ -57,7 +88,7 @@ class ConfigService: ObservableObject {
     // MARK: - Save
 
     @discardableResult
-    func save() -> Bool {
+    public func save() -> Bool {
         do {
             // Preserve the on-disk model order: write in `config.order`, with any
             // keys not yet tracked appended (sorted, for determinism). Building a
@@ -118,7 +149,7 @@ class ConfigService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = L10n.configErrorSaveFailed(error.localizedDescription)
+            lastError = ConfigError.saveFailed(error.localizedDescription).errorDescription
             return false
         }
     }
@@ -128,7 +159,7 @@ class ConfigService: ObservableObject {
     /// Keys in the order they should be written to disk: the tracked `config.order`
     /// first (skipping any deleted models), then any models not yet present in the
     /// order array, appended in sorted order for determinism.
-    private func orderedKeysForSave() -> [String] {
+    public func orderedKeysForSave() -> [String] {
         var result = config.order.filter { config.models[$0] != nil }
         let seen = Set(result)
         for key in config.models.keys.sorted() where !seen.contains(key) {
@@ -140,8 +171,9 @@ class ConfigService: ObservableObject {
     /// Model IDs in the order they should be displayed in the UI, honoring the
     /// user's `modelListSortOrder` preference. `.configOrder` mirrors the on-disk
     /// order; `.alphabetical` sorts by display name (case-insensitive).
-    func displayOrderedModelIDs() -> [String] {
-        switch settingsProvider.settings.modelListSortOrder {
+    public func displayOrderedModelIDs() -> [String] {
+        let sortOrder = settingsProvider?.settings.modelListSortOrder ?? .configOrder
+        switch sortOrder {
         case .configOrder:
             return orderedKeysForSave()
         case .alphabetical:
@@ -157,7 +189,7 @@ class ConfigService: ObservableObject {
     /// an unordered dictionary, so a second `compose` pass is used purely to recover
     /// the key order. Keys not present in `knownKeys` (failed to parse) are skipped;
     /// any known key missing from the document is appended (sorted) defensively.
-    private static func parseModelOrder(yaml: String, knownKeys: Set<String>) -> [String] {
+    public static func parseModelOrder(yaml: String, knownKeys: Set<String>) -> [String] {
         var order: [String] = []
         if let root = try? Yams.compose(yaml: yaml),
            let modelsMapping = root["models"]?.mapping {
@@ -200,7 +232,7 @@ class ConfigService: ObservableObject {
     // MARK: - CRUD
 
     @discardableResult
-    func addModel(id: String, model: ModelConfig) -> Bool {
+    public func addModel(id: String, model: ModelConfig) -> Bool {
         // Invariant: the dict key and ModelConfig.id must always match.
         var m = model
         m.id = id
@@ -218,7 +250,7 @@ class ConfigService: ObservableObject {
     }
 
     @discardableResult
-    func deleteModel(id: String) -> Bool {
+    public func deleteModel(id: String) -> Bool {
         let snapshot = config
         let snapshotSelectedID = selectedModelID
         config.models.removeValue(forKey: id)
@@ -239,10 +271,11 @@ class ConfigService: ObservableObject {
     }
 
     /// Returns the new ID only on success. On save failure, rolls back the in-memory state and returns `nil`.
-    func duplicateModel(id: String) -> String? {
+    public func duplicateModel(id: String, nameFormatter: ((String) -> String)? = nil) -> String? {
         guard let original = config.models[id] else { return nil }
         var newModel = original
-        newModel.name = L10n.modelDuplicateNameFormat(original.name)
+        let format = nameFormatter ?? { "\($0) (Copy)" }
+        newModel.name = format(original.name)
         let newID = "\(id)_copy_\(Int(Date().timeIntervalSince1970))"
         // Invariant: the dict key and ModelConfig.id must always match.
         newModel.id = newID
@@ -269,7 +302,7 @@ class ConfigService: ObservableObject {
     /// failure. The caller is responsible for validating that `newID` is non-empty
     /// and not already taken.
     @discardableResult
-    func updateModel(oldID: String, newID: String, model: ModelConfig) -> Bool {
+    public func updateModel(oldID: String, newID: String, model: ModelConfig) -> Bool {
         let snapshot = config
         let snapshotSelectedID = selectedModelID
         // Invariant: the dict key and ModelConfig.id must always match.
@@ -301,7 +334,7 @@ class ConfigService: ObservableObject {
 
     // MARK: - Selection
 
-    func selectModel(_ id: String?) {
+    public func selectModel(_ id: String?) {
         selectedModelID = id
         if let id = id {
             UserDefaults.standard.set(id, forKey: "selectedModelID")
@@ -310,7 +343,7 @@ class ConfigService: ObservableObject {
         }
     }
 
-    func selectedModel() -> ModelConfig? {
+    public func selectedModel() -> ModelConfig? {
         guard let id = selectedModelID else { return nil }
         return config.models[id]
     }

@@ -1,18 +1,58 @@
 import Foundation
+import Model
+import Storage
+import Utility
+
+public enum MCPServerStartError: LocalizedError, Equatable, Sendable {
+    case cannotStart
+    case uvNotFound(String)
+    case startFailed(repoName: String, reason: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .cannotStart:
+            return "Cannot start MCP server"
+        case let .uvNotFound(path):
+            return "uv not found at \(path)"
+        case let .startFailed(name, reason):
+            return "Failed to start \(name): \(reason)"
+        }
+    }
+}
 
 @MainActor
-class MCPServerManager: ObservableObject {
-    static let shared = MCPServerManager()
+public final class MCPServerManager: ObservableObject {
+    public static var shared: MCPServerManager {
+        get {
+            if let instance = _shared { return instance }
+            let instance = MCPServerManager()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: MCPServerManager?
 
     /// Machine-readable reason for `lastError`, so the UI can offer a targeted
     /// remedy (the uv install hint) without string-matching localized text.
-    enum StartFailureKind {
+    public enum StartFailureKind: Sendable {
         case uvNotFound
     }
 
-    @Published var serverStatuses: [String: ServerStatus] = [:]
-    @Published var lastError: String?
-    @Published var lastErrorKind: StartFailureKind?
+    public static var uvPathProvider: @Sendable () -> String = {
+        AppSettings.default.uvPath
+    }
+
+    public static var repoServiceProvider: @MainActor () -> RepoService = {
+        RepoService.shared
+    }
+
+    @Published public var serverStatuses: [String: ServerStatus] = [:]
+    @Published public var lastError: String?
+    @Published public var lastErrorKind: StartFailureKind?
 
     private func setError(_ message: String, kind: StartFailureKind? = nil) {
         lastError = message
@@ -23,20 +63,24 @@ class MCPServerManager: ObservableObject {
     /// `ServerManagementView` parent only needs to subscribe to
     /// `serverStatuses` for card layout, while log updates are subscribed only
     /// by the LogPanel's MCP content and the EditSheet.
-    let logStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
+    public let logStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
 
     private var processes: [String: Process] = [:]
     private let healthMonitor = ServerHealthMonitor.shared
-    private let repoService = RepoService.shared
+    private var repoService: RepoService {
+        Self.repoServiceProvider()
+    }
+
+    public init() {}
 
     // MARK: - Start
 
-    func startServer(repoID: String) {
+    public func startServer(repoID: String) {
         guard let repo = repoService.reposConfig.repos[repoID],
               let serverConfig = repo.serverConfig,
               repo.cloneStatus == .cloned
         else {
-            setError(L10n.mcpErrorCannotStart)
+            setError(MCPServerStartError.cannotStart.localizedDescription)
             return
         }
 
@@ -55,8 +99,7 @@ class MCPServerManager: ObservableObject {
             workDir = repoURL
         }
 
-        let appSettings = AppSettingsService.shared
-        let uvPath = PathResolver.expandTilde(appSettings.settings.uvPath)
+        let uvPath = PathResolver.expandTilde(Self.uvPathProvider())
 
         let proc = Process()
         let components = serverConfig.startCommand.components(separatedBy: " ")
@@ -64,7 +107,7 @@ class MCPServerManager: ObservableObject {
         if components.first == "uv" {
             guard FileManager.default.fileExists(atPath: uvPath) else {
                 serverStatuses[repoID] = .error
-                setError(L10n.mcpErrorUvNotFound(uvPath), kind: .uvNotFound)
+                setError(MCPServerStartError.uvNotFound(uvPath).localizedDescription, kind: .uvNotFound)
                 appendLog(repoID: repoID, text: "[mcp] uv が見つかりません: \(uvPath)")
                 return
             }
@@ -147,13 +190,13 @@ class MCPServerManager: ObservableObject {
             }
         } catch {
             serverStatuses[repoID] = .error
-            setError(L10n.mcpErrorStartFailed(repo.name, error.localizedDescription))
+            setError(MCPServerStartError.startFailed(repoName: repo.name, reason: error.localizedDescription).localizedDescription)
         }
     }
 
     // MARK: - Stop
 
-    func stopServer(repoID: String) {
+    public func stopServer(repoID: String) {
         healthMonitor.stopMonitoring(id: "mcp-\(repoID)")
 
         guard let proc = processes[repoID] else {
@@ -168,14 +211,14 @@ class MCPServerManager: ObservableObject {
         terminateInBackground(proc)
     }
 
-    func stopAll() {
+    public func stopAll() {
         for repoID in processes.keys {
             stopServer(repoID: repoID)
         }
     }
 
     /// Synchronous version, to reliably stop all MCP servers in `applicationWillTerminate`.
-    func stopAllSync(timeout: TimeInterval = 2.0) {
+    public func stopAllSync(timeout: TimeInterval = 2.0) {
         let count = max(processes.count, 1)
         let perProc = max(timeout / Double(count), 0.3)
         for repoID in Array(processes.keys) {
@@ -202,17 +245,17 @@ class MCPServerManager: ObservableObject {
 
     // MARK: - Status
 
-    func status(for repoID: String) -> ServerStatus {
+    public func status(for repoID: String) -> ServerStatus {
         serverStatuses[repoID] ?? .stopped
     }
 
-    func isRunning(_ repoID: String) -> Bool {
+    public func isRunning(_ repoID: String) -> Bool {
         processes[repoID]?.isRunning == true
     }
 
     // MARK: - Log
 
-    func logs(for repoID: String) -> [String] {
+    public func logs(for repoID: String) -> [String] {
         logStorage.logs(for: repoID)
     }
 

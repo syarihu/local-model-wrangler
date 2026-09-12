@@ -1,24 +1,26 @@
 import Foundation
+import Model
+import ToolDomain
 
 /// One live connection to a single MCP server (any transport). Holds the server's
 /// advertised tools after a successful handshake.
 @MainActor
-final class MCPConnection {
-    let id: String
-    let name: String
-    let transport: MCPTransport
+public final class MCPConnection {
+    public let id: String
+    public let name: String
+    public let transport: any MCPTransport
 
-    private(set) var tools: [MCPTool] = []
-    private(set) var isConnected: Bool = false
-    private(set) var lastError: String?
+    public private(set) var tools: [MCPTool] = []
+    public private(set) var isConnected: Bool = false
+    public private(set) var lastError: String?
 
-    init(id: String, name: String, transport: MCPTransport) {
+    public init(id: String, name: String, transport: any MCPTransport) {
         self.id = id
         self.name = name
         self.transport = transport
     }
 
-    func connect() async {
+    public func connect() async {
         do {
             try await transport.initializeSession()
             tools = try await transport.listTools()
@@ -34,17 +36,17 @@ final class MCPConnection {
         }
     }
 
-    func callTool(name: String, arguments: [String: Any]) async throws -> String {
+    public func callTool(name: String, arguments: [String: Any]) async throws -> String {
         try await transport.callTool(name: name, arguments: arguments)
     }
 
-    func disconnect() {
+    public func disconnect() {
         transport.shutdown()
         isConnected = false
         tools = []
     }
 
-    func terminateSync(timeout: TimeInterval) {
+    public func terminateSync(timeout: TimeInterval) {
         transport.terminateSync(timeout: timeout)
     }
 }
@@ -53,14 +55,26 @@ final class MCPConnection {
 /// plus every enabled external MCP) and routes `tools/call` to the owning
 /// connection. Replaces the former single-endpoint `MCPClient.shared`.
 @MainActor
-final class MCPRegistry: ObservableObject {
-    static let shared = MCPRegistry()
+public final class MCPRegistry: ObservableObject {
+    public static var shared: MCPRegistry {
+        get {
+            if let instance = _shared { return instance }
+            let instance = MCPRegistry()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: MCPRegistry?
 
     /// Aggregated tools under their *advertised* names (collision-resolved). This is
     /// what `ChatService` reads and exposes to the model.
-    @Published private(set) var tools: [MCPTool] = []
-    @Published private(set) var isInitialized: Bool = false
-    @Published var lastError: String?
+    @Published public private(set) var tools: [MCPTool] = []
+    @Published public private(set) var isInitialized: Bool = false
+    @Published public var lastError: String?
 
     private var connections: [String: MCPConnection] = [:]
     /// Serialized config each connection was built from, so `setup()` can detect
@@ -79,7 +93,7 @@ final class MCPRegistry: ObservableObject {
     private let enabledServersProvider: @MainActor () -> [ExternalMCPServer]
     private let authGenerationProvider: @MainActor (_ serverID: String) -> Int
 
-    init(
+    public init(
         enabledServersProvider: (@MainActor () -> [ExternalMCPServer])? = nil,
         authGenerationProvider: (@MainActor (_ serverID: String) -> Int)? = nil
     ) {
@@ -92,7 +106,7 @@ final class MCPRegistry: ObservableObject {
 
     /// Legacy single local HTTP MCP endpoint, kept so existing setups keep working.
     /// Exposed so external-server validation can reject this reserved id.
-    static let localHTTPID = "__local_http__"
+    public static let localHTTPID = "__local_http__"
     private let localHTTPEndpoint = URL(string: "http://127.0.0.1:9000/mcp")!
 
     // MARK: - Setup
@@ -103,7 +117,7 @@ final class MCPRegistry: ObservableObject {
     /// NOTE (prompt-cache): callers gate this behind `!isInitialized` so the tool
     /// set is resolved ONCE and frozen for the session. Connecting more servers mid
     /// session would grow `tools[]` and break llama.cpp's prefix cache.
-    func setup() async {
+    public func setup() async {
         if let inflight = setupTask {
             await inflight.value
             return
@@ -158,7 +172,7 @@ final class MCPRegistry: ObservableObject {
     /// Marks the registry dirty so the next `setup()` re-resolves connections. Call
     /// this when the user changes external MCP config; takes effect on the next chat
     /// turn (intentionally not mid-stream, to protect the prompt cache).
-    func markDirty() {
+    public func markDirty() {
         isInitialized = false
         dirtyGeneration += 1
     }
@@ -168,7 +182,7 @@ final class MCPRegistry: ObservableObject {
     /// chat happens to call `setup()`. Leaves the published `tools` untouched
     /// (an in-flight turn's call just fails route lookup); the aggregate is
     /// rebuilt on the next turn via `markDirty()`.
-    func removeConnection(_ serverID: String) {
+    public func removeConnection(_ serverID: String) {
         markDirty()
         guard let conn = connections.removeValue(forKey: serverID) else { return }
         conn.disconnect()
@@ -282,7 +296,7 @@ final class MCPRegistry: ObservableObject {
 
     /// OpenAI-compatible tool definitions for all aggregated MCP tools (advertised
     /// names). Callers may re-sort; names are already collision-free.
-    func openAIToolDefinitions() -> [[String: Any]] {
+    public func openAIToolDefinitions() -> [[String: Any]] {
         tools.map { tool in
             var function: [String: Any] = ["name": tool.name]
             if let description = tool.description {
@@ -295,7 +309,7 @@ final class MCPRegistry: ObservableObject {
         }
     }
 
-    func callTool(name: String, arguments: [String: Any]) async throws -> String {
+    public func callTool(name: String, arguments: [String: Any]) async throws -> String {
         guard let route = routes[name], let conn = connections[route.connectionID] else {
             throw MCPError.noConnection(toolName: name)
         }
@@ -325,22 +339,22 @@ final class MCPRegistry: ObservableObject {
     // MARK: - Status (for UI)
 
     /// Connection state for an external server id: nil if not yet attempted.
-    func isConnected(_ serverID: String) -> Bool {
+    public func isConnected(_ serverID: String) -> Bool {
         connections[serverID]?.isConnected ?? false
     }
 
-    func toolCount(_ serverID: String) -> Int {
+    public func toolCount(_ serverID: String) -> Int {
         connections[serverID]?.tools.count ?? 0
     }
 
-    func error(_ serverID: String) -> String? {
+    public func error(_ serverID: String) -> String? {
         connections[serverID]?.lastError
     }
 
     // MARK: - Lifecycle
 
     /// Synchronous teardown of all stdio child processes at app termination.
-    func shutdownAllSync(timeout: TimeInterval) {
+    public func shutdownAllSync(timeout: TimeInterval) {
         let conns = Array(connections.values)
         guard !conns.isEmpty else { return }
         let per = max(timeout / Double(conns.count), 0.2)

@@ -1,10 +1,12 @@
 import Foundation
+import ToolDomain
+import Utility
 
 /// MCP transport over a locally-spawned stdio process (npx / uvx style). Speaks
 /// newline-delimited JSON-RPC over the child's stdin/stdout. Responses are
 /// correlated to requests by their integer `id`.
 @MainActor
-final class StdioMCPTransport: MCPTransport {
+public final class StdioMCPTransport: MCPTransport {
     private let command: String
     private let args: [String]
     private let env: [String: String]
@@ -25,7 +27,7 @@ final class StdioMCPTransport: MCPTransport {
     private let stderrQueue = DispatchQueue(label: "mcp-stdio-stderr")
     private static let requestTimeout: TimeInterval = 30
 
-    init(command: String, args: [String], env: [String: String], cwd: String?) {
+    public init(command: String, args: [String], env: [String: String], cwd: String?) {
         self.command = command
         self.args = args
         self.env = env
@@ -39,20 +41,20 @@ final class StdioMCPTransport: MCPTransport {
 
     // MARK: - MCPTransport
 
-    func initializeSession() async throws {
+    public func initializeSession() async throws {
         try launch()
         let payload = try await send(MCPRPC.initializeBody(id: nextID()))
         _ = try MCPRPC.extractResult(payload)
         writeNotification(["jsonrpc": "2.0", "method": "notifications/initialized"])
     }
 
-    func listTools() async throws -> [MCPTool] {
+    public func listTools() async throws -> [MCPTool] {
         let payload = try await send(["jsonrpc": "2.0", "id": nextID(), "method": "tools/list"])
         let result = try MCPRPC.extractResult(payload)
         return MCPRPC.parseTools(result)
     }
 
-    func callTool(name: String, arguments: [String: Any]) async throws -> String {
+    public func callTool(name: String, arguments: [String: Any]) async throws -> String {
         let body: [String: Any] = [
             "jsonrpc": "2.0",
             "id": nextID(),
@@ -64,14 +66,14 @@ final class StdioMCPTransport: MCPTransport {
         return try MCPRPC.parseToolCallResult(result)
     }
 
-    func shutdown() {
+    public func shutdown() {
         failAllPending(MCPError.noResponse)
         if let proc = process { Self.terminateInBackground(proc) }
         process = nil
         stdinHandle = nil
     }
 
-    func terminateSync(timeout: TimeInterval) {
+    public func terminateSync(timeout: TimeInterval) {
         failAllPending(MCPError.noResponse)
         if let proc = process { Self.terminateSync(proc, timeout: timeout) }
         process = nil

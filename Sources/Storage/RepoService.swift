@@ -1,15 +1,51 @@
 import Foundation
+import Model
+import Utility
 import Yams
 
-@MainActor
-class RepoService: ObservableObject {
-    static let shared = RepoService()
+public enum RepoError: LocalizedError, Equatable, Sendable {
+    case loadFailed(String)
+    case saveFailed(String)
+    case cloneFailed(String)
+    case pullFailed(String)
+    case buildFailedExit(Int32)
+    case buildFailed(String)
 
-    @Published var reposConfig: ReposConfig = .init() {
+    public var errorDescription: String? {
+        switch self {
+        case let .loadFailed(msg): "Failed to load repos.yaml: \(msg)"
+        case let .saveFailed(msg): "Failed to save repos.yaml: \(msg)"
+        case let .cloneFailed(msg): "Failed to clone repository: \(msg)"
+        case let .pullFailed(msg): "Failed to pull repository: \(msg)"
+        case let .buildFailedExit(code): "Build failed with exit code \(code)"
+        case let .buildFailed(msg): "Build failed: \(msg)"
+        }
+    }
+}
+
+@MainActor
+public final class RepoService: ObservableObject {
+    public static var shared: RepoService {
+        get {
+            if let instance = _shared { return instance }
+            let defaultURL = PathResolver.reposConfigURL(for: AppSettings.default)
+            let defaultReposDir = PathResolver.reposDirectoryURL(for: AppSettings.default)
+            let instance = RepoService(reposConfigURL: defaultURL, reposDirectoryURL: defaultReposDir)
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: RepoService?
+
+    @Published public var reposConfig: ReposConfig = .init() {
         didSet { sortedReposCache = nil }
     }
 
-    @Published var lastError: String?
+    @Published public var lastError: String?
 
     /// Memoized cache for `sortedRepos`. Invalidated on `reposConfig` update
     /// (`didSet`). Avoids the cost of the `ServerManagementView` parent
@@ -19,35 +55,51 @@ class RepoService: ObservableObject {
     /// Per-repoID build logs separated into `buildLogStorage`. Keeps the
     /// `ServerManagementView` parent from re-evaluating on build-log flushes;
     /// only the edit sheet and log panel subscribe.
-    let buildLogStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
+    public let buildLogStorage = KeyedLogBuffer(flushInterval: 0.15, maxLinesPerKey: 500)
 
     /// Access exposed for compatibility. New subscribers should prefer
     /// `buildLogStorage.logs(for:)`.
-    var buildLog: [String: [String]] {
+    public var buildLog: [String: [String]] {
         buildLogStorage.logs
     }
 
-    private let appSettings: AppSettingsProviding
+    private let settingsProvider: (any AppSettingsProviding)?
+    private let reposConfigURL: URL
+    private let reposDirectoryURL: URL
 
-    init(settingsProvider: AppSettingsProviding = AppSettingsService.shared) {
-        appSettings = settingsProvider
+    public init(
+        reposConfigURL: URL,
+        reposDirectoryURL: URL,
+        settingsProvider: (any AppSettingsProviding)? = nil
+    ) {
+        self.settingsProvider = settingsProvider
+        self.reposConfigURL = reposConfigURL
+        self.reposDirectoryURL = reposDirectoryURL
         _ = load()
+    }
+
+    public convenience init(settingsProvider: any AppSettingsProviding) {
+        self.init(
+            reposConfigURL: settingsProvider.reposConfigURL,
+            reposDirectoryURL: settingsProvider.reposDirectoryURL,
+            settingsProvider: settingsProvider
+        )
     }
 
     // MARK: - Repo Path Resolution
 
-    func repoLocalURL(for repo: RepoConfig) -> URL {
+    public func repoLocalURL(for repo: RepoConfig) -> URL {
         if let localPath = repo.localPath, !localPath.isEmpty {
             return URL(fileURLWithPath: PathResolver.expandTilde(localPath))
         }
-        return appSettings.reposDirectoryURL.appendingPathComponent(repo.id)
+        return reposDirectoryURL.appendingPathComponent(repo.id)
     }
 
     // MARK: - Load / Save
 
     @discardableResult
-    func load() -> Bool {
-        let url = appSettings.reposConfigURL
+    public func load() -> Bool {
+        let url = reposConfigURL
         guard FileManager.default.fileExists(atPath: url.path) else {
             reposConfig = ReposConfig()
             initializeDefaults()
@@ -61,30 +113,35 @@ class RepoService: ObservableObject {
             lastError = nil
             return true
         } catch {
-            lastError = L10n.repoErrorLoadFailed(error.localizedDescription)
+            lastError = RepoError.loadFailed(error.localizedDescription).errorDescription
             return false
         }
     }
 
     @discardableResult
-    func save() -> Bool {
-        appSettings.ensureDirectoryStructure()
+    public func save() -> Bool {
+        if let settingsProvider {
+            settingsProvider.ensureDirectoryStructure()
+        } else {
+            let dir = reposConfigURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
         do {
             let encoder = YAMLEncoder()
             let yamlString = try encoder.encode(reposConfig)
-            let url = appSettings.reposConfigURL
+            let url = reposConfigURL
             try yamlString.write(to: url, atomically: true, encoding: .utf8)
             lastError = nil
             return true
         } catch {
-            lastError = L10n.repoErrorSaveFailed(error.localizedDescription)
+            lastError = RepoError.saveFailed(error.localizedDescription).errorDescription
             return false
         }
     }
 
     // MARK: - Clone Status Detection
 
-    func refreshCloneStatuses() {
+    public func refreshCloneStatuses() {
         for (key, repo) in reposConfig.repos {
             let localURL = repoLocalURL(for: repo)
             let gitDir = localURL.appendingPathComponent(".git")
@@ -98,7 +155,7 @@ class RepoService: ObservableObject {
 
     // MARK: - Default Repos
 
-    func initializeDefaults() {
+    public func initializeDefaults() {
         let defaults: [(String, RepoConfig)] = [
             ("llama-cpp", RepoConfig(
                 id: "llama-cpp",
@@ -144,17 +201,17 @@ class RepoService: ObservableObject {
 
     // MARK: - CRUD
 
-    func addRepo(_ repo: RepoConfig) {
+    public func addRepo(_ repo: RepoConfig) {
         reposConfig.repos[repo.id] = repo
         _ = save()
     }
 
-    func updateRepo(_ repo: RepoConfig) {
+    public func updateRepo(_ repo: RepoConfig) {
         reposConfig.repos[repo.id] = repo
         _ = save()
     }
 
-    func deleteRepo(id: String, deleteFiles: Bool = false) {
+    public func deleteRepo(id: String, deleteFiles: Bool = false) {
         if deleteFiles, let repo = reposConfig.repos[id] {
             let localURL = repoLocalURL(for: repo)
             try? FileManager.default.removeItem(at: localURL)
@@ -165,13 +222,18 @@ class RepoService: ObservableObject {
 
     // MARK: - Clone
 
-    func cloneRepo(id: String) async {
+    public func cloneRepo(id: String) async {
         guard var repo = reposConfig.repos[id] else { return }
         repo.cloneStatus = .cloning
         reposConfig.repos[id] = repo
 
         let targetURL = repoLocalURL(for: repo)
-        appSettings.ensureDirectoryStructure()
+        if let settingsProvider {
+            settingsProvider.ensureDirectoryStructure()
+        } else {
+            let dir = targetURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
 
         do {
             var args = ["clone", repo.gitURL, targetURL.path]
@@ -192,17 +254,17 @@ class RepoService: ObservableObject {
                 reposConfig.repos[id]?.cloneStatus = .cloned
             } else {
                 reposConfig.repos[id]?.cloneStatus = .error
-                lastError = L10n.repoErrorCloneFailed(result.output)
+                lastError = RepoError.cloneFailed(result.output).errorDescription
             }
         } catch {
             reposConfig.repos[id]?.cloneStatus = .error
-            lastError = L10n.repoErrorCloneFailed(error.localizedDescription)
+            lastError = RepoError.cloneFailed(error.localizedDescription).errorDescription
         }
 
         _ = save()
     }
 
-    func cloneAll() async {
+    public func cloneAll() async {
         let uncloned = reposConfig.repos.filter { $0.value.cloneStatus == .notCloned }
         for (id, _) in uncloned {
             await cloneRepo(id: id)
@@ -211,7 +273,7 @@ class RepoService: ObservableObject {
 
     // MARK: - Pull
 
-    func pullRepo(id: String) async {
+    public func pullRepo(id: String) async {
         guard let repo = reposConfig.repos[id], repo.cloneStatus == .cloned else { return }
         let localURL = repoLocalURL(for: repo)
 
@@ -227,16 +289,16 @@ class RepoService: ObservableObject {
             }
 
             if result.exitCode != 0 {
-                lastError = L10n.repoErrorPullFailed(result.output)
+                lastError = RepoError.pullFailed(result.output).errorDescription
             }
         } catch {
-            lastError = L10n.repoErrorPullFailed(error.localizedDescription)
+            lastError = RepoError.pullFailed(error.localizedDescription).errorDescription
         }
     }
 
     // MARK: - Build (for llama.cpp etc.)
 
-    func buildRepo(id: String, environment: [String: String]? = nil) async {
+    public func buildRepo(id: String, environment: [String: String]? = nil) async {
         guard let repo = reposConfig.repos[id],
               let buildCommand = repo.buildCommand,
               repo.cloneStatus == .cloned else { return }
@@ -258,10 +320,10 @@ class RepoService: ObservableObject {
             }
 
             if result.exitCode != 0 {
-                lastError = L10n.repoErrorBuildFailedExit(result.exitCode)
+                lastError = RepoError.buildFailedExit(result.exitCode).errorDescription
             }
         } catch {
-            lastError = L10n.repoErrorBuildFailed(error.localizedDescription)
+            lastError = RepoError.buildFailed(error.localizedDescription).errorDescription
         }
     }
 
@@ -270,7 +332,7 @@ class RepoService: ObservableObject {
     /// Scans `/Applications` for an Xcode whose path contains no spaces. It only
     /// touches the filesystem and not `RepoService` state, so it's nonisolated
     /// to be callable from async caches etc. without occupying the MainActor.
-    nonisolated func findSpaceFreeXcode() -> URL? {
+    public nonisolated func findSpaceFreeXcode() -> URL? {
         let appsDir = URL(fileURLWithPath: "/Applications")
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: appsDir, includingPropertiesForKeys: nil
@@ -290,11 +352,11 @@ class RepoService: ObservableObject {
 
     // MARK: - Log
 
-    private func appendBuildLog(repoID: String, text: String) {
+    public func appendBuildLog(repoID: String, text: String) {
         buildLogStorage.append(key: repoID, text: text)
     }
 
-    var sortedRepos: [(String, RepoConfig)] {
+    public var sortedRepos: [(String, RepoConfig)] {
         if let cached = sortedReposCache {
             return cached
         }

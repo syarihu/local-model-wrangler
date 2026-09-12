@@ -12,8 +12,7 @@ import Security
 ///   normal install flow.
 /// - `settings.yaml` is sometimes synced via dotfiles repos, so plaintext
 ///   secrets there leak to git. Keychain stays local to the machine and is
-///   gated by the user's login.
-enum KeychainService {
+public enum KeychainService: Sendable {
     /// All items written by this app share this service identifier. Matches
     /// the bundle ID so Keychain Access groups them under a single row.
     private static let service = "net.syarihu.local-model-wrangler"
@@ -21,7 +20,7 @@ enum KeychainService {
     /// Account identifier for individual entries. Add new cases when more
     /// secrets get stored — keeping this enum prevents typos in raw strings
     /// across call sites.
-    enum Account: String {
+    public enum Account: String, Sendable {
         case geminiAPIKey = "gemini_api_key"
     }
 
@@ -34,7 +33,7 @@ enum KeychainService {
     /// to call the API while the screen is locked (e.g. background polling),
     /// switch to `kSecAttrAccessibleAfterFirstUnlock` and document why.
     @discardableResult
-    static func set(_ value: String, for account: Account) -> Bool {
+    public static func set(_ value: String, for account: Account) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
 
         // Try update first; fall back to add. Doing it in this order avoids
@@ -63,7 +62,7 @@ enum KeychainService {
     /// Read a secret. Returns nil for both "not set" and any access error
     /// (caller can't really distinguish, and the consequence is the same
     /// — fall back to other config sources).
-    static func get(_ account: Account) -> String? {
+    public static func get(_ account: Account) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -80,7 +79,7 @@ enum KeychainService {
     /// Delete a secret. No-op (returns true) when nothing was stored, so
     /// callers can use this for "clear" without checking existence first.
     @discardableResult
-    static func delete(_ account: Account) -> Bool {
+    public static func delete(_ account: Account) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -93,7 +92,7 @@ enum KeychainService {
     /// True when a secret currently exists for the given account. Used by
     /// settings UI to render "保存済み" / "未設定" badges without exposing
     /// the actual value.
-    static func has(_ account: Account) -> Bool {
+    public static func has(_ account: Account) -> Bool {
         has(account: account.rawValue)
     }
 
@@ -104,7 +103,7 @@ enum KeychainService {
     /// under `mcp_oauth_<serverID>`). Same storage/accessibility semantics as the
     /// typed `Account` API above.
     @discardableResult
-    static func set(_ value: String, account: String) -> Bool {
+    public static func set(_ value: String, account: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -125,7 +124,7 @@ enum KeychainService {
         return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
-    static func get(account: String) -> String? {
+    public static func get(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -140,7 +139,7 @@ enum KeychainService {
     }
 
     @discardableResult
-    static func delete(account: String) -> Bool {
+    public static func delete(account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -150,7 +149,7 @@ enum KeychainService {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    static func has(account: String) -> Bool {
+    public static func has(account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

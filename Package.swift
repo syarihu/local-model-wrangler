@@ -82,6 +82,86 @@ let package = Package(
             ],
             path: "Tests/ChatCoreTests"
         ),
+        .target(
+            name: "Storage",
+            dependencies: [
+                "Utility",
+                "Model",
+                .product(name: "Yams", package: "Yams")
+            ],
+            path: "Sources/Storage"
+        ),
+        .testTarget(
+            name: "StorageTests",
+            dependencies: [
+                "Storage",
+                "Model",
+                "Utility"
+            ],
+            path: "Tests/StorageTests"
+        ),
+        .target(
+            name: "ServerManagement",
+            dependencies: [
+                "Utility",
+                "Model",
+                "Storage"
+            ],
+            path: "Sources/ServerManagement"
+        ),
+        .testTarget(
+            name: "ServerManagementTests",
+            dependencies: [
+                "ServerManagement",
+                "Model",
+                "Storage",
+                "Utility"
+            ],
+            path: "Tests/ServerManagementTests"
+        ),
+        .target(
+            name: "MCPClient",
+            dependencies: [
+                "Utility",
+                "Model",
+                "ToolDomain",
+                "Storage",
+                .product(name: "Yams", package: "Yams")
+            ],
+            path: "Sources/MCPClient"
+        ),
+        .testTarget(
+            name: "MCPClientTests",
+            dependencies: [
+                "MCPClient",
+                "Model",
+                "ToolDomain",
+                "Storage",
+                "Utility"
+            ],
+            path: "Tests/MCPClientTests"
+        ),
+        .target(
+            name: "IndexDomain",
+            dependencies: [
+                "Utility",
+                "Model",
+                "Storage",
+                "ServerManagement"
+            ],
+            path: "Sources/IndexDomain"
+        ),
+        .testTarget(
+            name: "IndexDomainTests",
+            dependencies: [
+                "IndexDomain",
+                "Model",
+                "Storage",
+                "ServerManagement",
+                "Utility"
+            ],
+            path: "Tests/IndexDomainTests"
+        ),
         .executableTarget(
             name: "local-model-wrangler",
             dependencies: [
@@ -91,7 +171,11 @@ let package = Package(
                 "CommandSecurity",
                 "ToolDomain",
                 "Model",
-                "ChatCore"
+                "ChatCore",
+                "Storage",
+                "ServerManagement",
+                "MCPClient",
+                "IndexDomain"
             ],
             path: "local-model-wrangler"
         ),

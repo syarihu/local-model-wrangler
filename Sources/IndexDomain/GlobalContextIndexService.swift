@@ -1,4 +1,30 @@
 import Foundation
+import Model
+import ServerManagement
+import Utility
+
+public enum GlobalContextIndexError: LocalizedError, Equatable, Sendable {
+    case loadFailed(String)
+    case saveFailed(String)
+    case serverNotRunning
+    case embeddingsParseFailed
+    case httpError(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .loadFailed(detail):
+            "Failed to load global context index: \(detail)"
+        case let .saveFailed(detail):
+            "Failed to save global context index: \(detail)"
+        case .serverNotRunning:
+            "Semantic search server is not running"
+        case .embeddingsParseFailed:
+            "Failed to parse the embeddings response"
+        case let .httpError(code):
+            "HTTP \(code)"
+        }
+    }
+}
 
 /// Service that builds an embedding index of project-wide instruction files
 /// like CLAUDE.md / AGENTS.md and preassembly-injects only the parts relevant
@@ -8,18 +34,43 @@ import Foundation
 /// the local LLM's limited context, so we inject only the minimal set of
 /// chunks above a relevance-score threshold.
 @MainActor
-final class GlobalContextIndexService: ObservableObject {
-    static let shared = GlobalContextIndexService()
+public final class GlobalContextIndexService: ObservableObject {
+    public static var shared: GlobalContextIndexService {
+        get {
+            if let instance = _shared { return instance }
+            let instance = GlobalContextIndexService()
+            _shared = instance
+            return instance
+        }
+        set {
+            _shared = newValue
+        }
+    }
+
+    private static var _shared: GlobalContextIndexService?
+
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
+
+    public var settingsProvider: (any AppSettingsProviding)?
+    public var customEmbeddingsDirectoryURL: URL?
+
+    public var embeddingsDirectoryURL: URL {
+        if let dir = customEmbeddingsDirectoryURL { return dir }
+        if let sp = settingsProvider ?? Self.defaultSettingsProvider?() {
+            return PathResolver.embeddingsDirectoryURL(for: sp.settings)
+        }
+        return PathResolver.embeddingsDirectoryURL(for: AppSettings.default)
+    }
 
     /// Fixed UUID tied to the global (~/.claude/) file set.
-    static let globalScopeID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    public nonisolated static let globalScopeID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
     /// Lines per chunk (smaller than for code, since CLAUDE.md is prose-leaning).
     private static let chunkLines = 30
     private static let overlapLines = 5
     private static let maxFileBytes = 200 * 1024
     private static let maxChunkChars = 12 * 1024
-    private static let supportedFileNames: [String] = ["CLAUDE.md", "AGENTS.md"]
+    public nonisolated static let supportedFileNames: [String] = ["CLAUDE.md", "AGENTS.md"]
 
     /// A URLSession with timeouts dedicated to the embedding server.
     /// `URLSession.shared`'s default `timeoutIntervalForResource` (7 days)
@@ -32,24 +83,27 @@ final class GlobalContextIndexService: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    @Published private(set) var globalIndexed: Bool = false
-    @Published private(set) var indexedTargetIDs: Set<UUID> = []
-    @Published private(set) var totalChunks: Int = 0
-    @Published private(set) var isIndexing: Bool = false
-    @Published private(set) var lastError: String?
+    @Published public private(set) var globalIndexed: Bool = false
+    @Published public private(set) var indexedTargetIDs: Set<UUID> = []
+    @Published public private(set) var totalChunks: Int = 0
+    @Published public private(set) var isIndexing: Bool = false
+    @Published public private(set) var lastError: String?
 
     private var chunks: [ContextChunk] = []
-    private let appSettings = AppSettingsService.shared
 
-    init() {
+    public init(
+        embeddingsDirectoryURL: URL? = nil,
+        settingsProvider: (any AppSettingsProviding)? = nil
+    ) {
+        customEmbeddingsDirectoryURL = embeddingsDirectoryURL
+        self.settingsProvider = settingsProvider ?? Self.defaultSettingsProvider?()
         load()
     }
 
     // MARK: - Persistence
 
     private var storeURL: URL {
-        PathResolver.embeddingsDirectoryURL(for: appSettings.settings)
-            .appendingPathComponent("global_context.json")
+        embeddingsDirectoryURL.appendingPathComponent("global_context.json")
     }
 
     private func load() {
@@ -60,7 +114,7 @@ final class GlobalContextIndexService: ObservableObject {
             chunks = store.chunks
             recomputeAggregates()
         } catch {
-            lastError = L10n.globalContextErrorLoadFailed(error.localizedDescription)
+            lastError = GlobalContextIndexError.loadFailed(error.localizedDescription).localizedDescription
         }
     }
 
@@ -71,7 +125,7 @@ final class GlobalContextIndexService: ObservableObject {
     private func save() {
         let snapshot = chunks
         let url = storeURL
-        let dir = PathResolver.embeddingsDirectoryURL(for: appSettings.settings)
+        let dir = embeddingsDirectoryURL
         Task.detached(priority: .utility) { [weak self] in
             do {
                 if !FileManager.default.fileExists(atPath: dir.path) {
@@ -81,7 +135,7 @@ final class GlobalContextIndexService: ObservableObject {
                 let data = try JSONEncoder().encode(store)
                 try data.write(to: url, options: .atomic)
             } catch {
-                let message = L10n.globalContextErrorSaveFailed(error.localizedDescription)
+                let message = GlobalContextIndexError.saveFailed(error.localizedDescription).localizedDescription
                 await MainActor.run { [weak self] in
                     self?.lastError = message
                 }
@@ -102,10 +156,10 @@ final class GlobalContextIndexService: ObservableObject {
 
     /// Indexes `~/.claude/CLAUDE.md` and `~/.claude/AGENTS.md`.
     /// Overwrites even if already indexed (re-index).
-    func indexGlobal() async {
+    public func indexGlobal() async {
         guard !isIndexing else { return }
         guard EmbeddingServerService.shared.status == .running else {
-            lastError = L10n.indexErrorServerNotRunning
+            lastError = GlobalContextIndexError.serverNotRunning.localizedDescription
             return
         }
         isIndexing = true
@@ -134,10 +188,10 @@ final class GlobalContextIndexService: ObservableObject {
     }
 
     /// Indexes `<target.path>/CLAUDE.md` and `.../AGENTS.md`.
-    func indexTarget(_ target: ExplorationTarget) async {
+    public func indexTarget(_ target: ExplorationTarget) async {
         guard !isIndexing else { return }
         guard EmbeddingServerService.shared.status == .running else {
-            lastError = L10n.indexErrorServerNotRunning
+            lastError = GlobalContextIndexError.serverNotRunning.localizedDescription
             return
         }
         isIndexing = true
@@ -168,7 +222,7 @@ final class GlobalContextIndexService: ObservableObject {
         save()
     }
 
-    func clearAll() {
+    public func clearAll() {
         chunks.removeAll()
         recomputeAggregates()
         save()
@@ -221,7 +275,7 @@ final class GlobalContextIndexService: ObservableObject {
     /// Returns chunks relevant to the given query. Chunks below `threshold`
     /// aren't worth preassembling, so they're excluded. If `allowedTargetIDs`
     /// is specified, restrict to global + those projects.
-    func search(
+    public func search(
         query: String,
         topK: Int = 5,
         threshold: Float = 0.5,
@@ -280,7 +334,7 @@ final class GlobalContextIndexService: ObservableObject {
             throw NSError(
                 domain: "GlobalContextIndexService",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: L10n.indexErrorEmbeddingsParseFailed]
+                userInfo: [NSLocalizedDescriptionKey: GlobalContextIndexError.embeddingsParseFailed.localizedDescription]
             )
         }
         return embeddingArr.map { Float($0) }
@@ -303,21 +357,21 @@ final class GlobalContextIndexService: ObservableObject {
 
 // MARK: - Models
 
-enum ContextScope: Codable, Hashable {
+public enum ContextScope: Codable, Hashable, Sendable {
     case global
     case project(UUID)
 
-    enum CodingKeys: String, CodingKey {
+    public enum CodingKeys: String, CodingKey {
         case kind
         case targetID
     }
 
-    enum Kind: String, Codable {
+    public enum Kind: String, Codable {
         case global
         case project
     }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(Kind.self, forKey: .kind)
         switch kind {
@@ -329,7 +383,7 @@ enum ContextScope: Codable, Hashable {
         }
     }
 
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case .global:
@@ -341,24 +395,60 @@ enum ContextScope: Codable, Hashable {
     }
 }
 
-struct ContextChunk: Codable {
-    let id: UUID
-    let scope: ContextScope
-    let sourceLabel: String
-    let sourcePath: String
-    let startLine: Int
-    let endLine: Int
-    let content: String
-    let vector: [Float]
+public struct ContextChunk: Codable, Sendable {
+    public let id: UUID
+    public let scope: ContextScope
+    public let sourceLabel: String
+    public let sourcePath: String
+    public let startLine: Int
+    public let endLine: Int
+    public let content: String
+    public let vector: [Float]
+
+    public init(
+        id: UUID,
+        scope: ContextScope,
+        sourceLabel: String,
+        sourcePath: String,
+        startLine: Int,
+        endLine: Int,
+        content: String,
+        vector: [Float]
+    ) {
+        self.id = id
+        self.scope = scope
+        self.sourceLabel = sourceLabel
+        self.sourcePath = sourcePath
+        self.startLine = startLine
+        self.endLine = endLine
+        self.content = content
+        self.vector = vector
+    }
 }
 
-struct GlobalContextResult {
-    let score: Float
-    let scope: ContextScope
-    let sourceLabel: String
-    let startLine: Int
-    let endLine: Int
-    let content: String
+public struct GlobalContextResult: Sendable {
+    public let score: Float
+    public let scope: ContextScope
+    public let sourceLabel: String
+    public let startLine: Int
+    public let endLine: Int
+    public let content: String
+
+    public init(
+        score: Float,
+        scope: ContextScope,
+        sourceLabel: String,
+        startLine: Int,
+        endLine: Int,
+        content: String
+    ) {
+        self.score = score
+        self.scope = scope
+        self.sourceLabel = sourceLabel
+        self.startLine = startLine
+        self.endLine = endLine
+        self.content = content
+    }
 }
 
 private struct ContextStore: Codable {
