@@ -143,20 +143,23 @@ public enum BuiltinGitHubTools: BuiltinTool {
             bodyPreview
         ].compactMap { $0 }
 
-        let approval: ToolApprovalResult
-        if let handler = ToolContext.current.approvalHandler {
-            approval = await handler(
-                ctx.sessionID,
-                ctx.turnID,
-                "gh_pr_create",
-                draft ? "gh pr create (draft)" : "gh pr create",
-                "Open PR: \(title)",
-                detailLines.joined(separator: "\n"),
-                displayCommand
-            )
-        } else {
-            approval = .approved
+        // Fail closed. An unset handler means the tool environment was never
+        // installed, i.e. this call did not come through ChatService. Treating
+        // that as "approved" would run an approval-gated operation without ever
+        // showing the approval UI, so refuse instead.
+        guard let handler = ToolContext.current.approvalHandler else {
+            return "Error: tool environment is not configured (no approval handler installed). "
+                + "This tool must be invoked through ChatService."
         }
+        let approval = await handler(
+            ctx.sessionID,
+            ctx.turnID,
+            "gh_pr_create",
+            draft ? "gh pr create (draft)" : "gh pr create",
+            "Open PR: \(title)",
+            detailLines.joined(separator: "\n"),
+            displayCommand
+        )
 
         if !approval.isApproved {
             return ToolApprovalResult.formatDenied(

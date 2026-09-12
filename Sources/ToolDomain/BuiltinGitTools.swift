@@ -183,21 +183,24 @@ public enum BuiltinGitTools: BuiltinTool {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
 
-        let approval: ToolApprovalResult
-        if let handler = ToolContext.current.approvalHandler {
-            approval = await handler(
-                ctx.sessionID,
-                ctx.turnID,
-                "git_commit",
-                "git commit",
-                "Commit in \(cwdURL.path)",
-                "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)\n\n"
-                    + "(git hooks may execute — review staged content carefully)",
-                "git commit -m " + ToolHelpers.shellEscape(message)
-            )
-        } else {
-            approval = .approved
+        // Fail closed. An unset handler means the tool environment was never
+        // installed, i.e. this call did not come through ChatService. Treating
+        // that as "approved" would run an approval-gated operation without ever
+        // showing the approval UI, so refuse instead.
+        guard let handler = ToolContext.current.approvalHandler else {
+            return "Error: tool environment is not configured (no approval handler installed). "
+                + "This tool must be invoked through ChatService."
         }
+        let approval = await handler(
+            ctx.sessionID,
+            ctx.turnID,
+            "git_commit",
+            "git commit",
+            "Commit in \(cwdURL.path)",
+            "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)\n\n"
+                + "(git hooks may execute — review staged content carefully)",
+            "git commit -m " + ToolHelpers.shellEscape(message)
+        )
 
         if !approval.isApproved {
             return ToolApprovalResult.formatDenied(
@@ -257,20 +260,23 @@ public enum BuiltinGitTools: BuiltinTool {
             : ["checkout", "-b", branchName, base]
         let resolvedCommand = (["git"] + gitArgs).map(ToolHelpers.shellEscape).joined(separator: " ")
 
-        let approval: ToolApprovalResult
-        if let handler = ToolContext.current.approvalHandler {
-            approval = await handler(
-                ctx.sessionID,
-                ctx.turnID,
-                "git_create_branch",
-                "git create branch",
-                "Create '\(branchName)' from \(resolvedBase) in \(cwdURL.path)",
-                "New branch: \(branchName)\nBase: \(resolvedBase)\n\n(post-checkout hook may execute)",
-                resolvedCommand
-            )
-        } else {
-            approval = .approved
+        // Fail closed. An unset handler means the tool environment was never
+        // installed, i.e. this call did not come through ChatService. Treating
+        // that as "approved" would run an approval-gated operation without ever
+        // showing the approval UI, so refuse instead.
+        guard let handler = ToolContext.current.approvalHandler else {
+            return "Error: tool environment is not configured (no approval handler installed). "
+                + "This tool must be invoked through ChatService."
         }
+        let approval = await handler(
+            ctx.sessionID,
+            ctx.turnID,
+            "git_create_branch",
+            "git create branch",
+            "Create '\(branchName)' from \(resolvedBase) in \(cwdURL.path)",
+            "New branch: \(branchName)\nBase: \(resolvedBase)\n\n(post-checkout hook may execute)",
+            resolvedCommand
+        )
 
         if !approval.isApproved {
             return ToolApprovalResult.formatDenied(
@@ -337,20 +343,23 @@ public enum BuiltinGitTools: BuiltinTool {
             "(pre-push hook may execute)"
         ]
 
-        let approval: ToolApprovalResult
-        if let handler = ToolContext.current.approvalHandler {
-            approval = await handler(
-                ctx.sessionID,
-                ctx.turnID,
-                "git_push",
-                force ? "git push (force-with-lease)" : "git push",
-                "Push \(resolvedBranch) → \(remote)",
-                detailLines.joined(separator: "\n"),
-                resolvedCommand
-            )
-        } else {
-            approval = .approved
+        // Fail closed. An unset handler means the tool environment was never
+        // installed, i.e. this call did not come through ChatService. Treating
+        // that as "approved" would run an approval-gated operation without ever
+        // showing the approval UI, so refuse instead.
+        guard let handler = ToolContext.current.approvalHandler else {
+            return "Error: tool environment is not configured (no approval handler installed). "
+                + "This tool must be invoked through ChatService."
         }
+        let approval = await handler(
+            ctx.sessionID,
+            ctx.turnID,
+            "git_push",
+            force ? "git push (force-with-lease)" : "git push",
+            "Push \(resolvedBranch) → \(remote)",
+            detailLines.joined(separator: "\n"),
+            resolvedCommand
+        )
 
         if !approval.isApproved {
             return ToolApprovalResult.formatDenied(

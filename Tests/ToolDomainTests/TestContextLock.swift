@@ -1,6 +1,20 @@
 import Foundation
 @testable import ToolDomain
 
+extension ToolEnvironment {
+    /// Environment that lets every scope and approval check through.
+    ///
+    /// ToolDomain fails closed when `scopeChecker` / `approvalHandler` are unset
+    /// (see `ToolHelpers.ensurePathInScope`), so even a test that only exercises a
+    /// tool's own argument handling has to install an environment. Using this named
+    /// value keeps "this test is deliberately not exercising scope/approval" visible
+    /// at the call site.
+    static let permissiveForTests = ToolEnvironment(
+        scopeChecker: { _, _ in nil },
+        approvalHandler: { _, _, _, _, _, _, _ in .approved }
+    )
+}
+
 actor TestContextLock {
     static let shared = TestContextLock()
 

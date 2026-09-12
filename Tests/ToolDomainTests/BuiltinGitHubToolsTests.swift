@@ -56,59 +56,63 @@ struct BuiltinGitHubToolsTests {
 
     @Test("Argument validation")
     func argumentValidation() async {
-        let sessionID = UUID()
-        let turnID = UUID()
+        // ToolDomain fails closed without an environment, so install a permissive one:
+        // this test is about argument handling, not scope/approval.
+        await TestContextLock.shared.withContext(.permissiveForTests) {
+            let sessionID = UUID()
+            let turnID = UUID()
 
-        // Missing cwd
-        let missingCwd = await BuiltinGitHubTools.callTool(
-            name: "gh_pr_create",
-            arguments: [
-                "title": "Test PR",
-                "body": "Test body",
-                "_session_mode": SessionMode.command.rawValue,
-                "_session_id": sessionID.uuidString,
-                "_turn_id": turnID.uuidString
-            ]
-        )
-        #expect(missingCwd.contains("missing required argument 'cwd'"))
+            // Missing cwd
+            let missingCwd = await BuiltinGitHubTools.callTool(
+                name: "gh_pr_create",
+                arguments: [
+                    "title": "Test PR",
+                    "body": "Test body",
+                    "_session_mode": SessionMode.command.rawValue,
+                    "_session_id": sessionID.uuidString,
+                    "_turn_id": turnID.uuidString
+                ]
+            )
+            #expect(missingCwd.contains("missing required argument 'cwd'"))
 
-        // Missing title
-        let missingTitle = await BuiltinGitHubTools.callTool(
-            name: "gh_pr_create",
-            arguments: [
-                "cwd": "/tmp",
-                "body": "Test body",
-                "_session_mode": SessionMode.command.rawValue,
-                "_session_id": sessionID.uuidString,
-                "_turn_id": turnID.uuidString
-            ]
-        )
-        #expect(missingTitle.contains("missing required argument 'title'"))
+            // Missing title
+            let missingTitle = await BuiltinGitHubTools.callTool(
+                name: "gh_pr_create",
+                arguments: [
+                    "cwd": "/tmp",
+                    "body": "Test body",
+                    "_session_mode": SessionMode.command.rawValue,
+                    "_session_id": sessionID.uuidString,
+                    "_turn_id": turnID.uuidString
+                ]
+            )
+            #expect(missingTitle.contains("missing required argument 'title'"))
 
-        // Missing body
-        let missingBody = await BuiltinGitHubTools.callTool(
-            name: "gh_pr_create",
-            arguments: [
-                "cwd": "/tmp",
-                "title": "Test PR",
-                "_session_mode": SessionMode.command.rawValue,
-                "_session_id": sessionID.uuidString,
-                "_turn_id": turnID.uuidString
-            ]
-        )
-        #expect(missingBody.contains("missing required argument 'body'"))
+            // Missing body
+            let missingBody = await BuiltinGitHubTools.callTool(
+                name: "gh_pr_create",
+                arguments: [
+                    "cwd": "/tmp",
+                    "title": "Test PR",
+                    "_session_mode": SessionMode.command.rawValue,
+                    "_session_id": sessionID.uuidString,
+                    "_turn_id": turnID.uuidString
+                ]
+            )
+            #expect(missingBody.contains("missing required argument 'body'"))
 
-        // Missing approval context
-        let missingCtx = await BuiltinGitHubTools.callTool(
-            name: "gh_pr_create",
-            arguments: [
-                "cwd": "/tmp",
-                "title": "Test PR",
-                "body": "Test body",
-                "_session_mode": SessionMode.command.rawValue
-            ]
-        )
-        #expect(missingCtx.contains("missing approval context"))
+            // Missing approval context
+            let missingCtx = await BuiltinGitHubTools.callTool(
+                name: "gh_pr_create",
+                arguments: [
+                    "cwd": "/tmp",
+                    "title": "Test PR",
+                    "body": "Test body",
+                    "_session_mode": SessionMode.command.rawValue
+                ]
+            )
+            #expect(missingCtx.contains("missing approval context"))
+        }
     }
 
     @Test("Approval denial handling")
@@ -121,6 +125,8 @@ struct BuiltinGitHubToolsTests {
 
         await TestContextLock.shared.withContext(
             ToolEnvironment(
+                // Intentionally permissive: this test exercises approval, not scoping.
+                scopeChecker: { _, _ in nil },
                 approvalHandler: { _, _, _, _, _, _, _ in
                     .denied(message: "PR creation denied by user")
                 }

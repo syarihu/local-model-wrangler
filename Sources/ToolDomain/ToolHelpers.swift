@@ -22,11 +22,19 @@ public enum ToolHelpers {
         return URL(fileURLWithPath: expanded).standardizedFileURL
     }
 
+    /// Returns `nil` when `url` is inside the session's scope, or an error string to
+    /// hand back to the model when it is not.
+    ///
+    /// Fail closed. An unset checker means the tool environment was never installed,
+    /// i.e. this call did not come through ChatService. Returning `nil` there would
+    /// report "no scope violation" for *any* path and let a write escape the
+    /// selected exploration targets entirely, so refuse instead.
     public static func ensurePathInScope(_ url: URL, scopedTargetIDs: [UUID]) async -> String? {
-        if let checker = ToolContext.current.scopeChecker {
-            return await checker(url, scopedTargetIDs)
+        guard let checker = ToolContext.current.scopeChecker else {
+            return "Error: tool environment is not configured (no scope checker installed). "
+                + "This tool must be invoked through ChatService."
         }
-        return nil
+        return await checker(url, scopedTargetIDs)
     }
 
     public static func approvalContext(arguments: [String: Any]) -> (sessionID: UUID, turnID: UUID)? {

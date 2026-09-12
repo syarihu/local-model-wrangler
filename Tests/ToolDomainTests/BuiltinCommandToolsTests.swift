@@ -61,43 +61,47 @@ struct BuiltinCommandToolsTests {
 
     @Test("Argument validation and approval context")
     func argumentValidation() async {
-        let sessionID = UUID()
-        let turnID = UUID()
+        // ToolDomain fails closed without an environment, so install a permissive one:
+        // this test is about argument handling, not scope/approval.
+        await TestContextLock.shared.withContext(.permissiveForTests) {
+            let sessionID = UUID()
+            let turnID = UUID()
 
-        // Missing command
-        let missingCmd = await BuiltinCommandTools.callTool(
-            name: "run_command",
-            arguments: [
-                "cwd": "/tmp",
-                "_session_mode": SessionMode.command.rawValue,
-                "_session_id": sessionID.uuidString,
-                "_turn_id": turnID.uuidString
-            ]
-        )
-        #expect(missingCmd.contains("missing required argument 'command'"))
+            // Missing command
+            let missingCmd = await BuiltinCommandTools.callTool(
+                name: "run_command",
+                arguments: [
+                    "cwd": "/tmp",
+                    "_session_mode": SessionMode.command.rawValue,
+                    "_session_id": sessionID.uuidString,
+                    "_turn_id": turnID.uuidString
+                ]
+            )
+            #expect(missingCmd.contains("missing required argument 'command'"))
 
-        // Missing cwd
-        let missingCwd = await BuiltinCommandTools.callTool(
-            name: "run_command",
-            arguments: [
-                "command": "echo test",
-                "_session_mode": SessionMode.command.rawValue,
-                "_session_id": sessionID.uuidString,
-                "_turn_id": turnID.uuidString
-            ]
-        )
-        #expect(missingCwd.contains("missing required argument 'cwd'"))
+            // Missing cwd
+            let missingCwd = await BuiltinCommandTools.callTool(
+                name: "run_command",
+                arguments: [
+                    "command": "echo test",
+                    "_session_mode": SessionMode.command.rawValue,
+                    "_session_id": sessionID.uuidString,
+                    "_turn_id": turnID.uuidString
+                ]
+            )
+            #expect(missingCwd.contains("missing required argument 'cwd'"))
 
-        // Missing approval context
-        let missingContext = await BuiltinCommandTools.callTool(
-            name: "run_command",
-            arguments: [
-                "command": "echo test",
-                "cwd": "/tmp",
-                "_session_mode": SessionMode.command.rawValue
-            ]
-        )
-        #expect(missingContext.contains("missing approval context"))
+            // Missing approval context
+            let missingContext = await BuiltinCommandTools.callTool(
+                name: "run_command",
+                arguments: [
+                    "command": "echo test",
+                    "cwd": "/tmp",
+                    "_session_mode": SessionMode.command.rawValue
+                ]
+            )
+            #expect(missingContext.contains("missing approval context"))
+        }
     }
 
     @Test("Approval handling and command execution")
@@ -111,6 +115,8 @@ struct BuiltinCommandToolsTests {
         // 1. User denies command
         await TestContextLock.shared.withContext(
             ToolEnvironment(
+                // Intentionally permissive: this test exercises approval, not scoping.
+                scopeChecker: { _, _ in nil },
                 approvalHandler: { _, _, _, _, _, _, _ in
                     .denied(message: "Not allowed right now")
                 }
@@ -133,6 +139,8 @@ struct BuiltinCommandToolsTests {
         // 2. User approves command
         await TestContextLock.shared.withContext(
             ToolEnvironment(
+                // Intentionally permissive: this test exercises approval, not scoping.
+                scopeChecker: { _, _ in nil },
                 approvalHandler: { _, _, _, _, _, _, _ in
                     .approved
                 }
@@ -164,6 +172,8 @@ struct BuiltinCommandToolsTests {
         let approvalAsked = Locked(false)
         await TestContextLock.shared.withContext(
             ToolEnvironment(
+                // Intentionally permissive: this test exercises approval, not scoping.
+                scopeChecker: { _, _ in nil },
                 approvalHandler: { _, _, _, _, _, _, _ in
                     approvalAsked.set(true)
                     return .denied(message: "Prevented dangerous command")
@@ -207,5 +217,31 @@ struct BuiltinCommandToolsTests {
             ]
         )
         #expect(notFound.contains("not found") || notFound.contains("Error:"))
+    }
+
+    @Test("run_command refuses to run when no approval handler is installed")
+    func runCommandFailsClosedWithoutApprovalHandler() async {
+        let tempDir = makeTempDir()
+        defer { cleanup(url: tempDir) }
+
+        let marker = tempDir.appendingPathComponent("ran.txt")
+        // Scope check passes, but no approval handler is installed. The tool must
+        // refuse rather than assume approval.
+        await TestContextLock.shared.withContext(ToolEnvironment(scopeChecker: { _, _ in nil })) {
+            let result = await BuiltinCommandTools.callTool(
+                name: "run_command",
+                arguments: [
+                    "command": "touch " + marker.path,
+                    "cwd": tempDir.path,
+                    "_session_mode": SessionMode.command.rawValue,
+                    "_session_id": UUID().uuidString,
+                    "_turn_id": UUID().uuidString
+                ]
+            )
+            #expect(result.contains("no approval handler installed"))
+            // Fail closed, not "denied by the user" — the wording must not blame the user.
+            #expect(!result.contains("USER_DENIED"))
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+        }
     }
 }

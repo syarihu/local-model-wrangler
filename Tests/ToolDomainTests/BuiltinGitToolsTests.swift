@@ -71,73 +71,80 @@ struct BuiltinGitToolsTests {
         let tempDir = makeTempDir()
         defer { cleanup(url: tempDir) }
 
-        // Missing message
-        let missingMsg = await BuiltinGitTools.callTool(
-            name: "git_commit",
-            arguments: [
-                "cwd": tempDir.path,
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(missingMsg.contains("missing required argument 'message'"))
+        // ToolDomain fails closed without an environment, so install a permissive one:
+        // this stretch is about argument validation, not scope/approval. The denial
+        // case below installs its own (denying) environment.
+        await TestContextLock.shared.withContext(.permissiveForTests) {
+            // Missing message
+            let missingMsg = await BuiltinGitTools.callTool(
+                name: "git_commit",
+                arguments: [
+                    "cwd": tempDir.path,
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(missingMsg.contains("missing required argument 'message'"))
 
-        // Missing approval context
-        let missingCtx = await BuiltinGitTools.callTool(
-            name: "git_commit",
-            arguments: [
-                "cwd": tempDir.path,
-                "message": "init",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(missingCtx.contains("missing approval context"))
+            // Missing approval context
+            let missingCtx = await BuiltinGitTools.callTool(
+                name: "git_commit",
+                arguments: [
+                    "cwd": tempDir.path,
+                    "message": "init",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(missingCtx.contains("missing approval context"))
 
-        // git init to test git operations in a real repository
-        _ = await ToolHelpers.runGit(args: ["init"], cwd: tempDir.path)
+            // git init to test git operations in a real repository
+            _ = await ToolHelpers.runGit(args: ["init"], cwd: tempDir.path)
 
-        // Option injection attempt (branch name starting with -)
-        let injectionBranch = await BuiltinGitTools.callTool(
-            name: "git_create_branch",
-            arguments: [
-                "cwd": tempDir.path,
-                "branch_name": "-D",
-                "_session_mode": SessionMode.edit.rawValue,
-                "_session_id": UUID().uuidString,
-                "_turn_id": UUID().uuidString
-            ]
-        )
-        #expect(injectionBranch.contains("cannot start with '-'"))
+            // Option injection attempt (branch name starting with -)
+            let injectionBranch = await BuiltinGitTools.callTool(
+                name: "git_create_branch",
+                arguments: [
+                    "cwd": tempDir.path,
+                    "branch_name": "-D",
+                    "_session_mode": SessionMode.edit.rawValue,
+                    "_session_id": UUID().uuidString,
+                    "_turn_id": UUID().uuidString
+                ]
+            )
+            #expect(injectionBranch.contains("cannot start with '-'"))
 
-        // Option injection attempt (base ref starting with -)
-        let injectionBase = await BuiltinGitTools.callTool(
-            name: "git_create_branch",
-            arguments: [
-                "cwd": tempDir.path,
-                "branch_name": "safe-branch",
-                "base": "--orphan",
-                "_session_mode": SessionMode.edit.rawValue,
-                "_session_id": UUID().uuidString,
-                "_turn_id": UUID().uuidString
-            ]
-        )
-        #expect(injectionBase.contains("cannot start with '-'"))
+            // Option injection attempt (base ref starting with -)
+            let injectionBase = await BuiltinGitTools.callTool(
+                name: "git_create_branch",
+                arguments: [
+                    "cwd": tempDir.path,
+                    "branch_name": "safe-branch",
+                    "base": "--orphan",
+                    "_session_mode": SessionMode.edit.rawValue,
+                    "_session_id": UUID().uuidString,
+                    "_turn_id": UUID().uuidString
+                ]
+            )
+            #expect(injectionBase.contains("cannot start with '-'"))
 
-        // Invalid branch name in git repo
-        let invalidBranch = await BuiltinGitTools.callTool(
-            name: "git_create_branch",
-            arguments: [
-                "cwd": tempDir.path,
-                "branch_name": "feature/branch with spaces",
-                "_session_mode": SessionMode.edit.rawValue,
-                "_session_id": UUID().uuidString,
-                "_turn_id": UUID().uuidString
-            ]
-        )
-        #expect(invalidBranch.contains("not a valid branch name") || invalidBranch.contains("Error: git checkout -b failed"))
+            // Invalid branch name in git repo
+            let invalidBranch = await BuiltinGitTools.callTool(
+                name: "git_create_branch",
+                arguments: [
+                    "cwd": tempDir.path,
+                    "branch_name": "feature/branch with spaces",
+                    "_session_mode": SessionMode.edit.rawValue,
+                    "_session_id": UUID().uuidString,
+                    "_turn_id": UUID().uuidString
+                ]
+            )
+            #expect(invalidBranch.contains("not a valid branch name") || invalidBranch.contains("Error: git checkout -b failed"))
+        }
 
         // Denial handling
         await TestContextLock.shared.withContext(
             ToolEnvironment(
+                // Intentionally permissive: this test exercises approval, not scoping.
+                scopeChecker: { _, _ in nil },
                 approvalHandler: { _, _, _, _, _, _, _ in
                     .denied(message: "Branch creation forbidden")
                 }

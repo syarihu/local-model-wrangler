@@ -60,34 +60,38 @@ struct BuiltinFileToolsTests {
         let tempDir = makeTempDir()
         defer { cleanup(url: tempDir) }
 
-        let targetFile = tempDir.appendingPathComponent("nested/test.txt")
+        // ToolDomain fails closed without an environment, so install a permissive one:
+        // this test is about the tool's own behavior, not scope/approval.
+        try await TestContextLock.shared.withContext(.permissiveForTests) {
+            let targetFile = tempDir.appendingPathComponent("nested/test.txt")
 
-        // 1. Create new file
-        let createResult = await BuiltinFileTools.callTool(
-            name: "Write",
-            arguments: [
-                "file_path": targetFile.path,
-                "content": "Line 1\nLine 2\n",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(createResult.contains("Created \(targetFile.path)"))
-        #expect(FileManager.default.fileExists(atPath: targetFile.path))
-        let writtenContent = try String(contentsOf: targetFile, encoding: .utf8)
-        #expect(writtenContent == "Line 1\nLine 2\n")
+            // 1. Create new file
+            let createResult = await BuiltinFileTools.callTool(
+                name: "Write",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "content": "Line 1\nLine 2\n",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(createResult.contains("Created \(targetFile.path)"))
+            #expect(FileManager.default.fileExists(atPath: targetFile.path))
+            let writtenContent = try String(contentsOf: targetFile, encoding: .utf8)
+            #expect(writtenContent == "Line 1\nLine 2\n")
 
-        // 2. Overwrite file
-        let overwriteResult = await BuiltinFileTools.callTool(
-            name: "Write",
-            arguments: [
-                "file_path": targetFile.path,
-                "content": "Line 1 modified\nLine 2\n",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(overwriteResult.contains("Overwrote \(targetFile.path)"))
-        let overwrittenContent = try String(contentsOf: targetFile, encoding: .utf8)
-        #expect(overwrittenContent == "Line 1 modified\nLine 2\n")
+            // 2. Overwrite file
+            let overwriteResult = await BuiltinFileTools.callTool(
+                name: "Write",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "content": "Line 1 modified\nLine 2\n",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(overwriteResult.contains("Overwrote \(targetFile.path)"))
+            let overwrittenContent = try String(contentsOf: targetFile, encoding: .utf8)
+            #expect(overwrittenContent == "Line 1 modified\nLine 2\n")
+        }
     }
 
     @Test("Write tool validates arguments and scope")
@@ -111,12 +115,16 @@ struct BuiltinFileToolsTests {
 
         // Scope checker rejecting
         await TestContextLock.shared.withContext(
-            ToolEnvironment(scopeChecker: { url, _ in
-                if url.path.contains("forbidden") {
-                    return "Error: path is outside exploration scope"
-                }
-                return nil
-            })
+            ToolEnvironment(
+                scopeChecker: { url, _ in
+                    if url.path.contains("forbidden") {
+                        return "Error: path is outside exploration scope"
+                    }
+                    return nil
+                },
+                // Intentionally permissive: this test exercises scoping, not approval.
+                approvalHandler: { _, _, _, _, _, _, _ in .approved }
+            )
         ) {
             let forbiddenPath = tempDir.appendingPathComponent("forbidden.txt").path
             let outOfScopeResult = await BuiltinFileTools.callTool(
@@ -141,93 +149,119 @@ struct BuiltinFileToolsTests {
         let initialText = "foo bar foo baz\n"
         try initialText.write(to: targetFile, atomically: true, encoding: .utf8)
 
-        // Missing old_string
-        let missingOld = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "new_string": "x",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(missingOld.contains("missing required argument 'old_string'"))
+        // ToolDomain fails closed without an environment, so install a permissive one:
+        // this test is about the tool's own behavior, not scope/approval.
+        try await TestContextLock.shared.withContext(.permissiveForTests) {
+            // Missing old_string
+            let missingOld = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "new_string": "x",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(missingOld.contains("missing required argument 'old_string'"))
 
-        // Identical old and new string
-        let identical = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "old_string": "foo",
-                "new_string": "foo",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(identical.contains("identical"))
+            // Identical old and new string
+            let identical = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "old_string": "foo",
+                    "new_string": "foo",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(identical.contains("identical"))
 
-        // Empty old_string
-        let emptyOld = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "old_string": "",
-                "new_string": "foo",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(emptyOld.contains("must not be empty"))
+            // Empty old_string
+            let emptyOld = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "old_string": "",
+                    "new_string": "foo",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(emptyOld.contains("must not be empty"))
 
-        // String not found
-        let notFound = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "old_string": "nonexistent",
-                "new_string": "replacement",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(notFound.contains("not found"))
+            // String not found
+            let notFound = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "old_string": "nonexistent",
+                    "new_string": "replacement",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(notFound.contains("not found"))
 
-        // Ambiguous match with replace_all: false
-        let ambiguous = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "old_string": "foo",
-                "new_string": "qux",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(ambiguous.contains("not unique (2 matches)"))
+            // Ambiguous match with replace_all: false
+            let ambiguous = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "old_string": "foo",
+                    "new_string": "qux",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(ambiguous.contains("not unique (2 matches)"))
 
-        // Replace all matches
-        let replaceAll = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "old_string": "foo",
-                "new_string": "qux",
-                "replace_all": true,
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(replaceAll.contains("Edited \(targetFile.path) (2 replacements)"))
-        let contentAfterAll = try String(contentsOf: targetFile, encoding: .utf8)
-        #expect(contentAfterAll == "qux bar qux baz\n")
+            // Replace all matches
+            let replaceAll = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "old_string": "foo",
+                    "new_string": "qux",
+                    "replace_all": true,
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(replaceAll.contains("Edited \(targetFile.path) (2 replacements)"))
+            let contentAfterAll = try String(contentsOf: targetFile, encoding: .utf8)
+            #expect(contentAfterAll == "qux bar qux baz\n")
 
-        // Single unique replacement
-        let singleReplace = await BuiltinFileTools.callTool(
-            name: "Edit",
-            arguments: [
-                "file_path": targetFile.path,
-                "old_string": "bar",
-                "new_string": "BAR",
-                "_session_mode": SessionMode.edit.rawValue
-            ]
-        )
-        #expect(singleReplace.contains("Edited \(targetFile.path) (1 replacement)"))
-        let finalContent = try String(contentsOf: targetFile, encoding: .utf8)
-        #expect(finalContent == "qux BAR qux baz\n")
+            // Single unique replacement
+            let singleReplace = await BuiltinFileTools.callTool(
+                name: "Edit",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "old_string": "bar",
+                    "new_string": "BAR",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(singleReplace.contains("Edited \(targetFile.path) (1 replacement)"))
+            let finalContent = try String(contentsOf: targetFile, encoding: .utf8)
+            #expect(finalContent == "qux BAR qux baz\n")
+        }
+    }
+
+    @Test("Write refuses to run when no scope checker is installed")
+    func writeToolFailsClosedWithoutEnvironment() async {
+        let tempDir = makeTempDir()
+        defer { cleanup(url: tempDir) }
+
+        let targetFile = tempDir.appendingPathComponent("unscoped.txt")
+        await TestContextLock.shared.withContext(ToolEnvironment()) {
+            let result = await BuiltinFileTools.callTool(
+                name: "Write",
+                arguments: [
+                    "file_path": targetFile.path,
+                    "content": "should not be written",
+                    "_session_mode": SessionMode.edit.rawValue
+                ]
+            )
+            #expect(result.contains("no scope checker installed"))
+            // Fail closed, not "denied by the user" — the wording must not blame the user.
+            #expect(!result.contains("USER_DENIED"))
+            #expect(!FileManager.default.fileExists(atPath: targetFile.path))
+        }
     }
 
     @Test("PathResolver expands bare and prefixed tilde")

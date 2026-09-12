@@ -250,20 +250,23 @@ public enum BuiltinCommandTools: BuiltinTool {
                 detail += "\n\nApproval reason: \(note)"
             }
 
-            let approval: ToolApprovalResult
-            if let handler = ToolContext.current.approvalHandler {
-                approval = await handler(
-                    ctx.sessionID,
-                    ctx.turnID,
-                    "run_command",
-                    "run command",
-                    "Run shell command in \(cwdURL.path)",
-                    detail,
-                    displayCommandSingleLine
-                )
-            } else {
-                approval = .approved
+            // Fail closed. An unset handler means the tool environment was never
+            // installed, i.e. this call did not come through ChatService. Treating
+            // that as "approved" would run an approval-gated operation without ever
+            // showing the approval UI, so refuse instead.
+            guard let handler = ToolContext.current.approvalHandler else {
+                return "Error: tool environment is not configured (no approval handler installed). "
+                    + "This tool must be invoked through ChatService."
             }
+            let approval = await handler(
+                ctx.sessionID,
+                ctx.turnID,
+                "run_command",
+                "run command",
+                "Run shell command in \(cwdURL.path)",
+                detail,
+                displayCommandSingleLine
+            )
 
             if !approval.isApproved {
                 return ToolApprovalResult.formatDenied(
