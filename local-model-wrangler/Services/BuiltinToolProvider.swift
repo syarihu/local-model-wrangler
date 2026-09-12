@@ -35,7 +35,6 @@ enum BuiltinToolProvider {
     ]
 
     /// Static tool list. `semanticSearchTool` is toggled in/out conditionally via
-    /// Static tool list. `semanticSearchTool` is toggled in/out conditionally via
     /// `dynamicTools(...)`.
     static var tools: [MCPTool] {
         dynamicTools(includingSemanticSearch: false)
@@ -387,8 +386,25 @@ enum BuiltinToolProvider {
         return allowed
     }
 
+    /// Every tool name this provider answers for, including the conditionally
+    /// exposed `semantic_search` and the always-on tools that `dynamicTools(...)`
+    /// may leave out.
+    ///
+    /// Folded into a `Set` once because `handles(_:)` runs several times per tool
+    /// call and the previous form rebuilt all nine `tools` arrays on each check.
+    /// Equivalent to the old `toolTypes.contains { $0.handles(name) }`: seven of the
+    /// nine types use `BuiltinTool`'s default `handles` (`tools.contains { $0.name == name }`),
+    /// and the two that override it (`BuiltinWebSearchTool` / `BuiltinWebFetchTool`)
+    /// compare against `toolName`, which is the same string their single `tools`
+    /// entry is built from.
+    private static let handledToolNames: Set<String> = {
+        var names = Set(toolTypes.flatMap { $0.tools.map(\.name) })
+        names.insert(semanticSearchTool.name)
+        return names
+    }()
+
     static func handles(_ name: String) -> Bool {
-        name == semanticSearchTool.name || toolTypes.contains { $0.handles(name) }
+        handledToolNames.contains(name)
     }
 
     static func openAIToolDefinitions(includingSemanticSearch: Bool = false) -> [[String: Any]] {

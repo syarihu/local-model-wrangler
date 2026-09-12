@@ -4,10 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-APP_NAME="Local Model Wrangler"
-BUNDLE_NAME="local-model-wrangler"
+# The app/bundle names live in scripts/build-app.sh, which prints the path of the
+# bundle it produced. Derive APP_NAME from that instead of restating it here.
 BUILD_DIR=".build/release"
-APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 
 echo "=== Local Model Wrangler Build Script ==="
 
@@ -26,6 +25,7 @@ swift package resolve
 
 echo "Building and packaging application..."
 APP_BUNDLE="$("$SCRIPT_DIR/scripts/build-app.sh" "$BUILD_DIR")"
+APP_NAME="$(basename "$APP_BUNDLE" .app)"
 
 echo "App bundle: ${APP_BUNDLE}"
 
