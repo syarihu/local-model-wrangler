@@ -1,6 +1,12 @@
 import Foundation
 
 /// Pure value-type representation of a chat session.
+///
+/// Same status as `Model.ChatMessage`: this is where the migration away from the
+/// `AppState` reference types is headed, defined ahead of the move so the value
+/// semantics and `Codable` shape can be settled first. The running app still uses
+/// `AppState.ChatSession`, and the `toModel()` / `init(model:)` bridge between them
+/// is currently exercised only by tests.
 public struct ChatSession: Identifiable, Sendable, Equatable, Codable {
     public var id: UUID
     public var title: String

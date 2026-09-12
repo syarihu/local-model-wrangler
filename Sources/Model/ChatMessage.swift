@@ -1,6 +1,16 @@
 import Foundation
 
 /// Pure value-type representation of a chat message.
+///
+/// This is the target shape of an in-progress migration away from the reference
+/// types in `AppState`, which is what the running app still builds and streams
+/// into today. It is defined here first so the value semantics, `Codable` shape
+/// and module boundary can be settled before the conversation loop moves over.
+///
+/// `AppState.ChatMessage` carries `toModel()` / `init(model:)` to bridge the two.
+/// Those bridges currently have no production callers — they are exercised only
+/// by the tests that pin the round-trip — so treat an empty "find usages" result
+/// as expected rather than as dead code.
 public struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
     public var id: UUID
     public var role: ChatRole
