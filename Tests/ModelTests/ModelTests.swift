@@ -215,8 +215,8 @@ struct ModelTests {
         #expect(decodedStatus == .running)
     }
 
-    @Test("ToolOutcome initialization and equality")
-    func toolOutcome() {
+    @Test("ToolOutcome initialization, equality, Hashable, and Codable")
+    func toolOutcome() throws {
         let outcome1 = ToolOutcome(callID: "call_1", text: "Success", isError: false)
         let outcome2 = ToolOutcome(callID: "call_1", text: "Success", isError: false)
         let outcome3 = ToolOutcome(callID: "call_1", text: "Error: failed", isError: true)
@@ -226,5 +226,12 @@ struct ModelTests {
         #expect(outcome1.callID == "call_1")
         #expect(outcome1.text == "Success")
         #expect(outcome1.isError == false)
+
+        let outcomeSet: Set<ToolOutcome> = [outcome1, outcome2, outcome3]
+        #expect(outcomeSet.count == 2)
+
+        let encoded = try JSONEncoder().encode(outcome1)
+        let decoded = try JSONDecoder().decode(ToolOutcome.self, from: encoded)
+        #expect(decoded == outcome1)
     }
 }

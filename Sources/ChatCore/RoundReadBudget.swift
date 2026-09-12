@@ -110,7 +110,7 @@ public enum RoundReadBudget {
             body = String(decoding: Array(body.utf8.prefix(bodyBudget)), as: UTF8.self)
             lineTruncated = true
         }
-        let endLine = start + kept - 1
+        let endLine = max(start, start + kept - 1)
         // If the last kept line was cut mid-line, point back at it rather than the
         // next line so its tail isn't skipped.
         let nextOffset = lineTruncated ? endLine : endLine + 1

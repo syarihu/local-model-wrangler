@@ -1,7 +1,7 @@
 import Foundation
 
 /// Outcome of executing a single tool invocation.
-public struct ToolOutcome: Sendable, Equatable {
+public struct ToolOutcome: Sendable, Equatable, Hashable, Codable {
     public let callID: String
     public let text: String
     public let isError: Bool

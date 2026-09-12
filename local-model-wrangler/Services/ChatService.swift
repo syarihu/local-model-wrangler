@@ -2232,15 +2232,6 @@ class ChatService: ObservableObject {
         return "git_commit_error_unclassified"
     }
 
-    /// To prevent the situation where semantically identical tool calls "look
-    /// different due to JSON formatting differences", decode arguments once and
-    /// re-sort the keys before making the signature. Internal metadata
-    /// (`_turn_id` / `_target_ids`) is injected later by ChatService and isn't
-    /// controlled by the LLM, so exclude it.
-    private func canonicalToolSignature(name: String, argumentsJSON: String) -> String {
-        ToolCallPlanner.canonicalSignature(name: name, argumentsJSON: argumentsJSON)
-    }
-
     // MARK: - Payload conversion
 
     /// Measurement: per-message metadata that lets you later diff "which

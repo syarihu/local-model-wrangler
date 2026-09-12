@@ -1,10 +1,24 @@
 import Foundation
 import Model
 
+/// Call rejected before execution (e.g. unadvertised tool or duplicate call),
+/// bundled with its immediate outcome and logging reason.
+public struct SuppressedCall: Sendable, Equatable {
+    public let call: ToolInvocation
+    public let outcome: ToolOutcome
+    public let reason: String
+
+    public init(call: ToolInvocation, outcome: ToolOutcome, reason: String) {
+        self.call = call
+        self.outcome = outcome
+        self.reason = reason
+    }
+}
+
 /// Result of planning a batch of tool calls before execution.
-public struct ToolCallPlan: Sendable {
+public struct ToolCallPlan: Sendable, Equatable {
     /// Calls rejected as unadvertised or duplicate, paired with immediate outcomes and logging reasons.
-    public let suppressedOutcomes: [(call: ToolInvocation, outcome: ToolOutcome, reason: String)]
+    public let suppressedOutcomes: [SuppressedCall]
     /// Calls partitioned into the parallel execution lane.
     public let parallelCalls: [ToolInvocation]
     /// Calls partitioned into the serial execution lane (mutating or approval-requiring).
@@ -17,7 +31,7 @@ public struct ToolCallPlan: Sendable {
     public let nameByCallID: [String: String]
 
     public init(
-        suppressedOutcomes: [(call: ToolInvocation, outcome: ToolOutcome, reason: String)],
+        suppressedOutcomes: [SuppressedCall],
         parallelCalls: [ToolInvocation],
         serialCalls: [ToolInvocation],
         batchHasMutation: Bool,
@@ -82,7 +96,7 @@ public enum ToolCallPlanner {
         var signatureByCallID: [String: String] = [:]
         var nameByCallID: [String: String] = [:]
         var seenThisBatch: Set<String> = []
-        var suppressed: [(call: ToolInvocation, outcome: ToolOutcome, reason: String)] = []
+        var suppressed: [SuppressedCall] = []
         var toExecute: [ToolInvocation] = []
 
         for call in calls {
@@ -98,7 +112,7 @@ public enum ToolCallPlanner {
                     + "function-calling list — use only those names. Do NOT invent or guess "
                     + "tool names that are not in that list."
                 let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
-                suppressed.append((call: call, outcome: outcome, reason: "tool_not_advertised"))
+                suppressed.append(SuppressedCall(call: call, outcome: outcome, reason: "tool_not_advertised"))
                 continue
             }
 
@@ -116,7 +130,7 @@ public enum ToolCallPlanner {
                     + "\(priorChunk). Repeating the identical call returns the same result. "
                     + guidance
                 let outcome = ToolOutcome(callID: call.id, text: msg, isError: true)
-                suppressed.append((call: call, outcome: outcome, reason: "duplicate_tool_call"))
+                suppressed.append(SuppressedCall(call: call, outcome: outcome, reason: "duplicate_tool_call"))
             } else {
                 seenThisBatch.insert(signature)
                 toExecute.append(call)
