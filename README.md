@@ -125,51 +125,84 @@ Everything lives under `~/.local-model-wrangler/`:
 | `repos/<id>/` | Cloned repositories |
 | `models/` | Local GGUF model storage (recommended) |
 
-## Layout
+## Architecture & Layout
+
+The project is organized into a modular, multi-target Swift Package Manager (SPM) architecture conforming to Swift 6 strict concurrency:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        Executables                          │
+│   local-model-wrangler (macOS App)      lmw (Terminal CLI)  │
+└──────────────┬───────────────────────────────┬──────────────┘
+               │                               │
+┌──────────────▼──────────────┐                │
+│     Presentation Layer      │                │
+│   DesignSystem   AppState   │                │
+└──────────────┬──────────────┘                │
+               │                               │
+┌──────────────▼───────────────────────────────┤
+│                Domain Layer                  │
+│    ChatCore     ToolDomain     IndexDomain   │
+└──────────────┬───────────────────────────────┤
+               │                               │
+┌──────────────▼───────────────────────────────┤
+│            Infrastructure Layer              │
+│    Storage    ServerManagement    MCPClient  │
+└──────────────┬───────────────────────────────┘
+               │
+┌──────────────▼──────────────────────────────────────────────┐
+│                        Core Layer                           │
+│   Model   CommandSecurity   Utility   LMWProtocol (Wire)    │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Module Responsibilities
+
+| Layer | Target | Responsibilities & Primary Components |
+|---|---|---|
+| **Core** | `Utility` | Cross-cutting primitives: `Locked<T>`, `PathResolver`, `ShellHelper`, `OutputCaps`, `ProcessRunner`, `ConfigFile<T>`, `LogBuffer`. |
+| | `CommandSecurity` | Security policies: `CommandSecurityPolicy` (subcommand & argument allowlists, shell escape validation), `SSRFGuard` (private network & loopback address blocking). |
+| | `Model` | Pure immutable domain value types: `AppSettings`, `ModelsConfig`, `RepoConfig`, `ServerStatus`, `ChatMessage`, `ChatSession`, `ToolInvocation`, `ToolOutcome`, `SessionMode`, `SlashCommand`. |
+| | `LMWProtocol` | Wire DTOs and newline-delimited JSON (NDJSON) framing shared between the app daemon and the `lmw` CLI. |
+| **Infrastructure** | `Storage` | Persistent configuration and disk I/O: `ConfigService` (`models.yaml`), `RepoService` (`repos.yaml`), `KeychainService`, `EmbeddingCacheService`. |
+| | `ServerManagement` | Backend process lifecycles & monitoring: `CommandLineBuilder` (llama.cpp/MLX args), `ProcessManager`, `ServerHealthMonitor`, `BackendStatsService`, `MCPServerManager`, `EmbeddingServerService`. |
+| | `MCPClient` | Model Context Protocol client: `MCPClient` (JSON-RPC over Streamable HTTP / stdio), `MCPStdioTransport`, `MCPOAuthService`, `LoopbackCallbackServer`, `ExternalMCPService`, `MCPRegistry`. |
+| **Domain** | `ToolDomain` | Tool execution runtime: `BuiltinTool` protocol, `ToolEnvironment`, partitioned tools (`BuiltinFileTools`, `BuiltinGitTools`, `BuiltinGitHubTools`, `BuiltinCommandTools`, `BuiltinShellTools`, `BuiltinDatetimeTool`), `MCPTool`. |
+| | `IndexDomain` | Code indexing & workspace discovery: `SemanticIndexService` (chunking & embeddings), `GlobalContextIndexService` (architecture rules & context files), `FSEventsWatcher`, `IndexJanitorService`. |
+| | `ChatCore` | Conversation turn logic: `ToolCallPlanner` (allowlist gating, deduplication, lane partitioning), `RoundReadBudget` (max-min fair byte allocation for parallel reads), `ToolCallParser`, `SystemPromptBuilder`, `SessionTitleGenerator`, `SlashCommandParser`. |
+| **Presentation** | `DesignSystem` | Reusable SwiftUI/AppKit UI components: `MarkdownText`, `MonospacedTextView`, `ChatZoom`. |
+| | `AppState` | Observable `@MainActor` state stores: `ChatSessionStore`, `ChatSession`, `SettingsWindowState`, `ChatFontScaleService`, `ExplorationTargetService`, `AppSettingsService`. |
+| **Executable** | `local-model-wrangler` | macOS menu bar application (`LocalModelWranglerApp.swift`), chat UI (`ChatView`), inline approval (`WriteApprovalService`), and streaming coordinator (`ChatService.swift`). |
+| | `lmw` | Standalone terminal client connecting to the app via Unix domain socket (`~/.local-model-wrangler/cli.sock`). |
+
+### Repository Structure
 
 ```
 local-model-wrangler/
-├── Package.swift                       # SPM manifest (macOS 15, Yams); products: local-model-wrangler (app) + lmw (CLI)
-├── build.sh                            # build + .app packaging + optional install
-├── lint.sh / gen-xcode.sh
-├── Info.plist
-├── lmw-protocol/                       # LMWProtocol: shared Codable message types + NDJSON framing (app <-> CLI)
-├── lmw-cli/                            # lmw: thin terminal client over the Unix socket (REPL / one-shot / run claude|codex)
-└── local-model-wrangler/               # the menu bar app + daemon
-    ├── LocalModelWranglerApp.swift         # @main + AppDelegate
-    ├── Models/
-    │   ├── AppSettings.swift           # ~/.local-model-wrangler settings + display mode
-    │   ├── ChatSession.swift           # chat history / messages / tool calls
-    │   ├── ExplorationTarget.swift     # exploration target repositories
-    │   ├── ModelsConfig.swift          # model definition schema
-    │   ├── RepoConfig.swift            # repository + MCP server definitions
-    │   └── ServerStatus.swift
-    ├── Services/
-    │   ├── AppSettingsService.swift    # settings.yaml I/O
-    │   ├── ConfigService.swift         # models.yaml I/O
-    │   ├── RepoService.swift           # repos.yaml + clone / pull / build
-    │   ├── ProcessManager.swift        # LLM server process management
-    │   ├── MCPServerManager.swift      # multi MCP server launch management
-    │   ├── ServerHealthMonitor.swift   # health checks
-    │   ├── ChatService.swift           # chat conversation loop + tool calls
-    │   ├── MCPClient.swift             # JSON-RPC over Streamable HTTP
-    │   ├── BuiltinToolProvider.swift   # file exploration tools (in-process)
-    │   ├── BuiltinShellTools.swift     # gh / git CLI wrappers
-    │   ├── BackendStatsService.swift   # live context / t/s stats
-    │   └── ExplorationTargetService.swift
-    ├── UI/
-    │   ├── StatusBarManager.swift      # menu bar item
-    │   ├── SettingsWindow.swift        # settings window + tab state
-    │   ├── SettingsFormView.swift      # root TabView
-    │   ├── ServerManagementView.swift  # server management dashboard
-    │   ├── GeneralSettingsView.swift   # general settings sheet
-    │   ├── ChatView.swift              # chat UI (HSplitView, ChatTextEditor)
-    │   ├── MarkdownText.swift          # homegrown Markdown renderer
-    │   ├── LogViewerWindow.swift / LogViewerView.swift
-    └── Utilities/
-        ├── PathResolver.swift          # ~/.local-model-wrangler path resolution
-        ├── ShellHelper.swift           # runs via login shell (zsh -l -c)
-        └── CommandLineBuilder.swift    # llama-server / mlx_lm.server argument builder
+├── Package.swift                       # SPM manifest (macOS 15, Yams, 11 library modules + 2 executables)
+├── build.sh                            # Build automation script (lint + release build + .app bundle packaging)
+├── scripts/
+│   └── build-app.sh                    # Release build and .app bundle assembly with localized resources
+├── Sources/
+│   ├── AppState/                       # UI state management & observable stores
+│   ├── ChatCore/                       # Conversation planning, budgeting, prompt construction, parsing
+│   ├── CommandSecurity/                # Shell command security policies & SSRF guards
+│   ├── DesignSystem/                   # Reusable UI controls (Markdown, monospaced text, zoom)
+│   ├── IndexDomain/                    # Semantic indexing, global context, and file system watchers
+│   ├── MCPClient/                      # External MCP server transport & OAuth integration
+│   ├── Model/                          # Pure immutable value types & domain contracts
+│   ├── ServerManagement/               # llama.cpp / MLX server process lifecycle & health monitoring
+│   ├── Storage/                        # YAML config persistence, keychain, and embedding cache
+│   ├── ToolDomain/                     # Builtin tools (file, git, gh, command, datetime) & MCP tools
+│   └── Utility/                        # Thread-safe primitives, path resolvers, shell helpers, process runner
+├── Tests/                              # Unit test suites for each modular SPM target (16 suites, 107 tests)
+├── lmw-protocol/                       # Shared Wire protocol & framing for CLI <-> App IPC
+├── lmw-cli/                            # Terminal CLI client (REPL, one-shot, run claude/codex)
+└── local-model-wrangler/               # macOS menu bar app target
+    ├── LocalModelWranglerApp.swift     # @main entry point & AppDelegate
+    ├── Services/                       # ChatService, WriteApprovalService, CLI bridge, Bench services
+    ├── UI/                             # App-specific views (ChatView, SettingsWindow, StatusBarManager)
+    └── Utilities/                      # App-specific helpers (Imports.swift, L10n.swift, endpoint helpers)
 ```
 
 ## License

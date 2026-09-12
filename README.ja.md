@@ -125,51 +125,84 @@ lmw run codex  [-- codex-args...]    # Codex も同様
 | `repos/<id>/` | クローン済みリポジトリ |
 | `models/` | ローカル GGUF モデル置き場（推奨） |
 
-## 構成
+## アーキテクチャとディレクトリ構成
+
+本プロジェクトは Swift 6 の Strict Concurrency に準拠した階層型マルチターゲット構成（Swift Package Manager）を採用しています。
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        実行可能バイナリ                      │
+│   local-model-wrangler (macOS アプリ)    lmw (CLI 端末)     │
+└──────────────┬───────────────────────────────┬──────────────┘
+               │                               │
+┌──────────────▼──────────────┐                │
+│       Presentation 層       │                │
+│   DesignSystem   AppState   │                │
+└──────────────┬──────────────┘                │
+               │                               │
+┌──────────────▼───────────────────────────────┤
+│                  Domain 層                   │
+│    ChatCore     ToolDomain     IndexDomain   │
+└──────────────┬───────────────────────────────┤
+               │                               │
+┌──────────────▼───────────────────────────────┤
+│              Infrastructure 層               │
+│    Storage    ServerManagement    MCPClient  │
+└──────────────┬───────────────────────────────┘
+               │
+┌──────────────▼──────────────────────────────────────────────┐
+│                         Core 層                             │
+│   Model   CommandSecurity   Utility   LMWProtocol (Wire)    │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### ターゲットと責務一覧
+
+| レイヤー | ターゲット | 主な構成要素 / 責務 |
+|---|---|---|
+| **Core** | `Utility` | プロジェクト横断の共通基盤: `Locked<T>`, `PathResolver`, `ShellHelper`, `OutputCaps`, `ProcessRunner`, `ConfigFile<T>`, `LogBuffer` |
+| | `CommandSecurity` | コマンド実行のセキュリティ検証: `CommandSecurityPolicy`（サブコマンド・引数 allowlist、危険文字・パイプライン検知）、`SSRFGuard`（プライベート IP・ループバック遮断） |
+| | `Model` | 純粋な不変ドメイン値型: `AppSettings`, `ModelsConfig`, `RepoConfig`, `ServerStatus`, `ChatMessage`, `ChatSession`, `ToolInvocation`, `ToolOutcome`, `SessionMode`, `SlashCommand` |
+| | `LMWProtocol` | アプリ本体デーモンと `lmw` CLI 間の Wire DTO および改行区切り JSON（NDJSON）フレーミング |
+| **Infrastructure** | `Storage` | 設定永続化とディスク I/O: `ConfigService` (`models.yaml`), `RepoService` (`repos.yaml`), `KeychainService`, `EmbeddingCacheService` |
+| | `ServerManagement` | ローカル LLM プロセス管理と死活監視: `CommandLineBuilder` (llama.cpp/MLX 引数組み立て), `ProcessManager`, `ServerHealthMonitor`, `BackendStatsService`, `MCPServerManager`, `EmbeddingServerService` |
+| | `MCPClient` | Model Context Protocol クライアント: `MCPClient` (Streamable HTTP / stdio 経由の JSON-RPC), `MCPStdioTransport`, `MCPOAuthService`, `LoopbackCallbackServer`, `ExternalMCPService`, `MCPRegistry` |
+| **Domain** | `ToolDomain` | ツール実行基盤: `BuiltinTool` プロトコル, `ToolEnvironment`, 各種ツール（`BuiltinFileTools`, `BuiltinGitTools`, `BuiltinGitHubTools`, `BuiltinCommandTools`, `BuiltinShellTools`, `BuiltinDatetimeTool`）, `MCPTool` |
+| | `IndexDomain` | コード索引・コンテキスト収集: `SemanticIndexService`（チャンキングと埋め込みベクトル検索）, `GlobalContextIndexService`（リポジトリ構造とルール収集）, `FSEventsWatcher`, `IndexJanitorService` |
+| | `ChatCore` | チャットターンロジック: `ToolCallPlanner`（未提示ツール排除・重複排除・並行/直列レーン分割）, `RoundReadBudget`（同一ラウンド内の並行ファイル読み込みバイト数公平配分）, `ToolCallParser`, `SystemPromptBuilder`, `SessionTitleGenerator`, `SlashCommandParser` |
+| **Presentation** | `DesignSystem` | 再利用可能な SwiftUI/AppKit UI コンポーネント: `MarkdownText`, `MonospacedTextView`, `ChatZoom` |
+| | `AppState` | `@MainActor` 隔離された状態ストア: `ChatSessionStore`, `ChatSession`, `SettingsWindowState`, `ChatFontScaleService`, `ExplorationTargetService`, `AppSettingsService` |
+| **Executable** | `local-model-wrangler` | macOS メニューバーアプリ（`LocalModelWranglerApp.swift`）、チャット画面（`ChatView`）、承認パネル（`WriteApprovalService`）、ストリーミング推論（`ChatService.swift`） |
+| | `lmw` | Unix ドメインソケット (`~/.local-model-wrangler/cli.sock`) 経由でアプリを操作するターミナル CLI |
+
+### リポジトリ構成
 
 ```
 local-model-wrangler/
-├── Package.swift                       # SPM マニフェスト (macOS 15, Yams); products: local-model-wrangler (アプリ) + lmw (CLI)
-├── build.sh                            # ビルド + .app パッケージ + 任意インストール
-├── lint.sh / gen-xcode.sh
-├── Info.plist
-├── lmw-protocol/                       # LMWProtocol: 共有 Codable メッセージ型 + NDJSON フレーミング (アプリ <-> CLI)
-├── lmw-cli/                            # lmw: Unix ソケット越しのシンクライアント (REPL / ワンショット / run claude|codex)
-└── local-model-wrangler/               # メニューバーアプリ + デーモン
-    ├── LocalModelWranglerApp.swift         # @main + AppDelegate
-    ├── Models/
-    │   ├── AppSettings.swift           # ~/.local-model-wrangler 設定 + 表示モード
-    │   ├── ChatSession.swift           # チャット履歴 / メッセージ / ツール呼び出し
-    │   ├── ExplorationTarget.swift     # 探索対象リポジトリ
-    │   ├── ModelsConfig.swift          # モデル定義スキーマ
-    │   ├── RepoConfig.swift            # リポジトリ + MCP サーバー定義
-    │   └── ServerStatus.swift
-    ├── Services/
-    │   ├── AppSettingsService.swift    # settings.yaml の I/O
-    │   ├── ConfigService.swift         # models.yaml の I/O
-    │   ├── RepoService.swift           # repos.yaml + clone / pull / build
-    │   ├── ProcessManager.swift        # LLM サーバープロセス管理
-    │   ├── MCPServerManager.swift      # 複数 MCP サーバーの起動管理
-    │   ├── ServerHealthMonitor.swift   # ヘルスチェック
-    │   ├── ChatService.swift           # チャット会話ループ + ツールコール
-    │   ├── MCPClient.swift             # JSON-RPC over Streamable HTTP
-    │   ├── BuiltinToolProvider.swift   # ファイル探索ツール (in-process)
-    │   ├── BuiltinShellTools.swift     # gh / git CLI ラッパー
-    │   ├── BackendStatsService.swift   # context / t/s ライブ統計
-    │   └── ExplorationTargetService.swift
-    ├── UI/
-    │   ├── StatusBarManager.swift      # メニューバーアイテム
-    │   ├── SettingsWindow.swift        # 設定ウィンドウ + タブ状態
-    │   ├── SettingsFormView.swift      # ルート TabView
-    │   ├── ServerManagementView.swift  # サーバー管理ダッシュボード
-    │   ├── GeneralSettingsView.swift   # 一般設定 sheet
-    │   ├── ChatView.swift              # チャット UI (HSplitView, ChatTextEditor)
-    │   ├── MarkdownText.swift          # 自前 Markdown レンダラー
-    │   ├── LogViewerWindow.swift / LogViewerView.swift
-    └── Utilities/
-        ├── PathResolver.swift          # ~/.local-model-wrangler パス解決
-        ├── ShellHelper.swift           # zsh -l -c でログインシェル実行
-        └── CommandLineBuilder.swift    # llama-server / mlx_lm.server 引数構築
+├── Package.swift                       # SPM マニフェスト（macOS 15, Yams, 11ライブラリ + 2実行ターゲット）
+├── build.sh                            # ビルド自動化スクリプト（静的解析・リリースビルド・.app パッケージング）
+├── scripts/
+│   └── build-app.sh                    # .app バンドルの組み立てと多言語リソース・アイコンの配置
+├── Sources/
+│   ├── AppState/                       # UI 状態管理・Observable ストア
+│   ├── ChatCore/                       # 会話プランニング、バジェッティング、プロンプト構築、構文解析
+│   ├── CommandSecurity/                # シェルコマンド実行ポリシー・SSRF 防御
+│   ├── DesignSystem/                   # 再利用可能 UI 部品（Markdown、等幅テキスト、ズーム管理）
+│   ├── IndexDomain/                    # セマンティック検索、グローバルコンテキスト、ファイル監視
+│   ├── MCPClient/                      # 外部 MCP サーバー接続・OAuth 認証
+│   ├── Model/                          # 純粋ドメイン値型・エンティティ定義
+│   ├── ServerManagement/               # llama.cpp / MLX サーバープロセス制御・ヘルス監視
+│   ├── Storage/                        # YAML 設定管理・Keychain・埋め込みキャッシュ
+│   ├── ToolDomain/                     # Builtin ツール群（File, Git, GitHub, Command, Datetime）& MCP
+│   └── Utility/                        # スレッドセーフ基盤、パス解決、シェル実行、プロセス起動
+├── Tests/                              # 各ターゲットの単体テストスイート（16スイート、107テスト）
+├── lmw-protocol/                       # CLI <-> アプリ間 Wire プロトコル・NDJSON フレーミング
+├── lmw-cli/                            # ターミナル用シンクライアント（REPL、ワンショット、外部エージェント中継）
+└── local-model-wrangler/               # macOS メニューバーアプリ本体
+    ├── LocalModelWranglerApp.swift     # @main エントリポイント & AppDelegate
+    ├── Services/                       # ChatService, WriteApprovalService, CLI ブリッジ, ベンチマーク
+    ├── UI/                             # アプリ固有画面（ChatView, SettingsWindow, StatusBarManager）
+    └── Utilities/                      # アプリ固有拡張（Imports.swift, L10n.swift, バックエンド解決）
 ```
 
 ## ライセンス
