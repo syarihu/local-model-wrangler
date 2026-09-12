@@ -24,6 +24,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Wiring the providers afterwards would leave those first messages in English.
         wireLocalizedErrorMessages()
 
+        // Also before the first `shared` access: these services lazily build
+        // themselves from `AppSettings.default` when nothing is installed, which
+        // would point them at the default `~/.local-model-wrangler` tree even if the
+        // user moved `base_directory`. Passed as a closure because
+        // `AppSettingsService.shared` is not resolved yet at this point.
+        ConfigService.defaultSettingsProvider = { AppSettingsService.shared }
+        RepoService.defaultSettingsProvider = { AppSettingsService.shared }
+        EmbeddingCacheService.defaultSettingsProvider = { AppSettingsService.shared }
+        ExternalMCPService.defaultSettingsProvider = { AppSettingsService.shared }
+        EmbeddingServerService.defaultSettingsProvider = { AppSettingsService.shared }
+
         let appSettings = AppSettingsService.shared
         // Keep UserDefaults `AppleLanguages` in sync with the persisted language
         // preference. macOS reads it at launch, so this run already resolved its
@@ -43,6 +54,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MCPServerManager.uvPathProvider = { AppSettingsService.shared.settings.uvPath }
         ProcessManager.baseDirectoryURLProvider = { AppSettingsService.shared.baseDirectoryURL }
 
+        // Redundant with `defaultSettingsProvider` above on purpose: the provider makes
+        // `shared` correct no matter who touches it first, and these lines keep the
+        // wiring explicit and greppable. They also pin the concrete instance the rest
+        // of launch shares, instead of whatever the lazy path happened to build.
         ConfigService.shared = ConfigService(settingsProvider: appSettings)
         RepoService.shared = RepoService(settingsProvider: appSettings)
         EmbeddingCacheService.shared = EmbeddingCacheService(settingsProvider: appSettings)

@@ -33,7 +33,11 @@ public final class ExternalMCPService: ObservableObject {
     public static var shared: ExternalMCPService {
         get {
             if let instance = _shared { return instance }
-            let instance = ExternalMCPService()
+            let instance = if let provider = defaultSettingsProvider?() {
+                ExternalMCPService(settingsProvider: provider)
+            } else {
+                ExternalMCPService()
+            }
             _shared = instance
             return instance
         }
@@ -43,6 +47,10 @@ public final class ExternalMCPService: ObservableObject {
     }
 
     private static var _shared: ExternalMCPService?
+
+    /// Settings source used when `shared` has to create the instance itself.
+    /// See `ConfigService.defaultSettingsProvider` for why this exists.
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
 
     @Published public var config: ExternalMCPConfig = .init()
     @Published public var lastError: String?

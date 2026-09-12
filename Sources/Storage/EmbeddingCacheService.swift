@@ -20,9 +20,14 @@ public final class EmbeddingCacheService {
     public static var shared: EmbeddingCacheService {
         get {
             if let instance = _shared { return instance }
-            let defaultURL = PathResolver.embeddingsDirectoryURL(for: AppSettings.default)
-                .appendingPathComponent("vector_cache.json")
-            let instance = EmbeddingCacheService(storeURL: defaultURL)
+            let instance = if let provider = defaultSettingsProvider?() {
+                EmbeddingCacheService(settingsProvider: provider)
+            } else {
+                EmbeddingCacheService(
+                    storeURL: PathResolver.embeddingsDirectoryURL(for: AppSettings.default)
+                        .appendingPathComponent("vector_cache.json")
+                )
+            }
             _shared = instance
             return instance
         }
@@ -32,6 +37,10 @@ public final class EmbeddingCacheService {
     }
 
     private static var _shared: EmbeddingCacheService?
+
+    /// Settings source used when `shared` has to create the instance itself.
+    /// See `ConfigService.defaultSettingsProvider` for why this exists.
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
 
     /// Max entry count for LRU eviction. 100K is ~120MB on disk (1 vector ≈ 1.2KB).
     private static let maxEntries = 100_000

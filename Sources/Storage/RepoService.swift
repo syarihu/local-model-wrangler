@@ -32,9 +32,14 @@ public final class RepoService: ObservableObject {
     public static var shared: RepoService {
         get {
             if let instance = _shared { return instance }
-            let defaultURL = PathResolver.reposConfigURL(for: AppSettings.default)
-            let defaultReposDir = PathResolver.reposDirectoryURL(for: AppSettings.default)
-            let instance = RepoService(reposConfigURL: defaultURL, reposDirectoryURL: defaultReposDir)
+            let instance = if let provider = defaultSettingsProvider?() {
+                RepoService(settingsProvider: provider)
+            } else {
+                RepoService(
+                    reposConfigURL: PathResolver.reposConfigURL(for: AppSettings.default),
+                    reposDirectoryURL: PathResolver.reposDirectoryURL(for: AppSettings.default)
+                )
+            }
             _shared = instance
             return instance
         }
@@ -44,6 +49,10 @@ public final class RepoService: ObservableObject {
     }
 
     private static var _shared: RepoService?
+
+    /// Settings source used when `shared` has to create the instance itself.
+    /// See `ConfigService.defaultSettingsProvider` for why this exists.
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
 
     @Published public var reposConfig: ReposConfig = .init() {
         didSet { sortedReposCache = nil }

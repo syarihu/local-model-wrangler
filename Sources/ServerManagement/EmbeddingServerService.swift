@@ -46,7 +46,7 @@ public final class EmbeddingServerService: ObservableObject {
     public static var shared: EmbeddingServerService {
         get {
             if let instance = _shared { return instance }
-            let instance = EmbeddingServerService()
+            let instance = EmbeddingServerService(settingsProvider: defaultSettingsProvider?())
             _shared = instance
             return instance
         }
@@ -56,6 +56,10 @@ public final class EmbeddingServerService: ObservableObject {
     }
 
     private static var _shared: EmbeddingServerService?
+
+    /// Settings source used when `shared` has to create the instance itself.
+    /// See `ConfigService.defaultSettingsProvider` for why this exists.
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
 
     public static let port = 8081
 

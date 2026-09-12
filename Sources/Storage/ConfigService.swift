@@ -31,8 +31,11 @@ public final class ConfigService: ObservableObject {
     public static var shared: ConfigService {
         get {
             if let instance = _shared { return instance }
-            let defaultPath = PathResolver.modelsConfigURL(for: AppSettings.default)
-            let instance = ConfigService(configPath: defaultPath)
+            let instance = if let provider = defaultSettingsProvider?() {
+                ConfigService(settingsProvider: provider)
+            } else {
+                ConfigService(configPath: PathResolver.modelsConfigURL(for: AppSettings.default))
+            }
             _shared = instance
             return instance
         }
@@ -42,6 +45,15 @@ public final class ConfigService: ObservableObject {
     }
 
     private static var _shared: ConfigService?
+
+    /// Settings source used when `shared` has to create the instance itself.
+    ///
+    /// Without this the lazy path falls back to `AppSettings.default`, so any access
+    /// before the app assigns `ConfigService.shared` would read and write the default
+    /// `~/.local-model-wrangler` tree even when the user moved `base_directory`.
+    /// The app installs this at launch, which makes `shared` correct regardless of
+    /// who touches it first.
+    public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
 
     @Published public var config: ModelsConfig = .init(models: [:])
     @Published public var selectedModelID: String?
