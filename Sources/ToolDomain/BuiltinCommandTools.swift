@@ -20,15 +20,17 @@ public enum BuiltinCommandTools: BuiltinTool {
         user's approval click as the security boundary, and keep commands \
         minimal and reviewable so the user can confidently approve. \
         \
+
         Pick `timeout_seconds` to fit the command's nature (default 300, \
-        min 30, max 1800): \
-        - Quick file ops (cp, mv, ls, cat, mkdir, rm): 30-60 \
-        - Tests / linters / type checks: 120-300 \
-        - Builds (./gradlew, xcodebuild, cargo build, npm install, make): 600-1800 \
-        - Long integration suites: up to 1800 \
+        min 30, max 1800):
+        - Quick file ops (cp, mv, ls, cat, mkdir, rm): 30-60
+        - Tests / linters / type checks: 120-300
+        - Builds (./gradlew, xcodebuild, cargo build, npm install, make): 600-1800
+        - Long integration suites: up to 1800
         Underestimating wastes a turn on a SIGTERM result. Overestimating \
         costs nothing if the command finishes early. \
         \
+
         OUTPUT: returns a small labeled summary, not the raw stream — \
         fields are exit_code, status, total_lines, log_id, error_lines \
         (matched error/warning lines) and tail (last lines). The FULL \
@@ -39,6 +41,7 @@ public enum BuiltinCommandTools: BuiltinTool {
         Avoid commands that stream MB of progress (e.g. `find /` without \
         filters); they bloat the log without adding signal. \
         \
+
         Use this only when no more specific tool fits — prefer `Write` / \
         `Edit` for file changes, `git_commit` / `git_push` / `gh_pr_create` \
         for git/GitHub operations, and `read_file` / `grep` for inspection. \
