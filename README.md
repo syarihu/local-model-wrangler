@@ -214,7 +214,7 @@ local-model-wrangler/
 │   ├── Storage/                        # YAML config persistence, keychain, and embedding cache
 │   ├── ToolDomain/                     # Builtin tools (file, git, gh, command, datetime) & MCP tools
 │   └── Utility/                        # Thread-safe primitives, path resolvers, shell helpers, process runner
-├── Tests/                              # Unit test suites for each modular SPM target (16 suites, 107 tests)
+├── Tests/                              # Unit test suites for each modular SPM target
 ├── lmw-protocol/                       # Shared Wire protocol & framing for CLI <-> App IPC
 ├── lmw-cli/                            # Terminal CLI client (REPL, one-shot, run claude/codex)
 └── local-model-wrangler/               # macOS menu bar app target

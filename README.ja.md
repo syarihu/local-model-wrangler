@@ -214,7 +214,7 @@ local-model-wrangler/
 │   ├── Storage/                        # YAML 設定管理・Keychain・埋め込みキャッシュ
 │   ├── ToolDomain/                     # Builtin ツール群（File, Git, GitHub, Command, Datetime）& MCP
 │   └── Utility/                        # スレッドセーフ基盤、パス解決、シェル実行、プロセス起動
-├── Tests/                              # 各ターゲットの単体テストスイート（16スイート、107テスト）
+├── Tests/                              # 各ターゲットの単体テストスイート
 ├── lmw-protocol/                       # CLI <-> アプリ間 Wire プロトコル・NDJSON フレーミング
 ├── lmw-cli/                            # ターミナル用シンクライアント（REPL、ワンショット、外部エージェント中継）
 └── local-model-wrangler/               # macOS メニューバーアプリ本体
