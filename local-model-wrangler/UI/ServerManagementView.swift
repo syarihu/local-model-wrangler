@@ -2546,8 +2546,8 @@ private struct AuxiliaryServerCard: View {
                 // Track the remaining-time display to real time at 1-minute
                 // granularity. `TimelineView` evaluates only its body as the clock
                 // advances; the parent view tree and other cells aren't re-evaluated,
-                // so it doesn't drag the sidebar into a redraw (codex review 3rd pass:
-                // fix for remaining time going stale while left open).
+                // so it doesn't drag the sidebar into a redraw. This also keeps the
+                // remaining time from going stale while the view is left open.
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     Text(
                         L10n.serverAuxBackoffMessage(Self.backoffCountdown(until: until, now: context.date))

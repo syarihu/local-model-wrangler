@@ -9,11 +9,11 @@ enum AuxiliaryServerStatus: Equatable {
     case stopped
     case starting
     /// Carries the dynamically obtained port in `running` so `currentBaseURL()` can build
-    /// `127.0.0.1:port`. Required since it's not a fixed 8082 (codex review H4).
+    /// `127.0.0.1:port`. Required since it's not a fixed 8082.
     case running(port: Int)
     case error(String)
     /// State where restart is suppressed due to consecutive start failures. `refreshStatus()`
-    /// skips auto start until `until` has passed (codex review M4).
+    /// skips auto start until `until` has passed.
     case backoffCoolingDown(until: Date)
 }
 
@@ -25,11 +25,11 @@ enum AuxiliaryServerStatus: Equatable {
 /// GPU and KV cache. Following the `EmbeddingServerService` pattern, plus:
 ///
 /// - **Dynamic port probe** (8082-8090): if in use, auto-avoids to another port and does
-///   not `kill -9` other processes (codex review H4).
+///   not `kill -9` other processes.
 /// - **backoff**: on consecutive start failures, enters cooldown to prevent an infinite
-///   restart loop (codex review M4).
+///   restart loop.
 /// - **`--jinja` + `--alias`**: takes Gemma 3's chat template from model metadata and fixes
-///   the `model: gemma-3-4b-it` string via alias (codex review M3).
+///   the `model: gemma-3-4b-it` string via alias.
 ///
 /// "copy-first, extract-later" policy: duplication with `EmbeddingServerService` is
 /// intentionally tolerated. When the third utility appears, extract a common base of
@@ -62,9 +62,9 @@ class AuxiliaryLLMService: ObservableObject {
     /// A "start generation" token assigned a new UUID each time `startServer()` starts.
     /// Health-check Tasks that may run concurrently carry a generation; if their generation
     /// no longer matches `process` / `processPort`, they skip state writes.
-    /// codex review (observation 8) flagged a race where a stale health-check re-establishes
-    /// `.running` after stop, and a race where a variant switch starts a new process while
-    /// the old one lingers, so identify by generation to prevent them.
+    /// This prevents a race where a stale health-check re-establishes `.running` after
+    /// stop, and a race where a variant switch starts a new process while the old one
+    /// lingers.
     private var currentStartGeneration: UUID?
 
     /// Recent consecutive start failure count (in-memory). Reset to 0 when `startServer()`
@@ -75,7 +75,7 @@ class AuxiliaryLLMService: ObservableObject {
 
     /// Retry limit for re-probing the next port without adding "instant death from port
     /// contention" cases to the backoff count. For the local loop within `startServer()`.
-    /// codex review (observation 2): a race where another process grabs the port in the
+    /// A race where another process grabs the port in the
     /// probe → close → llama-server bind window isn't a misconfiguration, so avoid overreacting.
     private static let portRaceRetryLimit = 3
     private static let portRaceEarlyExitThreshold: TimeInterval = 2.0
@@ -148,9 +148,9 @@ class AuxiliaryLLMService: ObservableObject {
     }
 
     /// Switches the model variant. If the new variant's file is missing, prompt a download.
-    /// **Definitely wait** for the old process to terminate via `stopServerSync()`: codex
-    /// review (observation 8) flagged a race where starting a new process without waiting for
-    /// `stopServer()`'s async termination leaves the old process lingering.
+    /// **Definitely wait** for the old process to terminate via `stopServerSync()`. Starting a new
+    /// process without waiting for `stopServer()`'s async termination leaves the old process
+    /// lingering.
     func setVariant(_ variant: AuxiliaryModelVariant) async {
         let wasRunning = if case .running = status { true } else { false }
         if wasRunning { stopServerSync() }
@@ -184,7 +184,7 @@ class AuxiliaryLLMService: ObservableObject {
     }
 
     /// Manually resets the backoff. Called from the "retry now" button in the UI.
-    /// A manual escape for the "risk of never recovering" raised by codex review M4.
+    /// A manual escape for the risk of the backoff never recovering.
     func resetBackoff() {
         appSettings.settings.auxiliaryStartBackoffUntil = nil
         appSettings.settings.auxiliaryLastStartFailureReason = nil
@@ -289,7 +289,7 @@ class AuxiliaryLLMService: ObservableObject {
             return
         }
 
-        // Port-race retry loop (codex review observation 2):
+        // Port-race retry loop:
         // For cases where another process grabbed the port right after `findFreePort`
         // secured it, detect it using the property that the start-failure time is markedly
         // early (< 2s), and re-probe the next port within the same `startServer()` without
@@ -331,8 +331,7 @@ class AuxiliaryLLMService: ObservableObject {
 
     /// Actually runs proc.run() on one port candidate and starts the health check.
     /// Refreshes the start generation token `currentStartGeneration` so subsequent
-    /// health-check Tasks can check whether they match their own generation
-    /// (codex review observation 8).
+    /// health-check Tasks can check whether they match their own generation.
     private func attemptStart(modelURL: URL, serverURL: URL, port: Int) -> AttemptStartOutcome {
         let alias = appSettings.settings.auxiliaryModelVariant.serverAlias
         let logFileURL = auxiliaryServerLogURL()
@@ -364,7 +363,7 @@ class AuxiliaryLLMService: ObservableObject {
 
         observePipe(stdout, queue: queue)
         // stderr is streamed to logBuffer and also accumulated into an accumulator for
-        // diagnosing the cause of death right after startup (codex review fix 6). It doesn't
+        // diagnosing the cause of death right after startup. It doesn't
         // go through `observePipe` because reading the same FileHandle from two places
         // creates a first-come-first-served contention.
         let stderrAccumulator = StderrAccumulator()
@@ -404,11 +403,11 @@ class AuxiliaryLLMService: ObservableObject {
         // death". Wait 50ms; if proc.isRunning is then false, it's an early death.
         // Diagnose the cause via stderr: a bind conflict → `.portRaceLost` to the next port;
         // anything else (lack of execute permission, corrupt model, argument error, etc.) →
-        // `.hardFailure`, adding to the backoff counter (codex review fix 6).
+        // `.hardFailure`, adding to the backoff counter.
         Thread.sleep(forTimeInterval: 0.05)
         // The accumulator is no longer needed in any branch, so always disable it before
-        // returning to avoid holding the long-running server's stderr history
-        // (codex review fix 8). `disable()` turns append into a no-op and frees the internal
+        // returning to avoid holding the long-running server's stderr history.
+        // `disable()` turns append into a no-op and frees the internal
         // Data. Forwarding to the UI log (`appendLog`) is a separate path, so it's unaffected.
         defer { stderrAccumulator.disable() }
 
@@ -532,7 +531,7 @@ class AuxiliaryLLMService: ObservableObject {
         }
         // 30-second timeout — the process is alive but /health isn't responding.
         // To avoid leaving a half-broken state, **kill** the process before tearing down
-        // the state (codex review observation 8).
+        // the state.
         guard currentStartGeneration == generation else { return }
         let pid = proc.processIdentifier
         proc.terminate()
@@ -554,7 +553,7 @@ class AuxiliaryLLMService: ObservableObject {
         process = nil
         processPort = nil
         // Invalidate the generation token to prevent a race where an in-progress
-        // health-check Task re-establishes `.running` (codex review observation 8).
+        // health-check Task re-establishes `.running`.
         currentStartGeneration = nil
         let pid = proc.processIdentifier
         DispatchQueue.global(qos: .userInitiated).async {
@@ -615,7 +614,7 @@ class AuxiliaryLLMService: ObservableObject {
 
     /// Records a start failure and transitions status to `.error` or `.backoffCoolingDown`.
     /// On reaching the threshold, set `.backoffCoolingDown` immediately so "why it won't
-    /// start" is visible right there in the UI (codex review observation 3).
+    /// start" is visible right there in the UI.
     /// Callers don't overwrite `status` with another value afterward (status is finalized here).
     private func recordStartFailure(reason: String) {
         consecutiveStartFailures += 1
@@ -637,7 +636,7 @@ class AuxiliaryLLMService: ObservableObject {
     /// Bind succeeds → immediately close to release → llama-server is expected to rebind
     /// right after. This probe-then-bind has a short race window, but it's plenty practical
     /// under the single-user assumption of a local dev machine. Unlike `clearPort`-style
-    /// killing of other processes, it has zero side effects (codex review H4).
+    /// killing of other processes, it has zero side effects.
     private static func findFreePort(in range: ClosedRange<Int>, excluding: Set<Int> = []) -> Int? {
         for port in range where !excluding.contains(port) && isPortFree(port) {
             return port
@@ -716,15 +715,15 @@ class AuxiliaryLLMService: ObservableObject {
 /// An stderr accumulation buffer used within `attemptStart()` to **diagnose the cause of
 /// death** when the process dies right after startup. If it contains an
 /// `address already in use` type message → `.portRaceLost`; otherwise (lack of execute
-/// permission, corrupt model, argument error, etc.) → `.hardFailure` (codex review fix 6).
+/// permission, corrupt model, argument error, etc.) → `.hardFailure`.
 ///
 /// Concurrency: stderr pipe reading runs on a background DispatchQueue, so append and read
 /// are on separate threads. Atomicity is ensured with `NSLock`.
 ///
 /// Lifetime: once `attemptStart()`'s 100ms diagnosis is done, call `disable()`, after which
 /// `append(_:)` is a no-op and the internal `Data` is freed too. Without this, the
-/// long-running llama-server's full stderr history is retained and memory grows monotonically
-/// (codex review fix 8). Even after `disable()`, the reader loop keeps streaming to the UI
+/// long-running llama-server's full stderr history is retained and memory grows monotonically.
+/// Even after `disable()`, the reader loop keeps streaming to the UI
 /// log via `appendLog(text)`, so UX is unaffected.
 private final class StderrAccumulator: @unchecked Sendable {
     private let lock = NSLock()
@@ -759,7 +758,7 @@ private final class StderrAccumulator: @unchecked Sendable {
 // MARK: - Download delegate
 
 /// Functionally the same as `DownloadDelegate` under EmbeddingServerService, but placed as a
-/// separate class per the "copy-first, extract-later" policy (codex review M1). Intended to
+/// separate class per the "copy-first, extract-later" policy. Intended to
 /// be unified as `ModelDownloader` when the third utility appears.
 private final class AuxiliaryDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let destinationURL: URL

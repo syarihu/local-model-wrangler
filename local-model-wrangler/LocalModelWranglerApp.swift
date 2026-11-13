@@ -88,8 +88,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Auto-start the auxiliary LLM (title generation, etc.) if already
         // enabled. `refreshStatus()` checks the backoff deadline, so during a
-        // start-failure loop it stays `.backoffCoolingDown` and won't start
-        // (codex review M4).
+        // start-failure loop it stays `.backoffCoolingDown` and won't start.
         let auxiliary = AuxiliaryLLMService.shared
         auxiliary.refreshStatus()
         if case .stopped = auxiliary.status {

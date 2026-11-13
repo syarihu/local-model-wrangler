@@ -2046,7 +2046,7 @@ private struct SessionRow: View {
 /// The title regeneration affordance shown at the right edge of `SessionRow`, factored out.
 /// By confining the observation of `AuxiliaryLLMService.shared.status` to this small view, it
 /// prevents model download progress (`.downloading(progress:)` published at ~100ms intervals) from
-/// re-evaluating every row in the sidebar (codex review 2nd pass: localize the observation scope).
+/// re-evaluating every row in the sidebar.
 ///
 /// `session` is already `@ObservedObject` on the SessionRow side, so here it is received as a class
 /// reference, and redraws are driven by either the parent SessionRow's re-evaluation or

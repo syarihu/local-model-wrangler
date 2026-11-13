@@ -47,8 +47,8 @@ class ChatService: ObservableObject {
 
     /// Subscribes to `AuxiliaryLLMService.status` and, on the transition to
     /// `.running`, bulk-backfills the sessions still pending in `.queued`. This
-    /// is the core of the codex review (H2) design that "retroactively fills in
-    /// title generation dropped while the server was not yet running".
+    /// retroactively fills in title generation dropped while the server was not
+    /// yet running.
     private var auxiliaryStatusSubscription: AnyCancellable?
     private var sessionStoreSubscription: AnyCancellable?
 
@@ -315,7 +315,7 @@ class ChatService: ObservableObject {
     ///   and wait
     /// - If already running, transition to `.inFlight` and issue the request
     ///
-    /// `.failed` was made **terminal** (codex review observation 5): if it
+    /// `.failed` was made **terminal**: if it
     /// auto-retried every turn after a failure, when the auxiliary LLM is broken
     /// requests would keep flowing periodically and the side effects become hard
     /// to notice. When you want to retry, go through the UI that explicitly
@@ -324,7 +324,7 @@ class ChatService: ObservableObject {
     /// Does **not** touch the main chat server (port 8080) at all: title
     /// generation is handled by a separate process on a separate port via the
     /// auxiliary LLM server (`AuxiliaryLLMService`), so it doesn't pollute the
-    /// main chat's KV cache (codex review M2).
+    /// main chat's KV cache.
     func generateSessionTitleIfNeeded(sessionID: UUID) {
         guard let session = session(id: sessionID) else { return }
         switch session.titleGenerationState {
@@ -336,7 +336,7 @@ class ChatService: ObservableObject {
         let trimmed = userContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // If the auxiliary LLM isn't running, queue it (codex review H2). When
+        // If the auxiliary LLM isn't running, queue it. When
         // the startup-complete notification arrives, `backfillQueuedTitles()`
         // re-enters and actually issues it.
         guard let baseURL = AuxiliaryLLMService.shared.currentBaseURL() else {
@@ -365,7 +365,7 @@ class ChatService: ObservableObject {
     /// entry of `generateSessionTitleIfNeeded`, so it isn't retried unless
     /// explicitly reset to `.idle` via `resetTitleGenerationState(sessionID:)`).
     ///
-    /// Reason for serialization (codex review observation: backfill burst):
+    /// Reason for serialization (avoiding a backfill burst):
     /// llama-server defaults to roughly `--parallel 1`, so firing them all at
     /// once right after startup with multiple `.queued` entries piled up clogs
     /// the server and raises timeouts / failure rate. Awaiting each request's
@@ -405,8 +405,7 @@ class ChatService: ObservableObject {
     /// result. It assumes the caller has already handled the entry-state guard,
     /// and suspends with await while `.inFlight`.
     ///
-    /// Title handling on failure (revised because codex review's 2nd pass
-    /// flagged it as "too destructive"):
+    /// Title handling on failure (kept non-destructive):
     /// - If `lastGeneratedTitle` remains, re-adopt it (= prevents a clean title
     ///   the LLM gave earlier from disappearing due to a transient regeneration
     ///   failure)
@@ -928,11 +927,10 @@ class ChatService: ObservableObject {
             // When the first assistant response is finalized, have the LLM
             // briefly summarize the sidebar session title. Title generation goes
             // through `AuxiliaryLLMService` (a separate process running on ports
-            // 8082-8090), so it doesn't touch the main chat's KV cache at all
-            // (codex review M2). If the auxiliary LLM isn't running / not
+            // 8082-8090), so it doesn't touch the main chat's KV cache at all.
+            // If the auxiliary LLM isn't running / not
             // enabled, it's queued in `.queued` and retroactively generated on
-            // the startup-complete notification (`backfillQueuedTitles`) (codex
-            // review H2).
+            // the startup-complete notification (`backfillQueuedTitles`).
             if !lastFinalAnswer.isEmpty {
                 generateSessionTitleIfNeeded(sessionID: sessionID)
             }
