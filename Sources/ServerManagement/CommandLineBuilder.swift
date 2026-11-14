@@ -14,7 +14,8 @@ public struct CommandLineBuilder {
             return repoSvc.repoLocalURL(for: repo)
                 .appendingPathComponent("build/bin/llama-server")
         }
-        return URL(fileURLWithPath: PathResolver.expandTilde("~/git/oss/llama.cpp/build/bin/llama-server"))
+        return PathResolver.reposDirectoryURL(for: defaultSettings())
+            .appendingPathComponent("llama-cpp/build/bin/llama-server")
     }
 
     public static var mlxServerPath: URL {
@@ -32,7 +33,8 @@ public struct CommandLineBuilder {
         if let repo = repoSvc.reposConfig.repos["claude-code-mlx-proxy"] {
             return repoSvc.repoLocalURL(for: repo)
         }
-        return URL(fileURLWithPath: PathResolver.expandTilde("~/git/oss/claude-code-mlx-proxy"))
+        return PathResolver.reposDirectoryURL(for: defaultSettings())
+            .appendingPathComponent("claude-code-mlx-proxy")
     }
 
     public static let mlxBackendPort = 8080
