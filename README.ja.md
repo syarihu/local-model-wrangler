@@ -87,6 +87,7 @@ lmw run codex  [-- codex-args...]    # Codex も同様
 - `--prompt-file PATH`: UTF-8 ファイルからプロンプトを読む。
 - `--format pretty|plain|json`: 出力形式（既定: `pretty`）。`plain` は最終回答だけを stdout に出し（バナー・フッター・折り返しなし）、診断情報は stderr に出す。`json` は構造化された JSON オブジェクト（`text`, `reason`, `pending_continuation`, `elapsed_ms`, `context_used`, `context_max`, `tokens_per_second`, `continuations`, `mode`, `targets`, `error`）を stdout に出し、診断情報は stderr に出す。
 - `--max-continuations N`: ツールラウンド上限で止まったときに `continue_turn` を最大 `N` 回まで自動送信する（既定: `0`。ベンチで途中停止を exit 1 にする既存規約を維持）。
+- `--wait-timeout SECS`: アプリ側で別ターンが実行中（`busy`）のとき、即座に失敗せず最大 `SECS` 秒までバックオフ待機してリトライする（既定: `0`）。
 - `--timeout SECS`: ターンが `SECS` 秒を超えたらキャンセルして失敗終了する。
 
 `lmw run` は外部エージェントの接続先をアプリ管理のローカルサーバーに向けます。Claude Code 用の Anthropic 互換プロキシは必要に応じて自動起動します（モデル再ロード不要）。ワンショットモードは承認要求を自動で拒否します。セッション内コマンドは `/help` を参照してください。

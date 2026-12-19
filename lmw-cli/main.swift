@@ -23,6 +23,7 @@ var readPromptFromStdin = false
 var oneShotTimeoutSeconds: Int?
 var outputFormat: OutputFormat = .pretty
 var maxContinuations = 0
+var waitTimeoutSeconds = 0
 
 var iterator = arguments.makeIterator()
 while let arg = iterator.next() {
@@ -59,6 +60,12 @@ while let arg = iterator.next() {
             exit(2)
         }
         maxContinuations = count
+    case "--wait-timeout":
+        guard let value = iterator.next(), let secs = Int(value), secs >= 0 else {
+            fputs("--wait-timeout requires a non-negative number of seconds\n", stderr)
+            exit(2)
+        }
+        waitTimeoutSeconds = secs
     case "--timeout":
         guard let value = iterator.next(), let secs = Int(value), secs > 0 else {
             fputs("--timeout requires a positive number of seconds\n", stderr)
@@ -73,7 +80,7 @@ while let arg = iterator.next() {
         usage: lmw [--mode explore|edit|command|auto_command]
                    [--prompt "..." | --prompt-file PATH] [--stdin]
                    [--format pretty|plain|json] [--max-continuations N]
-                   [--timeout SECS]
+                   [--wait-timeout SECS] [--timeout SECS]
                lmw run <claude|codex> [-- agent-args...]
 
         Connects to the local-model-wrangler Mac app and chats from the terminal.
@@ -102,6 +109,10 @@ while let arg = iterator.next() {
 
         --max-continuations N  In one-shot mode, automatically send continue_turn up
         to N times when the turn stops at the tool-round limit (default: 0).
+
+        --wait-timeout SECS  In one-shot mode, wait and retry with backoff up to
+        SECS seconds when another turn is running in the app (default: 0, fail
+        immediately with reason=busy).
 
         --timeout SECS  Only meaningful in one-shot mode. If the turn runs longer
         than SECS, sends a cancel and exits with a failure (guards against a runaway
@@ -182,7 +193,8 @@ let repl = Repl(
     ui: ui,
     initialMode: requestedMode,
     outputFormat: outputFormat,
-    maxContinuations: maxContinuations
+    maxContinuations: maxContinuations,
+    waitTimeoutSeconds: waitTimeoutSeconds
 )
 
 // Ctrl+C is a REPL action (cancel turn / double-tap quit), not process kill.

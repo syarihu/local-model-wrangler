@@ -87,6 +87,7 @@ One-shot options (enabled by `-p`/`--prompt`, `--prompt-file`, or `--stdin`):
 - `--prompt-file PATH`: read the prompt from a UTF-8 file.
 - `--format pretty|plain|json`: output format (default: `pretty`). `plain` prints only the final assistant reply on stdout (no banner, footer, or line wrapping) and sends diagnostics to stderr; `json` prints a single structured JSON object (`text`, `reason`, `pending_continuation`, `elapsed_ms`, `context_used`, `context_max`, `tokens_per_second`, `continuations`, `mode`, `targets`, `error`) on stdout and sends diagnostics to stderr.
 - `--max-continuations N`: automatically send `continue_turn` up to `N` times when a turn stops at the tool-round limit (default: `0`, preserving the exit-1 failure for truncated benchmark runs).
+- `--wait-timeout SECS`: wait and retry with backoff up to `SECS` seconds when another turn is running in the app instead of failing immediately with `reason=busy` (default: `0`).
 - `--timeout SECS`: cancel and exit with failure if the turn exceeds `SECS`.
 
 `lmw run` points the external agent's endpoint at the app-managed local server; for Claude Code the Anthropic-compatible proxy auto-starts as needed (no model reload). One-shot mode auto-denies approval requests. In-session commands are listed by `/help`.

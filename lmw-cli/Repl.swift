@@ -91,6 +91,7 @@ actor Repl {
     private let ui: TerminalUI
     private let outputFormat: OutputFormat
     private let maxContinuations: Int
+    private let waitTimeoutSeconds: Int
     private var state: State = .idle
     private var sessionID: UUID?
     private var currentMode: String
@@ -136,6 +137,10 @@ actor Repl {
     private var timedOut = false
     private var pendingContinuationFinal = false
     private var didEmitStructuredOutput = false
+    private var lastSubmittedPrompt: String?
+    private var waitDeadlineUptime: TimeInterval?
+    private var busyRetryAttempt = 0
+    private var busyRetryTask: Task<Void, Never>?
 
     private static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
@@ -220,13 +225,15 @@ actor Repl {
         ui: TerminalUI,
         initialMode: String?,
         outputFormat: OutputFormat = .pretty,
-        maxContinuations: Int = 0
+        maxContinuations: Int = 0,
+        waitTimeoutSeconds: Int = 0
     ) {
         self.client = client
         self.ui = ui
         currentMode = initialMode ?? ""
         self.outputFormat = outputFormat
         self.maxContinuations = max(0, maxContinuations)
+        self.waitTimeoutSeconds = max(0, waitTimeoutSeconds)
     }
 
     private var isStructuredOutput: Bool {
@@ -319,6 +326,8 @@ actor Repl {
 
     /// Restore the terminal before the process exits.
     func shutdownUI() {
+        busyRetryTask?.cancel()
+        busyRetryTask = nil
         stopActivityIndicator()
         ui.shutdown()
     }
@@ -475,6 +484,10 @@ actor Repl {
             transition(to: .idle)
 
         case .turnStarted:
+            busyRetryTask?.cancel()
+            busyRetryTask = nil
+            waitDeadlineUptime = nil
+            busyRetryAttempt = 0
             if isStructuredOutput {
                 currentMessageID = nil
                 currentMessageText = ""
@@ -650,8 +663,38 @@ actor Repl {
             refreshStatus()
 
         case .busy:
+            if let prompt = lastSubmittedPrompt, waitTimeoutSeconds > 0, let sessionID {
+                let now = ProcessInfo.processInfo.systemUptime
+                let deadline = waitDeadlineUptime ?? (now + TimeInterval(waitTimeoutSeconds))
+                waitDeadlineUptime = deadline
+                let remaining = deadline - now
+                if remaining > 0 {
+                    busyRetryAttempt += 1
+                    let delay = min(remaining, min(5.0, Double(busyRetryAttempt) + 1.0))
+                    let msg = String(
+                        format: "Another turn is running in the app — waiting %.0fs before retrying (%.0fs left)…\n",
+                        delay,
+                        remaining
+                    )
+                    if isStructuredOutput {
+                        emitDiagnostic(msg)
+                    } else {
+                        ui.emit(ANSI.dim(msg))
+                    }
+                    busyRetryTask?.cancel()
+                    busyRetryTask = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        if Task.isCancelled { return }
+                        await self?.retryPendingPrompt(sessionID: sessionID, prompt: prompt)
+                    }
+                    return
+                }
+            }
             // The turn never ran (another is in flight), so one-shot mode must
             // treat this as a failure rather than a clean completion.
+            busyRetryTask?.cancel()
+            busyRetryTask = nil
+            waitDeadlineUptime = nil
             oneShotOutcome = .failed
             failureReason = "busy"
             failureError = "Another turn is running in the app"
@@ -760,8 +803,17 @@ actor Repl {
         if !isStructuredOutput {
             ui.emit("\n")
         }
+        lastSubmittedPrompt = line
+        waitDeadlineUptime = nil
+        busyRetryAttempt = 0
         transition(to: .streaming)
         await client.send(.userMessage(.init(sessionId: sessionID, text: line)))
+    }
+
+    private func retryPendingPrompt(sessionID: UUID, prompt: String) async {
+        guard !quitting, case .pending = oneShotOutcome else { return }
+        transition(to: .streaming)
+        await client.send(.userMessage(.init(sessionId: sessionID, text: prompt)))
     }
 
     private func handleApprovalInput(_ line: String, id: UUID) async {
