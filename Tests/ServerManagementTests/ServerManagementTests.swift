@@ -18,6 +18,8 @@ struct ServerManagementTests {
         model.temp = 0.7
 
         let args = CommandLineBuilder.buildLlamaArguments(for: model)
+        #expect(args.contains("--port"))
+        #expect(args.contains("8080"))
         #expect(args.contains("-ngl"))
         #expect(args.contains("99"))
         #expect(args.contains("-c"))

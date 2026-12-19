@@ -138,6 +138,8 @@ public struct CommandLineBuilder {
             args += ["-m", expandTilde(modelPath)]
         }
 
+        args += ["--port", String(mlxBackendPort)]
+
         if let chatTemplateFile = model.chatTemplateFile {
             args += ["--chat-template-file", expandTilde(chatTemplateFile)]
         } else {
