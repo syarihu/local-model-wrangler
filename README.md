@@ -75,11 +75,21 @@ lmw                                  # interactive chat in the terminal (Claude 
 lmw --mode explore|edit|command|auto_command
 lmw -p "..."                         # one-shot: send one prompt, wait for the turn, print, exit (for benches / scripts)
 lmw -p "..." --timeout 120           # cancel and fail if the turn exceeds N seconds
+lmw --prompt-file prompt.txt         # read the one-shot prompt from a UTF-8 file
+git diff main...HEAD | lmw -m explore --stdin --format plain
+git diff main...HEAD | lmw -m explore -p "Review this diff" --stdin --format json --max-continuations 3
 lmw run claude [-- claude-args...]   # launch Claude Code against the app-managed local server (ollama run-style)
 lmw run codex  [-- codex-args...]    # same for Codex
 ```
 
-`lmw run` points the external agent's endpoint at the app-managed local server; for Claude Code the Anthropic-compatible proxy auto-starts as needed (no model reload). One-shot mode (`-p`) auto-denies approval requests. In-session commands are listed by `/help`.
+One-shot options (enabled by `-p`/`--prompt`, `--prompt-file`, or `--stdin`):
+- `--stdin`: read prompt content from stdin. When combined with `--prompt` or `--prompt-file`, stdin is appended after a blank line.
+- `--prompt-file PATH`: read the prompt from a UTF-8 file.
+- `--format pretty|plain|json`: output format (default: `pretty`). `plain` prints only the final assistant reply on stdout (no banner, footer, or line wrapping) and sends diagnostics to stderr; `json` prints a single structured JSON object (`text`, `reason`, `pending_continuation`, `elapsed_ms`, `context_used`, `context_max`, `tokens_per_second`, `continuations`, `mode`, `targets`, `error`) on stdout and sends diagnostics to stderr.
+- `--max-continuations N`: automatically send `continue_turn` up to `N` times when a turn stops at the tool-round limit (default: `0`, preserving the exit-1 failure for truncated benchmark runs).
+- `--timeout SECS`: cancel and exit with failure if the turn exceeds `SECS`.
+
+`lmw run` points the external agent's endpoint at the app-managed local server; for Claude Code the Anthropic-compatible proxy auto-starts as needed (no model reload). One-shot mode auto-denies approval requests. In-session commands are listed by `/help`.
 
 ## Requirements
 

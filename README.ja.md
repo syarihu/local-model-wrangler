@@ -75,11 +75,21 @@ lmw                                  # ターミナルで対話チャット（Cl
 lmw --mode explore|edit|command|auto_command
 lmw -p "..."                         # ワンショット: プロンプトを1回送りターン完了を待って出力し終了（ベンチ / スクリプト用）
 lmw -p "..." --timeout 120           # ターンが N 秒を超えたらキャンセルして失敗終了
+lmw --prompt-file prompt.txt         # ワンショットのプロンプトを UTF-8 ファイルから読む
+git diff main...HEAD | lmw -m explore --stdin --format plain
+git diff main...HEAD | lmw -m explore -p "Review this diff" --stdin --format json --max-continuations 3
 lmw run claude [-- claude-args...]   # Claude Code をアプリ管理のローカルサーバーに向けて起動（ollama run 風）
 lmw run codex  [-- codex-args...]    # Codex も同様
 ```
 
-`lmw run` は外部エージェントの接続先をアプリ管理のローカルサーバーに向けます。Claude Code 用の Anthropic 互換プロキシは必要に応じて自動起動します（モデル再ロード不要）。ワンショット（`-p`）は承認要求を自動で拒否します。セッション内コマンドは `/help` を参照してください。
+ワンショット用オプション（`-p`/`--prompt`、`--prompt-file`、`--stdin` のいずれかで有効）:
+- `--stdin`: 標準入力からプロンプトを読む。`--prompt` / `--prompt-file` と併用すると空行を挟んで末尾に連結する。
+- `--prompt-file PATH`: UTF-8 ファイルからプロンプトを読む。
+- `--format pretty|plain|json`: 出力形式（既定: `pretty`）。`plain` は最終回答だけを stdout に出し（バナー・フッター・折り返しなし）、診断情報は stderr に出す。`json` は構造化された JSON オブジェクト（`text`, `reason`, `pending_continuation`, `elapsed_ms`, `context_used`, `context_max`, `tokens_per_second`, `continuations`, `mode`, `targets`, `error`）を stdout に出し、診断情報は stderr に出す。
+- `--max-continuations N`: ツールラウンド上限で止まったときに `continue_turn` を最大 `N` 回まで自動送信する（既定: `0`。ベンチで途中停止を exit 1 にする既存規約を維持）。
+- `--timeout SECS`: ターンが `SECS` 秒を超えたらキャンセルして失敗終了する。
+
+`lmw run` は外部エージェントの接続先をアプリ管理のローカルサーバーに向けます。Claude Code 用の Anthropic 互換プロキシは必要に応じて自動起動します（モデル再ロード不要）。ワンショットモードは承認要求を自動で拒否します。セッション内コマンドは `/help` を参照してください。
 
 ## 要件
 

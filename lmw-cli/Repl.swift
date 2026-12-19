@@ -42,6 +42,40 @@ enum ANSI {
     }
 }
 
+/// Output format for non-interactive one-shot runs.
+enum OutputFormat: String {
+    case pretty
+    case plain
+    case json
+}
+
+/// Structured result emitted on stdout when `--format json` is used.
+struct OneShotResult: Codable {
+    var text: String
+    var reason: String
+    var pendingContinuation: Bool
+    var elapsedMs: Int?
+    var contextUsed: Int?
+    var contextMax: Int?
+    var tokensPerSecond: Double?
+    var continuations: Int
+    var mode: String
+    var targets: [String]
+    var error: String?
+
+    func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        guard let data = try? encoder.encode(self),
+              let string = String(data: data, encoding: .utf8)
+        else {
+            return "{}"
+        }
+        return string
+    }
+}
+
 /// REPL state machine. All terminal output and all client sends are routed
 /// through this actor; rendering goes through TerminalUI, which keeps the
 /// input box pinned at the bottom while output stacks up above it.
@@ -55,9 +89,12 @@ actor Repl {
 
     private let client: LMWClient
     private let ui: TerminalUI
+    private let outputFormat: OutputFormat
+    private let maxContinuations: Int
     private var state: State = .idle
     private var sessionID: UUID?
     private var currentMode: String
+    private var targets: [String] = []
     private var targetsLabel = ""
     /// App-defined slash commands (from session_started); invocations are sent
     /// as plain user_messages and expanded by the bridge.
@@ -82,6 +119,24 @@ actor Repl {
     /// above the input box. Cancelled when the turn leaves the streaming state.
     private var activityTask: Task<Void, Never>?
 
+    /// Raw text collection for `--format plain` and `--format json`.
+    /// Tracks the current streaming assistant message separately so the final
+    /// non-empty assistant reply is preserved without interleaving tool chatter.
+    private var currentMessageID: UUID?
+    private var currentMessageText = ""
+    private var lastNonEmptyMessageText = ""
+    private var continuationsUsed = 0
+    private var totalElapsedMs = 0
+    private var hasElapsedMs = false
+    private var lastContextUsed: Int?
+    private var lastContextMax: Int?
+    private var lastTokensPerSecond: Double?
+    private var failureReason = "unknown"
+    private var failureError: String?
+    private var timedOut = false
+    private var pendingContinuationFinal = false
+    private var didEmitStructuredOutput = false
+
     private static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
     private static let builtinSuggestions: [TerminalUI.Suggestion] = [
@@ -90,7 +145,7 @@ actor Repl {
         .init(name: "mode", argumentHint: "<mode>", description: "Change the mode (before the first message)"),
         .init(name: "continue", argumentHint: "", description: "Continue a turn that stopped"),
         .init(name: "cancel", argumentHint: "", description: "Cancel the running turn"),
-        .init(name: "quit", argumentHint: "", description: "Quit")
+        .init(name: "quit", argumentHint: "", description: "Quit"),
     ]
     /// Set when the user asked to quit; the event loop ending then exits 0
     /// instead of reporting a lost connection.
@@ -151,14 +206,101 @@ actor Repl {
 
     /// Send a turn-cancel to the app (same message as `/cancel` and Ctrl+C).
     /// Used by the one-shot wall-clock timeout to stop a runaway / stuck turn.
-    func requestCancel() async {
+    func requestCancel(timedOut: Bool = false) async {
+        if timedOut {
+            self.timedOut = true
+            failureReason = "timeout"
+            failureError = "One-shot timed out"
+        }
         await client.send(.cancelTurn)
     }
 
-    init(client: LMWClient, ui: TerminalUI, initialMode: String?) {
+    init(
+        client: LMWClient,
+        ui: TerminalUI,
+        initialMode: String?,
+        outputFormat: OutputFormat = .pretty,
+        maxContinuations: Int = 0
+    ) {
         self.client = client
         self.ui = ui
         currentMode = initialMode ?? ""
+        self.outputFormat = outputFormat
+        self.maxContinuations = max(0, maxContinuations)
+    }
+
+    private var isStructuredOutput: Bool {
+        outputFormat != .pretty
+    }
+
+    private func emitDiagnostic(_ text: String) {
+        fputs(text, stderr)
+    }
+
+    private func writeStdout(_ text: String) {
+        guard !text.isEmpty else { return }
+        let bytes = Array(text.utf8)
+        _ = bytes.withUnsafeBytes { raw in
+            write(STDOUT_FILENO, raw.baseAddress, raw.count)
+        }
+    }
+
+    private func commitCurrentMessageText() {
+        if !currentMessageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastNonEmptyMessageText = currentMessageText
+        }
+        currentMessageText = ""
+        currentMessageID = nil
+    }
+
+    /// Emits final stdout output for `--format plain` / `--format json`.
+    /// Safe to call multiple times; only emits once.
+    func finalizeOneShotOutput(connectionEnded: Bool = false) {
+        guard isStructuredOutput, !didEmitStructuredOutput else { return }
+        didEmitStructuredOutput = true
+        commitCurrentMessageText()
+
+        if case .pending = oneShotOutcome {
+            if connectionEnded, !timedOut {
+                failureReason = "connection_closed"
+                failureError = failureError ?? "The connection ended"
+            }
+        }
+
+        let resolvedReason: String = {
+            if case .succeeded = oneShotOutcome {
+                return "completed"
+            }
+            if timedOut {
+                return "timeout"
+            }
+            return failureReason
+        }()
+
+        switch outputFormat {
+        case .pretty:
+            break
+        case .plain:
+            let text = lastNonEmptyMessageText
+            if !text.isEmpty {
+                writeStdout(text.hasSuffix("\n") ? text : text + "\n")
+            }
+        case .json:
+            let result = OneShotResult(
+                text: lastNonEmptyMessageText,
+                reason: resolvedReason,
+                pendingContinuation: pendingContinuationFinal,
+                elapsedMs: hasElapsedMs ? totalElapsedMs : nil,
+                contextUsed: lastContextUsed,
+                contextMax: lastContextMax,
+                tokensPerSecond: lastTokensPerSecond,
+                continuations: continuationsUsed,
+                mode: currentMode,
+                targets: targets,
+                error: failureError
+            )
+            writeStdout(result.encodedJSON() + "\n")
+        }
     }
 
     // MARK: - Lifecycle
@@ -186,6 +328,7 @@ actor Repl {
     /// Startup banner: app name + model on one line, session context below.
     /// Drawn once per session (also on /clear).
     private func emitBanner(targets: [String]) {
+        guard !isStructuredOutput else { return }
         let shortModel = (modelName as NSString).lastPathComponent
         ui.emit(ANSI.bold(ANSI.cyan("◆ Local Model Wrangler")) + ANSI.dim("  \(shortModel)") + "\n")
         if !serverRunning {
@@ -257,6 +400,7 @@ actor Repl {
     /// Animate a spinner + count-up timer above the input box until the turn
     /// leaves the streaming state, so it's clear the agent is working.
     private func startActivityIndicator() {
+        guard !isStructuredOutput else { return }
         activityTask?.cancel()
         activityTask = Task { [weak self] in
             var frame = 0
@@ -313,6 +457,7 @@ actor Repl {
         case let .sessionStarted(p):
             sessionID = p.sessionId
             currentMode = p.mode
+            targets = p.targets
             targetsLabel = p.targets.joined(separator: ", ")
             // A fresh session (incl. /clear) starts with no turn history.
             statsLabel = ""
@@ -330,35 +475,69 @@ actor Repl {
             transition(to: .idle)
 
         case .turnStarted:
-            // Renderer owns the reply indent + word wrap, so its sink emits
-            // lines verbatim (don't double-indent via emitReplyLine).
-            markdown.reset(width: ui.outputColumns(), baseIndent: Self.replyIndent)
+            if isStructuredOutput {
+                currentMessageID = nil
+                currentMessageText = ""
+            } else {
+                // Renderer owns the reply indent + word wrap, so its sink emits
+                // lines verbatim (don't double-indent via emitReplyLine).
+                markdown.reset(width: ui.outputColumns(), baseIndent: Self.replyIndent)
+            }
             turnStartUptime = ProcessInfo.processInfo.systemUptime
             transition(to: .streaming)
 
         case let .textDelta(p):
-            markdown.feed(p.text) { ui.emit($0 + "\n") }
+            if isStructuredOutput {
+                if currentMessageID != p.messageId {
+                    commitCurrentMessageText()
+                    currentMessageID = p.messageId
+                }
+                currentMessageText += p.text
+            } else {
+                markdown.feed(p.text) { ui.emit($0 + "\n") }
+            }
 
         case .assistantDone:
-            markdown.endMessage { ui.emit($0 + "\n") }
+            if isStructuredOutput {
+                commitCurrentMessageText()
+            } else {
+                markdown.endMessage { ui.emit($0 + "\n") }
+            }
 
         case let .toolCallStarted(p):
-            // Flush any buffered agent prose so the tool line lands in order.
-            markdown.flush { ui.emit($0 + "\n") }
             let args = p.arguments.replacingOccurrences(of: "\n", with: " ")
-            emitReplyLine(ANSI.cyan("⚙ \(p.name)") + ANSI.dim("(\(String(args.prefix(120))))"))
+            if isStructuredOutput {
+                commitCurrentMessageText()
+                emitDiagnostic("⚙ \(p.name)(\(String(args.prefix(120))))\n")
+            } else {
+                // Flush any buffered agent prose so the tool line lands in order.
+                markdown.flush { ui.emit($0 + "\n") }
+                emitReplyLine(ANSI.cyan("⚙ \(p.name)") + ANSI.dim("(\(String(args.prefix(120))))"))
+            }
 
         case let .toolCallFinished(p):
-            if p.isError {
+            if isStructuredOutput {
+                if p.isError {
+                    emitDiagnostic("  ✗ error \(String(p.resultPreview.prefix(200)))\n")
+                } else {
+                    emitDiagnostic("  ✓ \(formatBytes(p.resultBytes))\n")
+                }
+            } else if p.isError {
                 emitReplyLine("  " + ANSI.red("✗ error") + ANSI.dim(" \(String(p.resultPreview.prefix(200)))"))
             } else {
                 emitReplyLine("  " + ANSI.dim("✓ \(formatBytes(p.resultBytes))"))
             }
 
         case let .approvalRequest(p):
-            markdown.flush { ui.emit($0 + "\n") }
+            if !isStructuredOutput {
+                markdown.flush { ui.emit($0 + "\n") }
+            }
             if autoDenyApprovals {
-                ui.emit(ANSI.yellow("(non-interactive mode: denied the approval request automatically)") + "\n")
+                if isStructuredOutput {
+                    emitDiagnostic("(non-interactive mode: denied the approval request automatically)\n")
+                } else {
+                    ui.emit(ANSI.yellow("(non-interactive mode: denied the approval request automatically)") + "\n")
+                }
                 await client.send(.approvalResponse(.init(
                     approvalId: p.approvalId,
                     approved: false,
@@ -373,22 +552,66 @@ actor Repl {
             switch state {
             case let .awaitingApproval(id) where id == p.approvalId,
                  let .awaitingDenyMessage(id) where id == p.approvalId:
-                ui.emit(ANSI.dim("(answered in the app)") + "\n")
+                if isStructuredOutput {
+                    emitDiagnostic("(answered in the app)\n")
+                } else {
+                    ui.emit(ANSI.dim("(answered in the app)") + "\n")
+                }
                 transition(to: .streaming)
             default:
                 break
             }
 
         case let .turnDone(p):
+            if let ms = p.elapsedMs {
+                totalElapsedMs += ms
+                hasElapsedMs = true
+            }
+            lastContextUsed = p.contextUsed ?? lastContextUsed
+            lastContextMax = p.contextMax ?? lastContextMax
+            lastTokensPerSecond = p.tokensPerSecond ?? lastTokensPerSecond
+            updateStatsLabel(p)
+
+            // Auto-continue when the turn hit the tool-round limit and the
+            // caller opted in via `--max-continuations`.
+            if p.reason == "completed", p.pendingContinuation, continuationsUsed < maxContinuations {
+                continuationsUsed += 1
+                let msg = "Reached the tool-round limit — continuing (\(continuationsUsed)/\(maxContinuations))…\n"
+                if isStructuredOutput {
+                    commitCurrentMessageText()
+                    emitDiagnostic(msg)
+                } else {
+                    markdown.endMessage { ui.emit($0 + "\n") }
+                    ui.emit(ANSI.dim(msg))
+                }
+                turnStartUptime = ProcessInfo.processInfo.systemUptime
+                transition(to: .streaming)
+                await client.send(.continueTurn)
+                return
+            }
+
+            pendingContinuationFinal = p.pendingContinuation
             // One-shot: error/cancelled is a failure, and a turn that stopped at
             // the tool-round limit (pendingContinuation, needs /continue) is NOT
             // a clean run either — counting it would fold a truncated sample
             // into a bench aggregate. Only a fully-completed turn is success.
-            oneShotOutcome = (p.reason == "error" || p.reason == "cancelled" || p.pendingContinuation)
-                ? .failed : .succeeded
-            markdown.endMessage { ui.emit($0 + "\n") }
-            updateStatsLabel(p)
+            if p.reason == "error" || p.reason == "cancelled" || p.pendingContinuation {
+                oneShotOutcome = .failed
+                if timedOut {
+                    failureReason = "timeout"
+                } else if p.pendingContinuation, p.reason == "completed" {
+                    failureReason = "max_rounds"
+                } else {
+                    failureReason = p.reason
+                }
+            } else {
+                oneShotOutcome = .succeeded
+            }
+
             var line = "── \(p.reason)"
+            if p.pendingContinuation, p.reason == "completed" {
+                line += " (max_rounds)"
+            }
             if let ms = p.elapsedMs {
                 line += String(format: " · %.1fs", Double(ms) / 1000)
             }
@@ -398,11 +621,20 @@ actor Repl {
             if !statsLabel.isEmpty {
                 line += " · \(statsLabel)"
             }
-            // Blank line before the footer so the reply doesn't butt up
-            // against it.
-            ui.emit("\n" + ANSI.dim(line) + "\n")
-            if p.pendingContinuation {
-                ui.emit(ANSI.yellow("Reached the tool-round limit. Use /continue to keep going.") + "\n")
+            if isStructuredOutput {
+                commitCurrentMessageText()
+                emitDiagnostic(line + "\n")
+                if p.pendingContinuation {
+                    emitDiagnostic("Reached the tool-round limit. Use /continue or raise --max-continuations to keep going.\n")
+                }
+            } else {
+                markdown.endMessage { ui.emit($0 + "\n") }
+                // Blank line before the footer so the reply doesn't butt up
+                // against it.
+                ui.emit("\n" + ANSI.dim(line) + "\n")
+                if p.pendingContinuation {
+                    ui.emit(ANSI.yellow("Reached the tool-round limit. Use /continue to keep going.") + "\n")
+                }
             }
             hasPriorTurn = true
             turnStartUptime = nil
@@ -410,14 +642,24 @@ actor Repl {
 
         case let .modeChanged(p):
             currentMode = p.mode
-            ui.emit(ANSI.dim("mode: \(p.mode)") + "\n")
+            if isStructuredOutput {
+                emitDiagnostic("mode: \(p.mode)\n")
+            } else {
+                ui.emit(ANSI.dim("mode: \(p.mode)") + "\n")
+            }
             refreshStatus()
 
         case .busy:
             // The turn never ran (another is in flight), so one-shot mode must
             // treat this as a failure rather than a clean completion.
             oneShotOutcome = .failed
-            ui.emit(ANSI.yellow("Another turn is running in the app. Wait for it to finish before sending.") + "\n")
+            failureReason = "busy"
+            failureError = "Another turn is running in the app"
+            if isStructuredOutput {
+                emitDiagnostic("Another turn is running in the app. Wait for it to finish before sending.\n")
+            } else {
+                ui.emit(ANSI.yellow("Another turn is running in the app. Wait for it to finish before sending.") + "\n")
+            }
             transition(to: .idle)
 
         case .sessionClosed:
@@ -426,13 +668,26 @@ actor Repl {
             stopActivityIndicator()
             turnStartUptime = nil
             oneShotOutcome = .failed
-            ui.emit(ANSI.dim("The server closed the session") + "\n")
+            failureReason = "session_closed"
+            failureError = "The server closed the session"
+            if isStructuredOutput {
+                emitDiagnostic("The server closed the session\n")
+            } else {
+                ui.emit(ANSI.dim("The server closed the session") + "\n")
+            }
 
         case let .error(p):
-            ui.emit(ANSI.red("error[\(p.code)]: \(p.message)") + "\n")
+            if isStructuredOutput {
+                emitDiagnostic("error[\(p.code)]: \(p.message)\n")
+            } else {
+                ui.emit(ANSI.red("error[\(p.code)]: \(p.message)") + "\n")
+            }
+            failureReason = p.code
+            failureError = p.message
             if p.fatal {
                 stopActivityIndicator()
                 turnStartUptime = nil
+                oneShotOutcome = .failed
                 quitting = true
             } else {
                 // .error frames are bridge-side request rejections (a turn
@@ -483,8 +738,10 @@ actor Repl {
         // Blank line before the echo separates this turn from the previous
         // one's footer — but not right after the startup banner / a fresh
         // session, where there is no prior footer.
-        let leadingBlank = hasPriorTurn ? "\n" : ""
-        ui.emit(leadingBlank + ANSI.userEcho("❯ ") + line + "\n")
+        if !isStructuredOutput {
+            let leadingBlank = hasPriorTurn ? "\n" : ""
+            ui.emit(leadingBlank + ANSI.userEcho("❯ ") + line + "\n")
+        }
 
         if trimmed.hasPrefix("/") {
             await handleSlashCommand(trimmed)
@@ -492,11 +749,17 @@ actor Repl {
         }
 
         guard let sessionID else {
-            ui.emit(ANSI.red("No session has been started") + "\n")
+            if isStructuredOutput {
+                emitDiagnostic("No session has been started\n")
+            } else {
+                ui.emit(ANSI.red("No session has been started") + "\n")
+            }
             return
         }
         // Blank line between the echoed prompt and the streamed reply.
-        ui.emit("\n")
+        if !isStructuredOutput {
+            ui.emit("\n")
+        }
         transition(to: .streaming)
         await client.send(.userMessage(.init(sessionId: sessionID, text: line)))
     }

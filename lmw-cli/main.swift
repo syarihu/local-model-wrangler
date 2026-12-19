@@ -17,8 +17,12 @@ if arguments.first == "run" {
 }
 
 var requestedMode: String?
-var oneShotPrompt: String?
+var promptText: String?
+var promptFilePath: String?
+var readPromptFromStdin = false
 var oneShotTimeoutSeconds: Int?
+var outputFormat: OutputFormat = .pretty
+var maxContinuations = 0
 
 var iterator = arguments.makeIterator()
 while let arg = iterator.next() {
@@ -34,7 +38,27 @@ while let arg = iterator.next() {
             fputs("--prompt requires a value\n", stderr)
             exit(2)
         }
-        oneShotPrompt = value
+        promptText = value
+    case "--prompt-file":
+        guard let value = iterator.next() else {
+            fputs("--prompt-file requires a path\n", stderr)
+            exit(2)
+        }
+        promptFilePath = value
+    case "--stdin":
+        readPromptFromStdin = true
+    case "--format":
+        guard let value = iterator.next(), let parsed = OutputFormat(rawValue: value) else {
+            fputs("--format requires a value (pretty|plain|json)\n", stderr)
+            exit(2)
+        }
+        outputFormat = parsed
+    case "--max-continuations":
+        guard let value = iterator.next(), let count = Int(value), count >= 0 else {
+            fputs("--max-continuations requires a non-negative integer\n", stderr)
+            exit(2)
+        }
+        maxContinuations = count
     case "--timeout":
         guard let value = iterator.next(), let secs = Int(value), secs > 0 else {
             fputs("--timeout requires a positive number of seconds\n", stderr)
@@ -46,7 +70,10 @@ while let arg = iterator.next() {
         exit(0)
     case "--help", "-h":
         print("""
-        usage: lmw [--mode explore|edit|command|auto_command] [--prompt "..."] [--timeout SECS]
+        usage: lmw [--mode explore|edit|command|auto_command]
+                   [--prompt "..." | --prompt-file PATH] [--stdin]
+                   [--format pretty|plain|json] [--max-continuations N]
+                   [--timeout SECS]
                lmw run <claude|codex> [-- agent-args...]
 
         Connects to the local-model-wrangler Mac app and chats from the terminal.
@@ -62,9 +89,23 @@ while let arg = iterator.next() {
         waits for the turn to finish, prints the result and exits (for benchmarks
         and scripts). Approval requests are denied automatically.
 
-        --timeout SECS  Only meaningful with --prompt. If the turn runs longer than
-        SECS, sends a cancel and exits with a failure (guards against a runaway or
-        hung turn).
+        --prompt-file PATH  Reads the one-shot prompt from a UTF-8 file.
+
+        --stdin             Reads prompt content from stdin and enables one-shot
+        mode. When combined with --prompt or --prompt-file, stdin is appended after
+        a blank line (useful for `git diff | lmw -m explore -p "Review" --stdin`).
+
+        --format pretty|plain|json  Output format for one-shot mode (default: pretty).
+        plain prints only the final assistant reply on stdout (no wrapping, banner,
+        or footer) and writes diagnostics to stderr. json prints a single structured
+        JSON object on stdout and writes diagnostics to stderr.
+
+        --max-continuations N  In one-shot mode, automatically send continue_turn up
+        to N times when the turn stops at the tool-round limit (default: 0).
+
+        --timeout SECS  Only meaningful in one-shot mode. If the turn runs longer
+        than SECS, sends a cancel and exits with a failure (guards against a runaway
+        or hung turn).
 
         For the in-session commands, see /help.
         """)
@@ -74,6 +115,47 @@ while let arg = iterator.next() {
         exit(2)
     }
 }
+
+if promptText != nil, promptFilePath != nil {
+    fputs("--prompt and --prompt-file cannot be used together\n", stderr)
+    exit(2)
+}
+
+var oneShotPrompt: String?
+if let path = promptFilePath {
+    do {
+        oneShotPrompt = try String(contentsOfFile: path, encoding: .utf8)
+    } catch {
+        fputs("Failed to read --prompt-file '\(path)': \(error.localizedDescription)\n", stderr)
+        exit(2)
+    }
+} else if let promptText {
+    oneShotPrompt = promptText
+}
+
+if readPromptFromStdin {
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    guard let stdinText = String(data: data, encoding: .utf8) else {
+        fputs("Failed to decode stdin as UTF-8\n", stderr)
+        exit(2)
+    }
+    if let existing = oneShotPrompt, !existing.isEmpty {
+        oneShotPrompt = stdinText.isEmpty ? existing : existing + "\n\n" + stdinText
+    } else {
+        oneShotPrompt = stdinText
+    }
+    if (oneShotPrompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        fputs("--stdin received empty input and no prompt was provided\n", stderr)
+        exit(2)
+    }
+}
+
+if outputFormat != .pretty, oneShotPrompt == nil {
+    fputs("--format \(outputFormat.rawValue) requires one-shot mode (--prompt, --prompt-file, or --stdin)\n", stderr)
+    exit(2)
+}
+
+let isOneShot = oneShotPrompt != nil
 
 let client = LMWClient()
 do {
@@ -88,13 +170,20 @@ do {
 
 /// Claude-code-style UI: input box pinned at the bottom, output stacks above.
 /// Falls back to plain line I/O when stdin/stdout is not a TTY (pipes, tests).
-/// One-shot mode forces the plain path (no input box) and never reads stdin.
-let ui = TerminalUI(forcePlain: oneShotPrompt != nil)
-if oneShotPrompt == nil {
+/// One-shot mode forces the plain path (no input box) and never reads stdin
+/// interactively.
+let ui = TerminalUI(forcePlain: isOneShot)
+if !isOneShot {
     ui.start()
 }
 
-let repl = Repl(client: client, ui: ui, initialMode: requestedMode)
+let repl = Repl(
+    client: client,
+    ui: ui,
+    initialMode: requestedMode,
+    outputFormat: outputFormat,
+    maxContinuations: maxContinuations
+)
 
 // Ctrl+C is a REPL action (cancel turn / double-tap quit), not process kill.
 signal(SIGINT, SIG_IGN)
@@ -118,12 +207,18 @@ func runREPL() async -> Int32 {
     var eventIterator = client.events.makeAsyncIterator()
     while await !repl.hasSession {
         guard let event = await eventIterator.next() else {
+            if isOneShot {
+                await repl.finalizeOneShotOutput(connectionEnded: true)
+            }
             ui.shutdown()
             fputs("\nThe connection ended (the app may have quit)\n", stderr)
             return 1
         }
         await repl.handle(event)
         if await repl.quitting {
+            if isOneShot {
+                await repl.finalizeOneShotOutput()
+            }
             ui.shutdown()
             return 1
         }
@@ -131,7 +226,8 @@ func runREPL() async -> Int32 {
         // one-shot outcome to failed without ever starting a session. Bail here
         // instead of looping forever waiting for a session_started that the
         // server is never going to send.
-        if oneShotPrompt != nil, await repl.settled {
+        if isOneShot, await repl.settled {
+            await repl.finalizeOneShotOutput()
             await client.send(.bye)
             client.close()
             ui.shutdown()
@@ -162,20 +258,26 @@ func runREPL() async -> Int32 {
                 try? await Task.sleep(nanoseconds: UInt64(secs) * 1_000_000_000)
                 if Task.isCancelled { return }
                 fputs("One-shot timed out (\(secs)s) — cancelling the turn\n", stderr)
-                await repl.requestCancel()
+                await repl.requestCancel(timedOut: true)
                 try? await Task.sleep(nanoseconds: 15 * 1_000_000_000)
                 if Task.isCancelled { return }
                 fputs("The cancel did not take effect in time — disconnecting\n", stderr)
                 client.close()
             }
         }
-        while let event = await eventIterator.next() {
+        var connectionEnded = false
+        while true {
+            guard let event = await eventIterator.next() else {
+                connectionEnded = true
+                break
+            }
             await repl.handle(event)
             if await repl.settled {
                 break
             }
         }
         timeoutTask?.cancel()
+        await repl.finalizeOneShotOutput(connectionEnded: connectionEnded)
         // The loop also exits when the event stream ends (lost connection /
         // app quit / forced close on timeout). In those cases oneShotOutcome is
         // still .pending, so oneShotSucceeded is false and we report failure.
