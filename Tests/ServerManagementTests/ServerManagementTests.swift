@@ -69,6 +69,16 @@ struct ServerManagementTests {
         #expect(try value(after: "-ctv") == "f16")
     }
 
+    @Test("Embedding server offloads to the GPU only when selected", arguments: [
+        (EmbeddingDevice.gpu, "99"),
+        (EmbeddingDevice.cpu, "0")
+    ])
+    func embeddingServerDevice(device: EmbeddingDevice, expected: String) throws {
+        let args = EmbeddingServerService.launchArguments(modelPath: "/tmp/embed.gguf", device: device)
+        let index = try #require(args.firstIndex(of: "--n-gpu-layers"))
+        #expect(args[index + 1] == expected)
+    }
+
     @Test("CommandLineBuilder builds MLX arguments correctly")
     @MainActor
     func mLXArguments() {

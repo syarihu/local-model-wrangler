@@ -424,6 +424,8 @@
 /* MARK: Server management — embedding (semantic search) card */
 "server.embedding.title" = "意味検索";
 "server.embedding.index" = "インデックス";
+"server.embedding.device" = "実行先";
+"server.embedding.device_help" = "GPU はインデックス作成が大幅に速い一方、作成中はチャットの応答が遅くなることがあります。CPU は時間がかかりますが、チャットの GPU 処理に影響しません。切り替えるとサーバーが再起動します。インデックスの再作成は不要です。";
 
 /* MARK: Server management — shared card actions */
 "server.action.enable" = "有効化…";
@@ -472,7 +474,8 @@
 "server.index.remove_help" = "インデックスから削除";
 "server.index.indexing_target" = "インデックス中: %@";
 /* "server.index.files_chunks" → Localizable.stringsdict (plural) */
-"server.index.embedding_note" = "EmbeddingGemma は CPU で動くため、大規模リポは数十分〜数時間かかります";
+"server.index.embedding_note_gpu" = "GPU で実行中です。大規模リポは数分〜数十分かかり、その間チャットの応答が遅くなることがあります";
+"server.index.embedding_note_cpu" = "CPU で実行中です。大規模リポは数十分〜数時間かかります";
 
 /* MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet */
 "server.global.title" = "プロジェクト指示書 (CLAUDE.md / AGENTS.md)";

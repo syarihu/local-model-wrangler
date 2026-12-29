@@ -2119,6 +2119,7 @@ private struct EmbeddingServerCard: View {
     @ObservedObject var appSettingsService: AppSettingsService
     @ObservedObject var indexService: SemanticIndexService = .shared
     @ObservedObject var globalContextService: GlobalContextIndexService = .shared
+    @ObservedObject var janitor: IndexJanitorService = .shared
 
     @State private var showOptInSheet: Bool = false
     @State private var showIndexSheet: Bool = false
@@ -2162,6 +2163,10 @@ private struct EmbeddingServerCard: View {
                     .foregroundColor(.secondary)
             }
 
+            if service.status != .disabled {
+                devicePicker
+            }
+
             Spacer(minLength: 4)
 
             actionRow
@@ -2194,6 +2199,23 @@ private struct EmbeddingServerCard: View {
                 isPresented: $showGlobalContextSheet
             )
         }
+    }
+
+    private var devicePicker: some View {
+        Picker(L10n.serverEmbeddingDevice, selection: Binding(
+            get: { appSettingsService.settings.embeddingDevice },
+            set: { service.setDevice($0) }
+        )) {
+            Text("GPU").tag(EmbeddingDevice.gpu)
+            Text("CPU").tag(EmbeddingDevice.cpu)
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+        .font(.caption2)
+        .fixedSize()
+        .help(L10n.serverEmbeddingDeviceHelp)
+        // Switching restarts the server, which would fail an index run in progress.
+        .disabled(service.status == .starting || indexService.isIndexing || janitor.currentReindexingTarget != nil)
     }
 
     private var statusBadge: some View {
@@ -3098,7 +3120,7 @@ private struct IndexingDetailRow: View {
             }
             ProgressView(value: progress.progress)
                 .controlSize(.small)
-            Text(L10n.serverIndexEmbeddingNote)
+            Text(L10n.serverIndexEmbeddingNote(AppSettingsService.shared.settings.embeddingDevice))
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }

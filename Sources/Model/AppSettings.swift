@@ -66,6 +66,15 @@ public enum EmbeddingModelVariant: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Where the embedding server runs. Vectors from the two are interchangeable, so
+/// switching does not require a reindex.
+public enum EmbeddingDevice: String, Codable, CaseIterable, Sendable {
+    /// Much faster indexing, but shares the GPU with the chat model.
+    case gpu
+    /// Slower indexing that leaves the GPU to the chat model.
+    case cpu
+}
+
 /// Opt-in state for the auxiliary LLM (title generation, future slash completion /
 /// summarization). Kept exactly isomorphic to SemanticSearchState.
 public enum AuxiliaryLLMState: String, Codable, Sendable {
@@ -114,6 +123,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var statusBarDisplayMode: StatusBarDisplayMode
     public var semanticSearchState: SemanticSearchState
     public var embeddingModelVariant: EmbeddingModelVariant
+    public var embeddingDevice: EmbeddingDevice
     public var maxToolRounds: Int
     public var enableCodeAutoRAG: Bool
     public var toolBenchmarkMode: ToolBenchmarkMode
@@ -135,6 +145,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public static let defaultBaseDirectory = "~/.local-model-wrangler"
     public static let defaultUvPath = "~/.local/bin/uv"
     public static let defaultMlxVenvPath = "~/venvs/mlx/bin/mlx_lm.server"
+    public static let defaultEmbeddingDevice: EmbeddingDevice = .gpu
     public static let defaultMaxToolRounds = 30
     public static let defaultEnableCodeAutoRAG = true
     public static let defaultToolBenchmarkMode: ToolBenchmarkMode = .full
@@ -176,6 +187,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
             statusBarDisplayMode: .iconOnly,
             semanticSearchState: .undecided,
             embeddingModelVariant: .q4kM,
+            embeddingDevice: defaultEmbeddingDevice,
             maxToolRounds: defaultMaxToolRounds,
             enableCodeAutoRAG: defaultEnableCodeAutoRAG,
             toolBenchmarkMode: defaultToolBenchmarkMode,
@@ -203,6 +215,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         statusBarDisplayMode: StatusBarDisplayMode = .iconOnly,
         semanticSearchState: SemanticSearchState = .undecided,
         embeddingModelVariant: EmbeddingModelVariant = .q4kM,
+        embeddingDevice: EmbeddingDevice = defaultEmbeddingDevice,
         maxToolRounds: Int = defaultMaxToolRounds,
         enableCodeAutoRAG: Bool = defaultEnableCodeAutoRAG,
         toolBenchmarkMode: ToolBenchmarkMode = defaultToolBenchmarkMode,
@@ -227,6 +240,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.statusBarDisplayMode = statusBarDisplayMode
         self.semanticSearchState = semanticSearchState
         self.embeddingModelVariant = embeddingModelVariant
+        self.embeddingDevice = embeddingDevice
         self.maxToolRounds = maxToolRounds
         self.enableCodeAutoRAG = enableCodeAutoRAG
         self.toolBenchmarkMode = toolBenchmarkMode
@@ -253,6 +267,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case statusBarDisplayMode = "status_bar_display_mode"
         case semanticSearchState = "semantic_search_state"
         case embeddingModelVariant = "embedding_model_variant"
+        case embeddingDevice = "embedding_device"
         case maxToolRounds = "max_tool_rounds"
         case enableCodeAutoRAG = "enable_code_auto_rag"
         case toolBenchmarkMode = "tool_benchmark_mode"
@@ -293,6 +308,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
             .flatMap { $0 } ?? .undecided
         embeddingModelVariant = (try? c.decodeIfPresent(EmbeddingModelVariant.self, forKey: .embeddingModelVariant))
             .flatMap { $0 } ?? .q4kM
+        embeddingDevice = (try? c.decodeIfPresent(EmbeddingDevice.self, forKey: .embeddingDevice))
+            .flatMap { $0 } ?? Self.defaultEmbeddingDevice
         maxToolRounds = (try? c.decodeIfPresent(Int.self, forKey: .maxToolRounds))
             .flatMap { $0 } ?? Self.defaultMaxToolRounds
         enableCodeAutoRAG = (try? c.decodeIfPresent(Bool.self, forKey: .enableCodeAutoRAG))

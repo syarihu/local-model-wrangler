@@ -61,7 +61,7 @@ public final class EmbeddingServerService: ObservableObject {
     /// See `ConfigService.defaultSettingsProvider` for why this exists.
     public nonisolated(unsafe) static var defaultSettingsProvider: (@MainActor @Sendable () -> any AppSettingsProviding)?
 
-    public static let port = 8081
+    public nonisolated static let port = 8081
 
     @Published public private(set) var status: EmbeddingServerStatus = .disabled
     @Published public private(set) var lastError: String?
@@ -160,6 +160,16 @@ public final class EmbeddingServerService: ObservableObject {
         }
     }
 
+    /// Switches between GPU and CPU, restarting the server if it is running.
+    public func setDevice(_ device: EmbeddingDevice) {
+        guard let settingsProvider, settingsProvider.settings.embeddingDevice != device else { return }
+        let wasRunning = (status == .running)
+        if wasRunning { stopServer() }
+        settingsProvider.settings.embeddingDevice = device
+        settingsProvider.save()
+        if wasRunning { startServer() }
+    }
+
     public func cancelDownload() {
         downloadTask?.cancel()
         downloadTask = nil
@@ -233,6 +243,29 @@ public final class EmbeddingServerService: ObservableObject {
 
     // MARK: - Server lifecycle
 
+    nonisolated static func launchArguments(modelPath: String, device: EmbeddingDevice) -> [String] {
+        let gpuLayers = switch device {
+        case .gpu: "99"
+        case .cpu: "0"
+        }
+        return [
+            "-m", modelPath,
+            "--port", String(port),
+            "--embeddings",
+            "--threads", "4",
+            "--n-gpu-layers", gpuLayers,
+            "--ctx-size", "8192",
+            // llama-server's default batch / ubatch is 2048 / 512, and input
+            // longer than the latter is rejected with 500 ("input (N) is too
+            // large to process. increase the physical batch size"). Our chunks
+            // reach `maxChunkChars=12*1024` ≈ ~2k tokens, so broaden these to
+            // match ctx-size and guarantee one chunk is always processed in
+            // one batch.
+            "--batch-size", "8192",
+            "--ubatch-size", "8192"
+        ]
+    }
+
     public func startServer() {
         guard process?.isRunning != true else { return }
         let settings = settingsProvider?.settings ?? AppSettings.default
@@ -254,22 +287,7 @@ public final class EmbeddingServerService: ObservableObject {
 
         let proc = Process()
         proc.executableURL = serverURL
-        proc.arguments = [
-            "-m", modelURL.path,
-            "--port", String(Self.port),
-            "--embeddings",
-            "--threads", "4",
-            "--n-gpu-layers", "0", // CPU-only, so it doesn't contend with the chat GPU
-            "--ctx-size", "8192",
-            // llama-server's default batch / ubatch is 2048 / 512, and input
-            // longer than the latter is rejected with 500 ("input (N) is too
-            // large to process. increase the physical batch size"). Our chunks
-            // reach `maxChunkChars=12*1024` ≈ ~2k tokens, so broaden these to
-            // match ctx-size and guarantee one chunk is always processed in
-            // one batch.
-            "--batch-size", "8192",
-            "--ubatch-size", "8192"
-        ]
+        proc.arguments = Self.launchArguments(modelPath: modelURL.path, device: settings.embeddingDevice)
 
         let queue = DispatchQueue(label: "embedding-server-pipe", attributes: .concurrent)
         let stdout = Pipe()
@@ -403,7 +421,9 @@ public final class EmbeddingServerService: ObservableObject {
     private func clearPort(_ port: Int) {
         let proc = Process()
         proc.executableURL = URL(filePath: "/bin/bash")
-        proc.arguments = ["-c", "lsof -ti :\(port) | xargs kill -9 2>/dev/null; echo cleared"]
+        // Listeners only: a bare `lsof -i :port` also matches clients, and this app
+        // holds keep-alive connections to the port, so a restart could kill itself.
+        proc.arguments = ["-c", "lsof -nP -ti tcp:\(port) -sTCP:LISTEN | xargs kill -9 2>/dev/null; echo cleared"]
         let pipe = Pipe()
         proc.standardOutput = pipe
         try? proc.run()

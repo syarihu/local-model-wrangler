@@ -425,6 +425,8 @@
 /* MARK: Server management — embedding (semantic search) card */
 "server.embedding.title" = "Semantic Search";
 "server.embedding.index" = "Index";
+"server.embedding.device" = "Run on";
+"server.embedding.device_help" = "GPU indexes much faster but may slow chat replies while indexing. CPU is slower and leaves the GPU to chat. Switching restarts the server; no reindex is needed.";
 
 /* MARK: Server management — shared card actions */
 "server.action.enable" = "Enable…";
@@ -473,7 +475,8 @@
 "server.index.remove_help" = "Remove from index";
 "server.index.indexing_target" = "Indexing: %@";
 /* "server.index.files_chunks" → Localizable.stringsdict (plural) */
-"server.index.embedding_note" = "EmbeddingGemma runs on the CPU, so large repos can take tens of minutes to a few hours";
+"server.index.embedding_note_gpu" = "Running on the GPU. Large repos can take minutes to tens of minutes, and chat replies may slow down meanwhile";
+"server.index.embedding_note_cpu" = "Running on the CPU. Large repos can take tens of minutes to a few hours";
 
 /* MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet */
 "server.global.title" = "Project Instructions (CLAUDE.md / AGENTS.md)";

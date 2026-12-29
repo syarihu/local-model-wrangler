@@ -13,6 +13,7 @@ struct ModelTests {
         #expect(defaults.maxToolRounds == 30)
         #expect(defaults.defaultSessionMode == .explore)
         #expect(defaults.enableCodeAutoRAG == true)
+        #expect(defaults.embeddingDevice == .gpu)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -56,6 +57,16 @@ struct ModelTests {
         let decodedMismatch = try JSONDecoder().decode(AppSettings.self, from: Data(mismatch.utf8))
         #expect(decodedMismatch.maxToolRounds == AppSettings.defaultMaxToolRounds)
         #expect(decodedMismatch.baseDirectory == "/tmp/custom")
+    }
+
+    @Test("AppSettings decodes embedding_device and falls back to GPU")
+    func appSettingsEmbeddingDevice() throws {
+        func decode(_ json: String) throws -> EmbeddingDevice {
+            try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8)).embeddingDevice
+        }
+        #expect(try decode(#"{"embedding_device": "cpu"}"#) == .cpu)
+        #expect(try decode("{}") == .gpu)
+        #expect(try decode(#"{"embedding_device": "tpu"}"#) == .gpu)
     }
 
     @Test("AppSettings decode clamps run_command knobs into range")

@@ -1793,6 +1793,16 @@ enum L10n {
         string("server.embedding.title")
     }
 
+    /// Picker label: GPU / CPU for the embedding server.
+    static var serverEmbeddingDevice: String {
+        string("server.embedding.device")
+    }
+
+    /// Tooltip: trade-off between GPU and CPU.
+    static var serverEmbeddingDeviceHelp: String {
+        string("server.embedding.device_help")
+    }
+
     /// Button: open the index management sheet.
     static var serverEmbeddingIndex: String {
         string("server.embedding.index")
@@ -1990,9 +2000,12 @@ enum L10n {
         string("server.index.files_chunks", Int64(done), Int64(total), Int64(chunks))
     }
 
-    /// Caption: EmbeddingGemma CPU note.
-    static var serverIndexEmbeddingNote: String {
-        string("server.index.embedding_note")
+    /// Caption: how long indexing takes on the selected device.
+    static func serverIndexEmbeddingNote(_ device: EmbeddingDevice) -> String {
+        switch device {
+        case .gpu: string("server.index.embedding_note_gpu")
+        case .cpu: string("server.index.embedding_note_cpu")
+        }
     }
 
     // MARK: Server management — global context (CLAUDE.md / AGENTS.md) sheet
