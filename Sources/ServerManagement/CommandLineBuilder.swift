@@ -185,8 +185,8 @@ public struct CommandLineBuilder {
         }
 
         if let ctxCheckpoints = model.ctxCheckpoints {
-            args += ["-ctk", model.ctk ?? "q4_0"]
-            args += ["-ctv", model.ctv ?? "q4_0"]
+            args += ["-ctk", model.ctk ?? "q8_0"]
+            args += ["-ctv", model.ctv ?? "q8_0"]
             args += ["--ctx-checkpoints", String(ctxCheckpoints)]
         }
 

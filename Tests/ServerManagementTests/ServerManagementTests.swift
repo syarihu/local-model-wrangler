@@ -31,6 +31,28 @@ struct ServerManagementTests {
         #expect(args.contains("0.7"))
     }
 
+    @Test("KV cache types default to q8_0 and respect explicit values")
+    @MainActor
+    func llamaKVCacheTypes() throws {
+        var model = ModelConfig(id: "test-kv", name: "Test KV")
+        model.modelPath = "~/models/llama-3.gguf"
+        model.ctxCheckpoints = 4
+
+        func value(after flag: String) throws -> String {
+            let args = CommandLineBuilder.buildLlamaArguments(for: model)
+            let index = try #require(args.firstIndex(of: flag))
+            return args[index + 1]
+        }
+
+        #expect(try value(after: "-ctk") == "q8_0")
+        #expect(try value(after: "-ctv") == "q8_0")
+
+        model.ctk = "f16"
+        model.ctv = "f16"
+        #expect(try value(after: "-ctk") == "f16")
+        #expect(try value(after: "-ctv") == "f16")
+    }
+
     @Test("CommandLineBuilder builds MLX arguments correctly")
     @MainActor
     func mLXArguments() {
