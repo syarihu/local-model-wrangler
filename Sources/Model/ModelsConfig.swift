@@ -52,13 +52,18 @@ public struct ModelConfig: Codable, Identifiable, Sendable, Equatable {
     public var repeatPenalty: Double?
     public var logitBias: [String]?
     public var reasoning: String?
+    public var reasoningEffort: String?
+    public var noReasoningPreserve: Bool?
     public var maxTokens: Int?
 
-    // Speculative decoding (MTP)
+    // Speculative decoding
     public var noMmproj: Bool?
+    public var modelDraft: String?
+    public var specType: String?
     public var specDefault: Bool?
     public var specDraftNMax: Int?
     public var specDraftPMin: Double?
+    public var specDraftSampling: String?
     public var specNgramModNMatch: Int?
     public var specNgramModNMin: Int?
     public var specNgramModNMax: Int?
@@ -97,11 +102,16 @@ public struct ModelConfig: Codable, Identifiable, Sendable, Equatable {
         repeatPenalty: Double? = nil,
         logitBias: [String]? = nil,
         reasoning: String? = nil,
+        reasoningEffort: String? = nil,
+        noReasoningPreserve: Bool? = nil,
         maxTokens: Int? = nil,
         noMmproj: Bool? = nil,
+        modelDraft: String? = nil,
+        specType: String? = nil,
         specDefault: Bool? = nil,
         specDraftNMax: Int? = nil,
         specDraftPMin: Double? = nil,
+        specDraftSampling: String? = nil,
         specNgramModNMatch: Int? = nil,
         specNgramModNMin: Int? = nil,
         specNgramModNMax: Int? = nil
@@ -135,11 +145,16 @@ public struct ModelConfig: Codable, Identifiable, Sendable, Equatable {
         self.repeatPenalty = repeatPenalty
         self.logitBias = logitBias
         self.reasoning = reasoning
+        self.reasoningEffort = reasoningEffort
+        self.noReasoningPreserve = noReasoningPreserve
         self.maxTokens = maxTokens
         self.noMmproj = noMmproj
+        self.modelDraft = modelDraft
+        self.specType = specType
         self.specDefault = specDefault
         self.specDraftNMax = specDraftNMax
         self.specDraftPMin = specDraftPMin
+        self.specDraftSampling = specDraftSampling
         self.specNgramModNMatch = specNgramModNMatch
         self.specNgramModNMin = specNgramModNMin
         self.specNgramModNMax = specNgramModNMax
@@ -175,11 +190,16 @@ public struct ModelConfig: Codable, Identifiable, Sendable, Equatable {
         case repeatPenalty = "repeat_penalty"
         case logitBias = "logit_bias"
         case reasoning
+        case reasoningEffort = "reasoning_effort"
+        case noReasoningPreserve = "no_reasoning_preserve"
         case maxTokens = "max_tokens"
         case noMmproj = "no_mmproj"
+        case modelDraft = "model_draft"
+        case specType = "spec_type"
         case specDefault = "spec_default"
         case specDraftNMax = "spec_draft_n_max"
         case specDraftPMin = "spec_draft_p_min"
+        case specDraftSampling = "spec_draft_sampling"
         case specNgramModNMatch = "spec_ngram_mod_n_match"
         case specNgramModNMin = "spec_ngram_mod_n_min"
         case specNgramModNMax = "spec_ngram_mod_n_max"
@@ -228,12 +248,17 @@ public extension ModelConfig {
         }
 
         reasoning = yamlDict["reasoning"] as? String
+        reasoningEffort = yamlDict["reasoning_effort"] as? String
+        noReasoningPreserve = yamlDict["no_reasoning_preserve"] as? Bool
         maxTokens = yamlDict["max_tokens"] as? Int
 
         noMmproj = yamlDict["no_mmproj"] as? Bool
+        modelDraft = yamlDict["model_draft"] as? String
+        specType = yamlDict["spec_type"] as? String
         specDefault = yamlDict["spec_default"] as? Bool
         specDraftNMax = yamlDict["spec_draft_n_max"] as? Int
         specDraftPMin = yamlDict.doubleValue("spec_draft_p_min")
+        specDraftSampling = yamlDict["spec_draft_sampling"] as? String
         specNgramModNMatch = yamlDict["spec_ngram_mod_n_match"] as? Int
         specNgramModNMin = yamlDict["spec_ngram_mod_n_min"] as? Int
         specNgramModNMax = yamlDict["spec_ngram_mod_n_max"] as? Int

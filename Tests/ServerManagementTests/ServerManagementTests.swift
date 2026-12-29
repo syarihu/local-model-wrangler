@@ -29,6 +29,22 @@ struct ServerManagementTests {
         #expect(args.contains("512"))
         #expect(args.contains("--temp"))
         #expect(args.contains("0.7"))
+
+        model.modelDraft = "~/models/draft.gguf"
+        model.specType = "draft-dflash2"
+        model.specDraftNMax = 15
+        model.specDraftPMin = 0.0
+        model.specDraftSampling = "probabilistic"
+        model.reasoningEffort = "low"
+        model.chatTemplateArgs = "{\"reasoning_effort\":\"low\"}"
+        let specArgs = CommandLineBuilder.buildLlamaArguments(for: model)
+        #expect(specArgs.contains("--spec-type"))
+        #expect(specArgs.contains("draft-dflash2"))
+        #expect(specArgs.contains("--spec-draft-sampling"))
+        #expect(specArgs.contains("probabilistic"))
+        #expect(specArgs.contains("--reasoning-effort"))
+        #expect(specArgs.contains("low"))
+        #expect(specArgs.contains("--chat-template-kwargs"))
     }
 
     @Test("KV cache types default to q8_0 and respect explicit values")

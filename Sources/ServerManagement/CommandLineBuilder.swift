@@ -146,6 +146,10 @@ public struct CommandLineBuilder {
             args.append("--jinja")
         }
 
+        if let chatTemplateArgs = model.chatTemplateArgs {
+            args += ["--chat-template-kwargs", chatTemplateArgs]
+        }
+
         if let alias = model.alias {
             args += ["--alias", alias]
         }
@@ -223,6 +227,14 @@ public struct CommandLineBuilder {
             args += ["--reasoning", reasoning]
         }
 
+        if let reasoningEffort = model.reasoningEffort {
+            args += ["--reasoning-effort", reasoningEffort]
+        }
+
+        if model.noReasoningPreserve == true {
+            args.append("--no-reasoning-preserve")
+        }
+
         if model.noMmproj == true {
             args.append("--no-mmproj")
         }
@@ -231,7 +243,16 @@ public struct CommandLineBuilder {
             args.append("--spec-default")
         }
 
-        if let specDraftNMax = model.specDraftNMax {
+        if let modelDraft = model.modelDraft {
+            args += ["--model-draft", expandTilde(modelDraft)]
+        }
+
+        if let specType = model.specType {
+            args += ["--spec-type", specType]
+            if let specDraftNMax = model.specDraftNMax {
+                args += ["--spec-draft-n-max", String(specDraftNMax)]
+            }
+        } else if let specDraftNMax = model.specDraftNMax {
             args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", String(specDraftNMax)]
         }
 
@@ -239,11 +260,17 @@ public struct CommandLineBuilder {
             args += ["--spec-draft-p-min", String(specDraftPMin)]
         }
 
+        if let specDraftSampling = model.specDraftSampling {
+            args += ["--spec-draft-sampling", specDraftSampling]
+        }
+
         let hasNgramMod = model.specNgramModNMatch != nil
             || model.specNgramModNMin != nil
             || model.specNgramModNMax != nil
         if hasNgramMod {
-            args += ["--spec-type", "ngram-mod"]
+            if model.specType == nil {
+                args += ["--spec-type", "ngram-mod"]
+            }
             if let v = model.specNgramModNMatch {
                 args += ["--spec-ngram-mod-n-match", String(v)]
             }
