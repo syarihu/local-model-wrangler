@@ -490,6 +490,12 @@ public class SemanticIndexService: ObservableObject {
         return stale
     }
 
+    /// Targets with at least one chunk; `indexedTargetIDs` also holds targets
+    /// whose indexing produced nothing.
+    public var targetIDsWithChunks: Set<UUID> {
+        Set(chunks.lazy.map(\.targetID))
+    }
+
     public func removeTarget(_ target: ExplorationTarget) {
         chunks.removeAll { $0.targetID == target.id }
         indexedTargetIDs.remove(target.id)
@@ -608,13 +614,15 @@ public class SemanticIndexService: ObservableObject {
     ///   within one file from monopolizing the top and skewing results.
     /// - `mergeAdjacent`: whether to merge chunks with nearby line ranges (gap ≤ 5) within
     ///   the same file into one. Reduces the count when injecting into auto-RAG.
+    /// - `excluding`: drops chunks before ranking, so that others take their place in `k`.
     public func search(
         query: String,
         k: Int = 10,
         targetIDs: Set<UUID>? = nil,
         minScore: Float = 0,
         maxPerFile: Int = .max,
-        mergeAdjacent: Bool = false
+        mergeAdjacent: Bool = false,
+        excluding isExcluded: ((IndexedChunk) -> Bool)? = nil
     ) async throws -> [SearchResult] {
         guard !chunks.isEmpty else { return [] }
         let queryVec = try await embed(query)
@@ -622,6 +630,7 @@ public class SemanticIndexService: ObservableObject {
         var scored: [(IndexedChunk, Float)] = []
         for chunk in chunks {
             if let targetIDs, !targetIDs.contains(chunk.targetID) { continue }
+            if let isExcluded, isExcluded(chunk) { continue }
             let score = cosineSimilarity(queryVec, chunk.vector)
             if score < minScore { continue }
             scored.append((chunk, score))

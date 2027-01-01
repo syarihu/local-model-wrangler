@@ -61,6 +61,15 @@ All implemented natively in the app. No HTTP round trips, output hard-capped at 
 
 External MCP servers can be registered alongside the builtin tools as long as names don't collide (GitHub MCP, Notion MCP, etc. can be added later).
 
+### Project instructions and `semantic_search`
+
+`CLAUDE.md` and `AGENTS.md` directly under each target's root are put into the system prompt, so no index is needed for them. `@import` lines are not expanded.
+
+- The files share 8 KiB per session, `CLAUDE.md` first within a target. Whatever is cut comes with a note saying how to read the rest.
+- What is read on the first turn stays for the whole session, even if the files change.
+- The files of a folder that is not trusted are not read.
+- `semantic_search` is offered only when a target of the session has a code index. An index built during a session is used from the next session on.
+
 ### Menu bar
 - Switchable display modes (icon only / icon + status dot / icon + model name) — a workaround for getting pushed out by other apps to the right of the notch
 - Status-colored SF Symbol (`brain.head.profile`) showing running / starting / stopped / error

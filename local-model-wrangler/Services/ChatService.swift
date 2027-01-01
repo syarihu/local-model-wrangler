@@ -553,12 +553,53 @@ class ChatService: ObservableObject {
         )
     }
 
-    private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget], mode: SessionMode) {
+    /// Targets whose instruction files may go into the prompt: a folder granted
+    /// for reading only has not been trusted, so its files get no authority.
+    private func instructionTargets(sessionID: UUID, targets: [ExplorationTarget]) -> [ExplorationTarget] {
+        guard let session = session(id: sessionID),
+              session.folderGrant == .exploreOnly,
+              let folder = session.folderTarget
+        else { return targets }
+        return targets.filter { $0.id != folder.id }
+    }
+
+    /// The session's snapshot, taken on its first turn. nil when the turn was
+    /// cancelled while the files were being read.
+    private func promptSnapshot(sessionID: UUID, turnID: UUID, targets: [ExplorationTarget]) async -> PromptSnapshot? {
+        guard let session = session(id: sessionID) else { return nil }
+        if let snapshot = session.promptSnapshot { return snapshot }
+        let loadable = instructionTargets(sessionID: sessionID, targets: targets)
+        let index = SemanticIndexService.shared
+        // Re-indexing drops the old chunks first, so while it runs the targets
+        // known to be indexed count too.
+        let indexed = index.isIndexing || index.isReindexingIncremental
+            ? index.targetIDsWithChunks.union(index.indexedTargetIDs)
+            : index.targetIDsWithChunks
+        let instructions = await Task.detached(priority: .userInitiated) {
+            ProjectInstructionsLoader.load(targets: loadable)
+        }.value
+        guard activeTurnID == turnID else { return nil }
+        if session.promptSnapshot == nil {
+            session.promptSnapshot = PromptSnapshot(instructions: instructions, indexedTargetIDs: indexed)
+        }
+        return session.promptSnapshot
+    }
+
+    private func ensureSystemPrompt(
+        sessionID: UUID,
+        targets: [ExplorationTarget],
+        mode: SessionMode,
+        snapshot: PromptSnapshot
+    ) {
         guard let session = session(id: sessionID) else { return }
-        let prompt = systemPrompt(
+        let prompt = SystemPromptBuilder.systemPrompt(
             for: targets,
             mode: mode,
-            gitAvailable: folderUse(sessionID: sessionID, targets: targets).gitAvailable
+            gitAvailable: folderUse(sessionID: sessionID, targets: targets).gitAvailable,
+            projectInstructions: snapshot.instructions.promptSection(
+                for: instructionTargets(sessionID: sessionID, targets: targets)
+            ),
+            indexedTargetIDs: snapshot.indexedTargetIDs
         )
         if let firstSystemIdx = session.messages.firstIndex(where: { $0.role == .system }) {
             session.messages[firstSystemIdx].content = prompt
@@ -566,14 +607,6 @@ class ChatService: ObservableObject {
             let msg = ChatMessage(id: UUID(), role: .system, content: prompt, createdAt: Date())
             session.messages.insert(msg, at: 0)
         }
-    }
-
-    private func systemPrompt(
-        for targets: [ExplorationTarget],
-        mode: SessionMode,
-        gitAvailable: Bool
-    ) -> String {
-        SystemPromptBuilder.systemPrompt(for: targets, mode: mode, gitAvailable: gitAvailable)
     }
 
     /// Mode-linked capability description. Delegated to SystemPromptBuilder in ChatCore.
@@ -729,11 +762,12 @@ class ChatService: ObservableObject {
         sessionID: UUID,
         turnID: UUID,
         targets: [ExplorationTarget],
+        instructions: ProjectInstructions,
         alreadyHasOverride: Bool
     ) async -> (text: String?, contexts: [PreassemblyContextRef]) {
         let preassembled: PreassemblyResult = alreadyHasOverride
             ? PreassemblyResult(text: nil, contexts: [])
-            : await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets)
+            : await buildGlobalContextPreassembly(sessionID: sessionID, targets: targets, instructions: instructions)
         let globalPreassembly = preassembled.text
         let preassemblyContexts = preassembled.contexts
 
@@ -742,7 +776,8 @@ class ChatService: ObservableObject {
             : await buildCodeAutoRAGPreassembly(
                 sessionID: sessionID,
                 turnID: turnID,
-                targets: targets
+                targets: targets,
+                instructions: instructions
             )
 
         let preassembly: String?
@@ -763,18 +798,22 @@ class ChatService: ObservableObject {
     private func prepareTurnToolDefinitions(
         targets: [ExplorationTarget],
         sessionMode: SessionMode,
-        folder: FolderUse
+        folder: FolderUse,
+        sessionIndexedIDs: Set<UUID>
     ) async -> TurnToolConfiguration {
         var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
         let alwaysOnNames: Set<String> = Set(
             BuiltinToolProvider.alwaysOnTools.map(\.name)
         )
         var advertisedMCPNames: Set<String> = []
-        let semanticEnabled = AppSettingsService.shared.settings.semanticSearchState == .enabled
-            && EmbeddingServerService.shared.status == .running
-            && SemanticIndexService.shared.totalChunks > 0
-            && !SemanticIndexService.shared.isIndexing
-            && !(folder.root != nil && folder.isOnlyTarget)
+        let semanticEnabled = SemanticSearchOffer.isOffered(
+            turnTargetIDs: targets.map(\.id),
+            sessionIndexedIDs: sessionIndexedIDs,
+            liveIndexedIDs: SemanticIndexService.shared.targetIDsWithChunks,
+            isEnabled: AppSettingsService.shared.settings.semanticSearchState == .enabled,
+            isServerRunning: EmbeddingServerService.shared.status == .running,
+            isIndexing: SemanticIndexService.shared.isIndexing
+        )
         if !targets.isEmpty {
             definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
                 includingSemanticSearch: semanticEnabled
@@ -1006,6 +1045,11 @@ class ChatService: ObservableObject {
             }
         }
 
+        // Before the preassembly, which skips what the snapshot already shows.
+        guard let snapshot = await promptSnapshot(sessionID: sessionID, turnID: turnID, targets: targets) else {
+            return
+        }
+
         // In the case "the most recent user msg already has
         // payloadContentOverride" = "a continuation turn after preassembly was
         // actually injected in the previous turn", skip rebuilding. Even if
@@ -1033,6 +1077,7 @@ class ChatService: ObservableObject {
             sessionID: sessionID,
             turnID: turnID,
             targets: targets,
+            instructions: snapshot.instructions,
             alreadyHasOverride: alreadyHasOverride
         )
 
@@ -1044,7 +1089,7 @@ class ChatService: ObservableObject {
 
         // Always build the system prompt regardless of whether exploration
         // targets exist (to include the current date / mode line).
-        ensureSystemPrompt(sessionID: sessionID, targets: targets, mode: sessionMode)
+        ensureSystemPrompt(sessionID: sessionID, targets: targets, mode: sessionMode, snapshot: snapshot)
 
         // Persist preassembly "**prepended to the most recent user message's
         // `payloadContentOverride`**". `buildPayloadMessages` prefers the
@@ -1059,7 +1104,8 @@ class ChatService: ObservableObject {
         let toolConfig = await prepareTurnToolDefinitions(
             targets: targets,
             sessionMode: sessionMode,
-            folder: folderUse(sessionID: sessionID, targets: targets)
+            folder: folderUse(sessionID: sessionID, targets: targets),
+            sessionIndexedIDs: snapshot.indexedTargetIDs
         )
         let toolDefinitions = toolConfig.definitions
         let advertisedToolNames = toolConfig.advertisedNames
@@ -1330,7 +1376,8 @@ class ChatService: ObservableObject {
     private func buildCodeAutoRAGPreassembly(
         sessionID: UUID,
         turnID: UUID,
-        targets: [ExplorationTarget]
+        targets: [ExplorationTarget],
+        instructions: ProjectInstructions
     ) async -> String? {
         let logger = AgentMetricsLogger.shared
         guard AppSettingsService.shared.settings.enableCodeAutoRAG else {
@@ -1370,6 +1417,7 @@ class ChatService: ObservableObject {
         // unrelated repo code from leaking into other sessions when multiple
         // worktrees are indexed.
         let allowedIDs = Set(targets.map(\.id))
+        let shownIDs = Set(instructionTargets(sessionID: sessionID, targets: targets).map(\.id))
         let results: [SearchResult]
         do {
             results = try await semantic.search(
@@ -1378,7 +1426,16 @@ class ChatService: ObservableObject {
                 targetIDs: allowedIDs,
                 minScore: 0.5,
                 maxPerFile: 1,
-                mergeAdjacent: true
+                mergeAdjacent: true,
+                // The code index holds the instruction files as well. Only the
+                // ones at the root have a bare file name as relative path.
+                excluding: { chunk in
+                    shownIDs.contains(chunk.targetID) && instructions.covers(
+                        targetID: chunk.targetID,
+                        fileName: chunk.relativePath,
+                        endLine: chunk.endLine
+                    )
+                }
             )
         } catch {
             // `error.localizedDescription` may include the body string the
@@ -1508,7 +1565,8 @@ class ChatService: ObservableObject {
 
     private func buildGlobalContextPreassembly(
         sessionID: UUID,
-        targets: [ExplorationTarget]
+        targets: [ExplorationTarget],
+        instructions: ProjectInstructions
     ) async -> PreassemblyResult {
         let service = GlobalContextIndexService.shared
         guard service.totalChunks > 0 else { return PreassemblyResult(text: nil, contexts: []) }
@@ -1529,12 +1587,18 @@ class ChatService: ObservableObject {
         // unrelated project's CLAUDE.md (e.g. my-app) leaks into other
         // sessions.
         let allowedIDs = Set(targets.map(\.id))
+        let shownIDs = Set(instructionTargets(sessionID: sessionID, targets: targets).map(\.id))
         do {
             let results = try await service.search(
                 query: lastUser,
                 topK: 5,
                 threshold: 0.5,
-                allowedTargetIDs: allowedIDs
+                allowedTargetIDs: allowedIDs,
+                excluding: { chunk in
+                    guard case let .project(id) = chunk.scope, shownIDs.contains(id) else { return false }
+                    let fileName = (chunk.sourcePath as NSString).lastPathComponent
+                    return instructions.covers(targetID: id, fileName: fileName, endLine: chunk.endLine)
+                }
             )
             guard !results.isEmpty else { return PreassemblyResult(text: nil, contexts: []) }
             var lines: [String] = []
