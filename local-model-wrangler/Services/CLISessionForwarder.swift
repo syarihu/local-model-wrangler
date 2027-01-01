@@ -44,9 +44,9 @@ final class CLISessionForwarder {
     /// so the suffix from this offset is exactly the new tokens.
     private var emittedLength: [UUID: Int] = [:]
     private var doneEmitted: Set<UUID> = []
-    /// Keyed `<assistant message ID>:<tool_call_id>` — local LLMs reuse ids
-    /// like `call_0` across rounds/turns, so the call id alone is not unique
-    /// within a session.
+    /// Keyed `<assistant message ID>:<tool_call_id>` — sessions saved earlier
+    /// can repeat ids across rounds/turns, so the call id alone may not be
+    /// unique within a session.
     private var startedCallKeys: Set<String> = []
     private var finishedCallKeys: Set<String> = []
     /// Approval currently forwarded to the client; used to emit

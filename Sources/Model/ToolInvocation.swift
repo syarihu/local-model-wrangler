@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ToolInvocation: Identifiable, Hashable, Sendable, Codable {
-    public var id: String // tool_call_id from the LLM
+    public var id: String // tool_call_id: the LLM's, or a replacement if it was missing or taken
     public var name: String
     public var arguments: String // JSON string
     public var resultText: String?
