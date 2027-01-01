@@ -66,6 +66,14 @@ public final class ProcessManager: ObservableObject {
     /// handle based, so an app relaunch doesn't lose track of a live proxy.
     private var anthropicProxyAdopted = false
     private var startedAt: Date?
+    /// Bumped by every `start` / `stop`, so that a wait spanning an `await` can
+    /// tell that the server it was watching has been replaced or stopped.
+    private var startGeneration = 0
+    private var stopGeneration = 0
+    private var startedModel: ModelConfig?
+    /// Exists only while a server is on its way up.
+    /// `stops`: the `stopGeneration` the wait began with.
+    private var readinessWait: (stops: Int, task: Task<ServerStartOutcome, Never>)?
     private let startupGracePeriod: TimeInterval = 10
     private let healthMonitor = ServerHealthMonitor.shared
 
@@ -116,6 +124,9 @@ public final class ProcessManager: ObservableObject {
         if process != nil {
             cleanupProcess()
         }
+
+        startGeneration += 1
+        startedModel = model
 
         if useMLXProxy {
             startProxyMode(model: model)
@@ -210,7 +221,7 @@ public final class ProcessManager: ObservableObject {
 
         // Proxy itself checks the backend via /health, so we only monitor the proxy.
         let healthURL = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: true)
-        healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
+        healthMonitor.startMonitoring(url: healthURL, treats503AsLoading: true) { [weak self] healthy in
             Task { @MainActor in
                 guard let self else { return }
                 if healthy, self.process === proxy, proxy.isRunning {
@@ -332,7 +343,7 @@ public final class ProcessManager: ObservableObject {
         process = proc
 
         let healthURL = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: false)
-        healthMonitor.startMonitoring(url: healthURL) { [weak self] healthy in
+        healthMonitor.startMonitoring(url: healthURL, treats503AsLoading: true) { [weak self] healthy in
             Task { @MainActor in
                 guard let self else { return }
                 if healthy, self.process === proc, proc.isRunning {
@@ -347,6 +358,7 @@ public final class ProcessManager: ObservableObject {
     // MARK: - Stop
 
     public func stop() {
+        stopGeneration += 1
         healthMonitor.stopMonitoring()
         status = .stopped
 
@@ -475,6 +487,162 @@ public final class ProcessManager: ObservableObject {
             Thread.sleep(forTimeInterval: 0.5)
         }
         return false
+    }
+
+    // MARK: - Ensure ready
+
+    /// Returns once the chat server can answer requests, starting it with the
+    /// selected model first when `startIfStopped`. Concurrent callers share one
+    /// wait and its outcome. Giving up leaves the server running.
+    public func ensureServerReady(startIfStopped: Bool, timeout: TimeInterval = 300) async -> ServerStartOutcome {
+        // Never retried: a stop, an exit or a timeout is the answer for everyone
+        // who was waiting. A request made after a stop is a new one.
+        if let wait = readinessWait, wait.stops == stopGeneration { return await wait.task.value }
+
+        // The proxy can die on its own and leave the backend holding the port.
+        let orphanedBackend = process == nil && backendProcess != nil
+        let entry = ServerStartWait.entry(
+            status: status,
+            hasProcess: process != nil,
+            hasExitedProcess: orphanedBackend || [process, backendProcess].contains { $0?.isRunning == false },
+            startIfStopped: startIfStopped
+        )
+        switch entry {
+        case .refuseStopped:
+            return .failed(ServerStartWait.stoppedReason)
+        case .refuseExited:
+            return await failureAfterExit(generation: startGeneration)
+        case .restart:
+            // Before the task, which only runs once the processes may have changed.
+            stop()
+        case .join, .start:
+            break
+        }
+        // Unstructured on purpose: a client going away must not abort the wait
+        // that others may be joining.
+        let stops = stopGeneration
+        let task = Task { @MainActor in
+            let outcome = await self.waitForServer(entry: entry, timeout: timeout)
+            if self.readinessWait?.stops == stops { self.readinessWait = nil }
+            return outcome
+        }
+        readinessWait = (stops, task)
+        return await task.value
+    }
+
+    private func waitForServer(entry: ServerStartWait.Entry, timeout: TimeInterval) async -> ServerStartOutcome {
+        if entry != .join, let failure = await startSelectedModel() { return failure }
+        return await pollUntilReady(timeout: timeout)
+    }
+
+    /// nil once a server is starting, whether from here or from elsewhere.
+    private func startSelectedModel() async -> ServerStartOutcome? {
+        guard let model = ConfigService.shared.selectedModel() else {
+            return .failed("No model is selected. Select one in the app's menu bar.")
+        }
+        // Only a single llama-server needs this: the other modes clear the port.
+        if !useMLXProxy, !model.isMLX {
+            let generation = startGeneration
+            let url = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: false)
+            // A server that was just stopped may still be answering.
+            let deadline = Date().addingTimeInterval(6)
+            while await probeStatusCode(url) != nil {
+                if startGeneration != generation { return nil }
+                if Date() >= deadline {
+                    return .failed("Port \(CommandLineBuilder.mlxBackendPort) is already in use by another program")
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            if startGeneration != generation { return nil }
+        }
+        // Someone else may have started it during the await.
+        guard process == nil, status == .stopped || status == .error else { return nil }
+        start(model: model)
+        if process == nil, status != .starting, status != .running {
+            return await .failed(logFailureReason("The server could not be started."))
+        }
+        return nil
+    }
+
+    private func pollUntilReady(timeout: TimeInterval) async -> ServerStartOutcome {
+        let deadline = Date().addingTimeInterval(timeout)
+        var generation = startGeneration
+        var stops = stopGeneration
+        var watched = [process, backendProcess].compactMap { $0 }
+        while true {
+            if generation != startGeneration {
+                generation = startGeneration
+                stops = stopGeneration
+                watched = [process, backendProcess].compactMap { $0 }
+            }
+            let backendReady = await probeBackendReady()
+            let proxyReady = await probeProxyReadyIfNeeded()
+            if generation != startGeneration { continue }
+
+            switch ServerStartWait.step(.init(
+                status: status,
+                stopped: stops != stopGeneration,
+                hasProcess: !watched.isEmpty,
+                processExited: watched.contains { !$0.isRunning },
+                backendReady: backendReady,
+                proxyReady: proxyReady,
+                timedOut: Date() >= deadline
+            )) {
+            case .ready:
+                return .ready
+            case .stopped:
+                return .failed(ServerStartWait.stoppedReason)
+            case .exited:
+                return await failureAfterExit(generation: generation)
+            case .timedOut:
+                return .failed(ServerStartWait.timeoutReason(seconds: Int(timeout)))
+            case .wait:
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    private func failureAfterExit(generation: Int) async -> ServerStartOutcome {
+        let reason = await logFailureReason("The server process exited before it was ready.")
+        // Clears what is left behind: the status can stay `starting`, and in
+        // proxy mode the other process keeps running.
+        if generation == startGeneration { stop() }
+        return .failed(reason)
+    }
+
+    private func logFailureReason(_ summary: String) async -> String {
+        // The last output can still be on its way from the pipe.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        logBuffer.flush()
+        let tail = ServerStartWait.logTail(logBuffer.logLines)
+        return ([summary] + tail + ["Log: \(serverLogFileURL.path)"]).joined(separator: "\n")
+    }
+
+    private func probeBackendReady() async -> Bool {
+        guard status == .running, let model = startedModel else { return false }
+        return await probeStatusCode(CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: false)) == 200
+    }
+
+    private func probeProxyReadyIfNeeded() async -> Bool {
+        guard useMLXProxy else { return true }
+        guard status == .running,
+              let url = URL(string: "http://127.0.0.1:\(CommandLineBuilder.mlxProxyPort)/health")
+        else { return false }
+        return await probeProxyHealthOnce(url)
+    }
+
+    /// nil when nothing answers. A fresh session per probe, for the reason given
+    /// on `probeProxyHealthOnce`.
+    private func probeStatusCode(_ urlString: String) async -> Int? {
+        guard let url = URL(string: urlString) else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 3
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let response = try? await session.data(from: url).1
+        return (response as? HTTPURLResponse)?.statusCode
     }
 
     // MARK: - Internal

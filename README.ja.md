@@ -77,19 +77,20 @@
 
 ## コマンドラインクライアント（`lmw`)
 
-ビルドではアプリ用のシンクライアント `lmw` も生成されます（Docker Desktop 型: Mac アプリが LLM サーバー・エージェントループ・ツール・承認を持ち、`lmw` は `~/.local-model-wrangler/cli.sock` の Unix ドメインソケット越しに駆動するだけ）。アプリが起動している必要があります。カレントディレクトリが探索対象に登録されていれば、そのリポジトリがセッションのターゲットになります。登録されていない場合は[未登録のフォルダ](#未登録のフォルダ)を参照してください。
+ビルドではアプリ用のシンクライアント `lmw` も生成されます（Docker Desktop 型: Mac アプリが LLM サーバー・エージェントループ・ツール・承認を持ち、`lmw` は `~/.local-model-wrangler/cli.sock` の Unix ドメインソケット越しに駆動するだけ）。アプリが起動していなければ `lmw` が開き、LLM サーバーの起動も `lmw` から行えます（[アプリとサーバーの起動](#アプリとサーバーの起動)）。カレントディレクトリが探索対象に登録されていれば、そのリポジトリがセッションのターゲットになります。登録されていない場合は[未登録のフォルダ](#未登録のフォルダ)を参照してください。
 
 ```bash
 lmw                                  # ターミナルで対話チャット（Claude Code 風 UI）
 lmw --mode explore|edit|command|auto_command
 lmw --trust                          # 確認せずに現在のフォルダを信頼する
+lmw --start-server                   # 確認せずに LLM サーバーを起動する
 lmw -p "..."                         # ワンショット: プロンプトを1回送りターン完了を待って出力し終了（ベンチ / スクリプト用）
 lmw -p "..." --timeout 120           # ターンが N 秒を超えたらキャンセルして失敗終了
 lmw --prompt-file prompt.txt         # ワンショットのプロンプトを UTF-8 ファイルから読む
 git diff main...HEAD | lmw -m explore --stdin --format plain
 git diff main...HEAD | lmw -m explore -p "Review this diff" --stdin --format json --max-continuations 3
-lmw run claude [-- claude-args...]   # Claude Code をアプリ管理のローカルサーバーに向けて起動（ollama run 風）
-lmw run codex  [-- codex-args...]    # Codex も同様
+lmw run [--start-server] claude [-- claude-args...]   # Claude Code をアプリ管理のローカルサーバーに向けて起動（ollama run 風）
+lmw run [--start-server] codex  [-- codex-args...]    # Codex も同様
 ```
 
 ワンショット用オプション（`-p`/`--prompt`、`--prompt-file`、`--stdin` のいずれかで有効）:
@@ -98,9 +99,17 @@ lmw run codex  [-- codex-args...]    # Codex も同様
 - `--format pretty|plain|json`: 出力形式（既定: `pretty`）。`plain` は最終回答だけを stdout に出し（バナー・フッター・折り返しなし）、診断情報は stderr に出す。`json` は構造化された JSON オブジェクト（`text`, `reason`, `pending_continuation`, `elapsed_ms`, `context_used`, `context_max`, `tokens_per_second`, `continuations`, `mode`, `targets`, `error`）を stdout に出し、診断情報は stderr に出す。
 - `--max-continuations N`: ツールラウンド上限で止まったときに `continue_turn` を最大 `N` 回まで自動送信する（既定: `0`。ベンチで途中停止を exit 1 にする既存規約を維持）。
 - `--wait-timeout SECS`: アプリ側で別ターンが実行中（`busy`）のとき、即座に失敗せず最大 `SECS` 秒までバックオフ待機してリトライする（既定: `0`）。
-- `--timeout SECS`: ターンが `SECS` 秒を超えたらキャンセルして失敗終了する。
+- `--timeout SECS`: ターンが `SECS` 秒を超えたらキャンセルして失敗終了する。アプリとサーバーの起動待ちの時間は含まない。
 
 `lmw run` は外部エージェントの接続先をアプリ管理のローカルサーバーに向けます。Claude Code 用の Anthropic 互換プロキシは必要に応じて自動起動します（モデル再ロード不要）。ワンショットモードは承認要求を自動で拒否します。セッション内コマンドは `/help` を参照してください。
+
+### アプリとサーバーの起動
+
+アプリが起動していなければ `lmw` が開きます。LLM サーバーが停止していて、stdin と stderr がターミナルの場合は、起動するかを確認します。起動すると答えると、アプリが選択中のモデルでサーバーを起動し、`lmw` は読み込みが終わるまで待ちます。すでに読み込み中なら確認せずに待ちます。サーバーを起動するのは常にアプリで、`lmw` が直接起動することはありません。
+
+ワンショット実行と、標準入力をパイプで渡す実行では、`--start-server` を付けない限りサーバーを起動しません。ターミナルで `--start-server` を付けると、確認を省略します。`lmw run` ではエージェント名より前に指定してください。このオプションに対応した版のアプリが必要です。
+
+アプリは `~/Applications`、`/Applications` の順に探します。起動に失敗した場合は、理由を表示して終了コード 1 で終了します。`--format json` では `reason` が `app_start_failed`、`server_start_failed`、`server_start_unsupported` のいずれかになります。待ち時間の上限は、アプリが接続を受け付けるまでが 30 秒、モデルの読み込みが 300 秒です。Ctrl+C や時間切れで止まるのは待機だけで、アプリは読み込みを続けます。サーバーの停止はメニューバーから行います。
 
 ### 未登録のフォルダ
 

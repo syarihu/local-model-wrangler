@@ -3,9 +3,9 @@ import LMWProtocol
 
 // lmw — terminal front-end for local-model-wrangler.
 //
-// The Mac app must be running (Docker Desktop model): it owns the LLM server,
-// the agent loop, tools, approval, and the session list. This binary is a thin
-// client over the app's Unix domain socket.
+// The Mac app owns the LLM server, the agent loop, tools, approval, and the
+// session list (Docker Desktop model). This binary is a thin client over the
+// app's Unix domain socket that can open the app and ask it to start the server.
 
 let arguments = CommandLine.arguments.dropFirst()
 
@@ -25,6 +25,7 @@ var outputFormat: OutputFormat = .pretty
 var maxContinuations = 0
 var waitTimeoutSeconds = 0
 var trustFolder = false
+var startServer = false
 
 var iterator = arguments.makeIterator()
 while let arg = iterator.next() {
@@ -51,6 +52,8 @@ while let arg = iterator.next() {
         readPromptFromStdin = true
     case "--trust":
         trustFolder = true
+    case "--start-server":
+        startServer = true
     case "--format":
         guard let value = iterator.next(), let parsed = OutputFormat(rawValue: value) else {
             fputs("--format requires a value (pretty|plain|json)\n", stderr)
@@ -83,15 +86,21 @@ while let arg = iterator.next() {
         usage: lmw [--mode explore|edit|command|auto_command]
                    [--prompt "..." | --prompt-file PATH] [--stdin]
                    [--format pretty|plain|json] [--max-continuations N]
-                   [--wait-timeout SECS] [--timeout SECS] [--trust]
-               lmw run <claude|codex> [-- agent-args...]
+                   [--wait-timeout SECS] [--timeout SECS] [--trust] [--start-server]
+               lmw run [--start-server] <claude|codex> [-- agent-args...]
 
         Connects to the local-model-wrangler Mac app and chats from the terminal.
-        The app has to be running. If the current directory is a registered
+        lmw opens the app if it is not running. At a terminal it asks before having
+        the app start a stopped LLM server. If the current directory is a registered
         exploration target, that repository becomes the session's target.
         Otherwise the git root (or the current directory outside a repository) is
         used for that session once you trust it; lmw asks on the first run and
         remembers the answer. The home directory and above are never used.
+
+        --start-server  Has the app start the LLM server without asking, then waits
+        until the model has loaded. One-shot runs and runs with piped input never
+        start the server without it. Put it before the agent name with `lmw run`.
+        Stop the server from the app's menu bar.
 
         --trust  Trusts the current folder without asking. With a terminal the
         answer is remembered; in one-shot or piped runs it holds for that run.
@@ -127,7 +136,7 @@ while let arg = iterator.next() {
 
         --timeout SECS  Only meaningful in one-shot mode. If the turn runs longer
         than SECS, sends a cancel and exits with a failure (guards against a runaway
-        or hung turn).
+        or hung turn). The wait for the server to start does not count.
 
         For the in-session commands, see /help.
         """)
@@ -179,14 +188,19 @@ if outputFormat != .pretty, oneShotPrompt == nil {
 
 let isOneShot = oneShotPrompt != nil
 
-let client = LMWClient()
-do {
-    try await client.connect()
-} catch {
-    fputs("""
-    Cannot connect to local-model-wrangler: \(error.localizedDescription)
-    Check that the Mac app is running (socket: \(LMWProtocol.socketURL.path))
-    """ + "\n", stderr)
+/// Done before the REPL takes over the terminal, while Ctrl+C still just quits.
+let canAsk = !isOneShot && isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1
+if startServer || canAsk, let failure = await ServerStarter.prepare(startRequested: startServer, canAsk: canAsk) {
+    failure.report(format: outputFormat, mode: requestedMode)
+    exit(1)
+}
+
+let client: LMWClient
+switch await AppLauncher.connect() {
+case let .success(connected):
+    client = connected
+case let .failure(failure):
+    failure.report(format: outputFormat, mode: requestedMode)
     exit(1)
 }
 

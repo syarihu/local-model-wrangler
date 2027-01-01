@@ -246,6 +246,14 @@ let package = Package(
                 "LMWProtocol"
             ],
             path: "lmw-cli"
+        ),
+        .testTarget(
+            name: "lmwTests",
+            dependencies: [
+                "lmw",
+                "LMWProtocol"
+            ],
+            path: "Tests/lmwTests"
         )
     ]
 )

@@ -77,19 +77,20 @@ External MCP servers can be registered alongside the builtin tools as long as na
 
 ## Command-line client (`lmw`)
 
-The build also produces `lmw`, a thin terminal client for the app (Docker Desktop model: the Mac app owns the LLM server, agent loop, tools, and approval; `lmw` just drives it over a Unix domain socket at `~/.local-model-wrangler/cli.sock`). The app must be running. If the current directory is registered as an exploration target, that repo becomes the session's target. Otherwise see [Unregistered folders](#unregistered-folders).
+The build also produces `lmw`, a thin terminal client for the app (Docker Desktop model: the Mac app owns the LLM server, agent loop, tools, and approval; `lmw` just drives it over a Unix domain socket at `~/.local-model-wrangler/cli.sock`). `lmw` opens the app if it is not running, and can have it start the LLM server (see [Starting the app and the server](#starting-the-app-and-the-server)). If the current directory is registered as an exploration target, that repo becomes the session's target. Otherwise see [Unregistered folders](#unregistered-folders).
 
 ```bash
 lmw                                  # interactive chat in the terminal (Claude Code-style UI)
 lmw --mode explore|edit|command|auto_command
 lmw --trust                          # trust the current folder without being asked
+lmw --start-server                   # start the LLM server without being asked
 lmw -p "..."                         # one-shot: send one prompt, wait for the turn, print, exit (for benches / scripts)
 lmw -p "..." --timeout 120           # cancel and fail if the turn exceeds N seconds
 lmw --prompt-file prompt.txt         # read the one-shot prompt from a UTF-8 file
 git diff main...HEAD | lmw -m explore --stdin --format plain
 git diff main...HEAD | lmw -m explore -p "Review this diff" --stdin --format json --max-continuations 3
-lmw run claude [-- claude-args...]   # launch Claude Code against the app-managed local server (ollama run-style)
-lmw run codex  [-- codex-args...]    # same for Codex
+lmw run [--start-server] claude [-- claude-args...]   # launch Claude Code against the app-managed local server (ollama run-style)
+lmw run [--start-server] codex  [-- codex-args...]    # same for Codex
 ```
 
 One-shot options (enabled by `-p`/`--prompt`, `--prompt-file`, or `--stdin`):
@@ -98,9 +99,17 @@ One-shot options (enabled by `-p`/`--prompt`, `--prompt-file`, or `--stdin`):
 - `--format pretty|plain|json`: output format (default: `pretty`). `plain` prints only the final assistant reply on stdout (no banner, footer, or line wrapping) and sends diagnostics to stderr; `json` prints a single structured JSON object (`text`, `reason`, `pending_continuation`, `elapsed_ms`, `context_used`, `context_max`, `tokens_per_second`, `continuations`, `mode`, `targets`, `error`) on stdout and sends diagnostics to stderr.
 - `--max-continuations N`: automatically send `continue_turn` up to `N` times when a turn stops at the tool-round limit (default: `0`, preserving the exit-1 failure for truncated benchmark runs).
 - `--wait-timeout SECS`: wait and retry with backoff up to `SECS` seconds when another turn is running in the app instead of failing immediately with `reason=busy` (default: `0`).
-- `--timeout SECS`: cancel and exit with failure if the turn exceeds `SECS`.
+- `--timeout SECS`: cancel and exit with failure if the turn exceeds `SECS`. The wait for the app and the server to start does not count.
 
 `lmw run` points the external agent's endpoint at the app-managed local server; for Claude Code the Anthropic-compatible proxy auto-starts as needed (no model reload). One-shot mode auto-denies approval requests. In-session commands are listed by `/help`.
+
+### Starting the app and the server
+
+`lmw` opens the app if it is not running. If the LLM server is stopped and stdin and stderr are a terminal, it asks before having the app start it with the selected model, then waits while the model loads. If the model is already loading, it just waits. The server is always launched by the app, never by `lmw`.
+
+One-shot runs and runs with piped input never start the server unless you pass `--start-server`. At a terminal the option skips the question. With `lmw run`, put it before the agent name. It needs an app version that supports it.
+
+The app is looked up in `~/Applications`, then `/Applications`. If the server fails to start, `lmw` prints the reason and exits with status 1; with `--format json` the `reason` is `app_start_failed`, `server_start_failed` or `server_start_unsupported`. It waits up to 30 seconds for the app to accept connections and 300 seconds for the model. Ctrl+C or a timeout stops only the waiting: the app keeps loading. Stop the server from the menu bar.
 
 ### Unregistered folders
 

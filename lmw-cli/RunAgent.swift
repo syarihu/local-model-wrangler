@@ -4,16 +4,29 @@ import LMWProtocol
 // `lmw run <agent>` — launches an external coding agent (Claude Code / Codex)
 // pointed at the LLM server that the Mac app manages, ollama-run style.
 //
-// Flow: connect to the app's socket, do the hello handshake to learn whether a
-// server is up and which base URLs are live, inject the matching env vars, then
-// `execvp` into the agent so this process is replaced (no relaying — the agent
-// talks to the local server directly). For Claude Code, if no Anthropic proxy
-// is up yet, ask the app to start one (no model reload) before launching.
+// Flow: connect to the app's socket (opening the app if needed), do the hello
+// handshake, have the app start or finish loading the server if needed, inject
+// the matching env vars, then `execvp` into the agent so this process is
+// replaced (no relaying — the agent talks to the local server directly). For
+// Claude Code, if no Anthropic proxy is up yet, ask the app to start one (no
+// model reload) before launching.
 enum RunAgent {
-    /// `arguments` is everything after the `run` token, i.e. `<agent> [-- args]`.
+    /// `arguments` is everything after the `run` token, i.e.
+    /// `[--start-server] <agent> [-- args]`.
     static func run(arguments: ArraySlice<String>) async -> Never {
+        var arguments = arguments
+        var startServer = false
+        while arguments.first == "--start-server" {
+            startServer = true
+            arguments = arguments.dropFirst()
+        }
         guard let agentName = arguments.first else {
-            fputs("usage: lmw run <claude|codex> [-- agent-args...]\n", stderr)
+            fputs("usage: lmw run [--start-server] <claude|codex> [-- agent-args...]\n", stderr)
+            exit(2)
+        }
+        // Checked up front so that a typo never starts the server.
+        guard ["claude", "claude-code", "codex"].contains(agentName) else {
+            fputs("Unsupported agent: \(agentName) (supported: claude, codex)\n", stderr)
             exit(2)
         }
         // Pass everything after the agent name through to the agent. A single
@@ -23,6 +36,7 @@ enum RunAgent {
             passthrough.removeFirst()
         }
 
+        let canAsk = isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1
         let client = await connect()
         // One iterator for the whole flow. AsyncStream is single-consumer:
         // creating a fresh iterator per read (a second `for await client.events`)
@@ -30,15 +44,7 @@ enum RunAgent {
         var events = client.events.makeAsyncIterator()
         var hello = await handshake(client, &events)
 
-        guard hello.serverRunning else {
-            await client.send(.bye)
-            client.close()
-            fputs("""
-            The server is not running.
-            Start a model from the app's menu bar, then run `lmw run \(agentName)` again.
-            """ + "\n", stderr)
-            exit(1)
-        }
+        hello = await readyServer(client, &events, hello: hello, agentName: agentName, startServer: startServer, canAsk: canAsk)
 
         var env: [String: String] = [:]
         let agentBinary: String
@@ -80,7 +86,7 @@ enum RunAgent {
             agentBinary = "claude"
             endpoint = base
 
-        case "codex":
+        default: // codex
             guard let base = hello.openaiBaseUrl else {
                 await client.send(.bye)
                 client.close()
@@ -94,12 +100,6 @@ enum RunAgent {
             defaultArgs = ["--model", hello.modelName, "-c", "model_provider=llama_cpp"]
             agentBinary = "codex"
             endpoint = base
-
-        default:
-            await client.send(.bye)
-            client.close()
-            fputs("Unsupported agent: \(agentName) (supported: claude, codex)\n", stderr)
-            exit(2)
         }
 
         await client.send(.bye)
@@ -116,29 +116,63 @@ enum RunAgent {
 
     /// Opens the socket, or exits with a message if the app is unreachable.
     private static func connect() async -> LMWClient {
-        let client = LMWClient()
-        do {
-            try await client.connect()
-        } catch {
-            fputs("""
-            Cannot connect to local-model-wrangler: \(error.localizedDescription)
-            Check that the Mac app is running (socket: \(LMWProtocol.socketURL.path))
-            """ + "\n", stderr)
+        switch await AppLauncher.connect() {
+        case let .success(client):
+            return client
+        case let .failure(failure):
+            failure.report(format: .pretty, mode: nil)
             exit(1)
         }
-        return client
+    }
+
+    /// Returns a `hello_ok` with the server running, or exits.
+    private static func readyServer(
+        _ client: LMWClient,
+        _ events: inout EventIterator,
+        hello: CLIServerMessage.HelloOK,
+        agentName: String,
+        startServer: Bool,
+        canAsk: Bool
+    ) async -> CLIServerMessage.HelloOK {
+        switch await ServerStarter.ensure(client, &events, hello: hello, startRequested: startServer, canAsk: canAsk) {
+        case let .ready(ready):
+            return ready
+        case let .failed(failure):
+            failure.report(format: .pretty, mode: nil)
+            client.close()
+            exit(1)
+        case let .leftStopped(stopped):
+            var message = """
+            The server is not running.
+            Start a model from the app's menu bar, then run `lmw run \(agentName)` again.
+            """
+            if stopped.serverStatus == "starting" {
+                message = """
+                The server is still loading the model.
+                Run `lmw run --start-server \(agentName)` to wait for it.
+                """
+            } else if stopped.serverStatus != nil {
+                message += "\nOr run `lmw run --start-server \(agentName)`."
+            }
+            fputs(message + "\n", stderr)
+        }
+        await client.send(.bye)
+        client.close()
+        exit(1)
     }
 
     private typealias EventIterator = AsyncStream<CLIServerMessage>.Iterator
 
     /// Sends `hello` and returns the server's `hello_ok`.
     private static func handshake(_ client: LMWClient, _ events: inout EventIterator) async -> CLIServerMessage.HelloOK {
-        await client.send(.hello(.init(
-            protocolVersion: LMWProtocol.version,
-            cwd: FileManager.default.currentDirectoryPath,
-            pid: ProcessInfo.processInfo.processIdentifier
-        )))
-        return await awaitHelloOK(client, &events)
+        switch await ServerStarter.hello(client, &events) {
+        case let .success(hello):
+            return hello
+        case let .failure(failure):
+            failure.report(format: .pretty, mode: nil)
+            client.close()
+            exit(1)
+        }
     }
 
     /// Asks the app to ensure the Anthropic proxy is up and returns the

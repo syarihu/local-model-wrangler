@@ -109,6 +109,9 @@ final class CLIBridgeConnection {
         case .ensureProxy:
             guard requireHandshake() else { return }
             handleEnsureProxy()
+        case let .ensureServer(p):
+            guard requireHandshake() else { return }
+            handleEnsureServer(p)
         case .bye:
             close(notifyClient: false)
         }
@@ -135,12 +138,14 @@ final class CLIBridgeConnection {
     }
 
     private func sendHelloOK() {
+        let status = ProcessManager.shared.status
         send(.helloOK(.init(
             protocolVersion: LMWProtocol.version,
-            serverRunning: ProcessManager.shared.status == .running,
+            serverRunning: status == .running,
             modelName: ChatBackendEndpoint.modelIdentifier(),
             openaiBaseUrl: ChatBackendEndpoint.openAIBaseURL(),
-            anthropicBaseUrl: ChatBackendEndpoint.anthropicBaseURL()
+            anthropicBaseUrl: ChatBackendEndpoint.anthropicBaseURL(),
+            serverStatus: status.rawValue
         )))
     }
 
@@ -154,6 +159,25 @@ final class CLIBridgeConnection {
         }
     }
 
+    private func handleEnsureServer(_ p: CLIClientMessage.EnsureServer) {
+        Task { @MainActor in
+            let outcome = await ProcessManager.shared.ensureServerReady(startIfStopped: p.startIfStopped)
+            guard !closed else { return }
+            switch outcome {
+            case .ready:
+                sendHelloOK()
+            case let .failed(reason):
+                sendError(code: "server_start_failed", message: reason, fatal: false)
+            }
+        }
+    }
+
+    private static var notRunningMessage: String {
+        ProcessManager.shared.status == .starting
+            ? "The chat LLM server is still loading the model"
+            : "The chat LLM server is not running (start it from the app's menu bar)"
+    }
+
     private func handleUserMessage(_ p: CLIClientMessage.UserMessage) {
         guard let forwarder, forwarder.session.id == p.sessionId else {
             sendError(code: "invalid_request", message: "unknown session", fatal: false)
@@ -164,7 +188,7 @@ final class CLIBridgeConnection {
             return
         }
         guard let url = ChatBackendEndpoint.activeServerURL() else {
-            sendError(code: "server_not_running", message: "The chat LLM server is not running (start it from the app's menu bar)", fatal: false)
+            sendError(code: "server_not_running", message: Self.notRunningMessage, fatal: false)
             return
         }
         let session = forwarder.session
@@ -250,7 +274,7 @@ final class CLIBridgeConnection {
             return
         }
         guard let url = ChatBackendEndpoint.activeServerURL() else {
-            sendError(code: "server_not_running", message: "The chat LLM server is not running", fatal: false)
+            sendError(code: "server_not_running", message: Self.notRunningMessage, fatal: false)
             return
         }
         let session = forwarder.session
