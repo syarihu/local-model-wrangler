@@ -46,8 +46,8 @@
 | `search_files` / `search_files_regex` | glob / 正規表現でファイル名検索 | explore |
 | `grep` | 内容検索 | explore |
 | `semantic_search` | 索引済み探索対象に対する埋め込みベースのセマンティックコード検索 | explore |
-| `git` | `log` / `diff` / `show` / `blame` 等の読み取り系のみ | explore |
-| `gh` | `pr view/list/diff`, `issue view/list`, `search`, `run view/list` 等の読み取り系のみ | explore |
+| `git` | `log` / `diff` / `show` / `blame` 等の読み取り系のみ。読み取り系以外のオプションと、ターゲット外のパスは拒否する | explore |
+| `gh` | `pr view/list/diff`, `issue view/list`, `search`, `run view/list` 等の読み取り系のみ。`--web` と、jq 式の `env` は拒否する | explore |
 | `web_search` | 外部 API 経由の Web 検索 | explore |
 | `current_datetime` | 現在日時（常時利用可能） | explore |
 | `Write` / `Edit` | ファイルの作成 / 編集 | edit |

@@ -46,8 +46,8 @@ Destructive / remote / shell operations go through an inline approval panel (`Wr
 | `search_files` / `search_files_regex` | File name search by glob / regex | explore |
 | `grep` | Content search | explore |
 | `semantic_search` | Embedding-based semantic code search over the indexed targets | explore |
-| `git` | Read-only subcommands such as `log` / `diff` / `show` / `blame` | explore |
-| `gh` | Read-only subcommands such as `pr view/list/diff`, `issue view/list`, `search`, `run view/list` | explore |
+| `git` | Read-only subcommands such as `log` / `diff` / `show` / `blame`. Options outside the read-only set and paths outside the targets are refused | explore |
+| `gh` | Read-only subcommands such as `pr view/list/diff`, `issue view/list`, `search`, `run view/list`. `--web` and `env` in jq expressions are refused | explore |
 | `web_search` | Web search via an external API | explore |
 | `current_datetime` | Current date / time (always available) | explore |
 | `Write` / `Edit` | Create / edit files | edit |
