@@ -27,7 +27,7 @@ public struct ToolRoundTracker: Sendable {
         + " The user cancelled the turn before this call started. It was not executed."
 
     public let assistantID: UUID
-    /// Ordered, and not keyed by call ID: local models repeat IDs within a round.
+    /// Ordered, and not keyed by call ID, so that a repeated ID cannot drop a message.
     private var entries: [Entry] = []
 
     public init(assistantID: UUID) {

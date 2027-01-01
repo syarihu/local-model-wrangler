@@ -231,7 +231,7 @@ flowchart TD
 | | `MCPClient` | Model Context Protocol クライアント: `MCPClient` (Streamable HTTP / stdio 経由の JSON-RPC), `MCPStdioTransport`, `MCPOAuthService`, `LoopbackCallbackServer`, `ExternalMCPService`, `MCPRegistry` |
 | **Domain** | `ToolDomain` | ツール実行基盤: `BuiltinTool` プロトコル, `ToolEnvironment`, 各種ツール（`BuiltinFileTools`, `BuiltinGitTools`, `BuiltinGitHubTools`, `BuiltinCommandTools`, `BuiltinShellTools`, `BuiltinDatetimeTool`）, `MCPTool` |
 | | `IndexDomain` | コード索引・コンテキスト収集: `SemanticIndexService`（チャンキングと埋め込みベクトル検索）, `GlobalContextIndexService`（リポジトリ構造とルール収集）, `FSEventsWatcher`, `IndexJanitorService` |
-| | `ChatCore` | チャットターンロジック: `ToolCallPlanner`（未提示ツール排除・重複排除・並行/直列レーン分割）, `ToolRoundTracker`（キャンセル時に未完了のツール呼び出しを確定）, `RoundReadBudget`（同一ラウンド内の並行ファイル読み込みバイト数公平配分）, `ToolCallParser`, `SystemPromptBuilder`, `SessionTitleGenerator`, `SlashCommandParser` |
+| | `ChatCore` | チャットターンロジック: `ToolCallPlanner`（未提示ツール排除・重複排除・並行/直列レーン分割）, `ToolRoundTracker`（キャンセル時に未完了のツール呼び出しを確定）, `ToolCallAccumulator`（ストリーミングで届くツール呼び出しの断片を結合）, `ToolCallIDs`（ツール呼び出し ID をセッション内で一意化）, `RoundReadBudget`（同一ラウンド内の並行ファイル読み込みバイト数公平配分）, `ToolCallParser`, `SystemPromptBuilder`, `SessionTitleGenerator`, `SlashCommandParser` |
 | **Presentation** | `DesignSystem` | 再利用可能な SwiftUI/AppKit UI コンポーネント: `MarkdownText`, `MonospacedTextView`, `ChatZoom` |
 | | `AppState` | `@MainActor` 隔離された状態ストア: `ChatSessionStore`, `ChatSession`, `SettingsWindowState`, `ChatFontScaleService`, `ExplorationTargetService`, `AppSettingsService` |
 | **Executable** | `local-model-wrangler` | macOS メニューバーアプリ（`LocalModelWranglerApp.swift`）、チャット画面（`ChatView`）、承認パネル（`WriteApprovalService`）、ストリーミング推論（`ChatService.swift`） |

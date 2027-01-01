@@ -80,7 +80,8 @@ public enum ToolCallParser: Sendable {
             argsJSON = argsStr
         }
 
-        let id = (dict["id"] as? String) ?? "call_fallback_\(UUID().uuidString.prefix(8))"
+        // Left empty when missing: `ToolCallIDs` assigns one that is free in the session.
+        let id = (dict["id"] as? String) ?? ""
         return ToolInvocation(
             id: id,
             name: name,

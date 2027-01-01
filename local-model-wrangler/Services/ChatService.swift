@@ -774,6 +774,13 @@ class ChatService: ObservableObject {
         return msg
     }
 
+    private func usedToolCallIDs(sessionID: UUID) -> Set<String> {
+        let messages = session(id: sessionID)?.messages ?? []
+        return Set(messages.flatMap { message in
+            (message.toolCalls ?? []).map(\.id) + [message.toolCallID].compactMap { $0 }
+        })
+    }
+
     private func appendToolPlaceholder(sessionID: UUID, callID: String) -> UUID {
         let id = UUID()
         guard let session = session(id: sessionID) else { return id }
@@ -1361,6 +1368,8 @@ class ChatService: ObservableObject {
                 return
             }
 
+            // Must happen before the calls are stored: a stored ID never changes.
+            calls = ToolCallIDs.assigningUniqueIDs(to: calls, usedIDs: usedToolCallIDs(sessionID: sessionID))
             assistantMessage.toolCalls = calls
             ranAnyToolThisTurn = true
             await executeToolCalls(
@@ -1869,7 +1878,7 @@ class ChatService: ObservableObject {
         service: ChatService
     ) async -> StreamResult {
         var output = StreamResult()
-        var accumulating: [Int: ToolInvocation] = [:]
+        var accumulator = ToolCallAccumulator()
         var pendingText = ""
         var pendingTokens = 0
         var lastFlushAt = Date()
@@ -1926,17 +1935,12 @@ class ChatService: ObservableObject {
                 pendingTokens += 1
             case let .toolCallDelta(deltas):
                 for call in deltas {
-                    var existing = accumulating[call.index] ?? ToolInvocation(
-                        id: "",
-                        name: "",
-                        arguments: "",
-                        resultText: nil,
-                        isError: false
+                    accumulator.apply(
+                        index: call.index,
+                        id: call.id,
+                        name: call.function?.name,
+                        argumentsFragment: call.function?.arguments
                     )
-                    if let id = call.id { existing.id = id }
-                    if let name = call.function?.name { existing.name = name }
-                    if let args = call.function?.arguments { existing.arguments += args }
-                    accumulating[call.index] = existing
                 }
                 pendingTokens += 1
             case let .usage(prompt, completion, total):
@@ -1960,9 +1964,7 @@ class ChatService: ObservableObject {
             case let .error(message):
                 output.error = message
                 await flush(force: true)
-                output.toolCalls = accumulating.keys.sorted()
-                    .compactMap { accumulating[$0] }
-                    .filter { !$0.id.isEmpty && !$0.name.isEmpty }
+                output.toolCalls = accumulator.finishedCalls
                 return output
             }
 
@@ -1972,10 +1974,7 @@ class ChatService: ObservableObject {
         }
         await flush(force: true)
 
-        // Finalize tool calls in original index order
-        output.toolCalls = accumulating.keys.sorted()
-            .compactMap { accumulating[$0] }
-            .filter { !$0.id.isEmpty && !$0.name.isEmpty }
+        output.toolCalls = accumulator.finishedCalls
         return output
     }
 
