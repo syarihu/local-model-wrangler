@@ -377,7 +377,7 @@ struct ServerManagementView: View {
             llamaIsActive: llamaIsActive,
             proxyEnabled: processManager.useMLXProxy,
             sandboxEnabled: processManager.sandboxEnabled,
-            canChangeProcessSettings: processManager.status == .stopped
+            canChangeProcessSettings: processManager.canChangeSettings
         )
     }
 
@@ -1252,13 +1252,13 @@ private struct ServerEditSheet: View {
                 Text("slim").tag("slim")
                 Text("none").tag("none")
             }
-            .disabled(processManager.status != .stopped)
+            .disabled(!processManager.canChangeSettings)
 
             Toggle(L10n.serverRepoProxyVerboseLog, isOn: Binding(
                 get: { processManager.verboseProxy },
                 set: { processManager.setVerboseProxy($0) }
             ))
-            .disabled(processManager.status != .stopped)
+            .disabled(!processManager.canChangeSettings)
         }
     }
 

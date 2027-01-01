@@ -635,8 +635,8 @@ class AuxiliaryLLMService: ObservableObject {
     /// Returns the first port in the given range that can bind to TCP/127.0.0.1.
     /// Bind succeeds → immediately close to release → llama-server is expected to rebind
     /// right after. This probe-then-bind has a short race window, but it's plenty practical
-    /// under the single-user assumption of a local dev machine. Unlike `clearPort`-style
-    /// killing of other processes, it has zero side effects.
+    /// under the single-user assumption of a local dev machine. It has zero side effects
+    /// on other processes.
     private static func findFreePort(in range: ClosedRange<Int>, excluding: Set<Int> = []) -> Int? {
         for port in range where !excluding.contains(port) && isPortFree(port) {
             return port

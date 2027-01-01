@@ -197,6 +197,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             case .exitedImmediately: L10n.serverStartErrorExitedImmediately
             case let .healthcheckTimeout(seconds): L10n.serverStartErrorHealthcheckTimeout(seconds)
             case let .startFailed(detail): L10n.serverStartErrorStartFailed(detail)
+            case let .portInUse(holder):
+                if let name = holder.name, let pid = holder.pid {
+                    L10n.serverStartErrorPortInUse(holder.port, name: name, pid: pid)
+                } else {
+                    L10n.serverStartErrorPortInUseUnknown(holder.port)
+                }
             }
         }
 
