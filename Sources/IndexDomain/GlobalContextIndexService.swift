@@ -280,22 +280,43 @@ public final class GlobalContextIndexService: ObservableObject {
 
     /// Returns chunks relevant to the given query. Chunks below `threshold`
     /// aren't worth preassembling, so they're excluded. If `allowedTargetIDs`
-    /// is specified, restrict to global + those projects.
+    /// is specified, restrict to global + those projects. `isExcluded` drops
+    /// chunks before ranking, so that others take their place in `topK`.
     public func search(
         query: String,
         topK: Int = 5,
         threshold: Float = 0.5,
-        allowedTargetIDs: Set<UUID>? = nil
+        allowedTargetIDs: Set<UUID>? = nil,
+        excluding isExcluded: ((ContextChunk) -> Bool)? = nil
     ) async throws -> [GlobalContextResult] {
-        guard !chunks.isEmpty else { return [] }
+        let candidates = Self.candidates(chunks, allowedTargetIDs: allowedTargetIDs, excluding: isExcluded)
+        guard !candidates.isEmpty else { return [] }
         let queryVec = try await embed(query)
+        return Self.rank(candidates, queryVector: queryVec, topK: topK, threshold: threshold)
+    }
 
+    nonisolated static func candidates(
+        _ chunks: [ContextChunk],
+        allowedTargetIDs: Set<UUID>?,
+        excluding isExcluded: ((ContextChunk) -> Bool)?
+    ) -> [ContextChunk] {
+        chunks.filter { chunk in
+            if let allowed = allowedTargetIDs, case let .project(id) = chunk.scope, !allowed.contains(id) {
+                return false
+            }
+            return !(isExcluded?(chunk) ?? false)
+        }
+    }
+
+    nonisolated static func rank(
+        _ chunks: [ContextChunk],
+        queryVector: [Float],
+        topK: Int,
+        threshold: Float
+    ) -> [GlobalContextResult] {
         var scored: [(ContextChunk, Float)] = []
         for chunk in chunks {
-            if let allowed = allowedTargetIDs, case let .project(id) = chunk.scope, !allowed.contains(id) {
-                continue
-            }
-            let score = cosineSimilarity(queryVec, chunk.vector)
+            let score = cosineSimilarity(queryVector, chunk.vector)
             if score >= threshold {
                 scored.append((chunk, score))
             }
@@ -338,7 +359,7 @@ public final class GlobalContextIndexService: ObservableObject {
         return embeddingArr.map { Float($0) }
     }
 
-    private func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
+    private nonisolated static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
         guard a.count == b.count, !a.isEmpty else { return 0 }
         var dot: Float = 0
         var na: Float = 0

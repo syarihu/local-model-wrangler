@@ -9,7 +9,9 @@ public enum SystemPromptBuilder: Sendable {
         for targets: [ExplorationTarget],
         mode: SessionMode,
         date: Date = Date(),
-        gitAvailable: Bool = true
+        gitAvailable: Bool = true,
+        projectInstructions: String? = nil,
+        indexedTargetIDs: Set<UUID>? = nil
     ) -> String {
         var lines: [String] = []
 
@@ -22,12 +24,15 @@ public enum SystemPromptBuilder: Sendable {
         lines.append("")
 
         if !targets.isEmpty {
+            // nil means every target is indexed.
+            let indexed = targets.filter { indexedTargetIDs?.contains($0.id) ?? true }
+            let searchable = !indexed.isEmpty
             lines.append("You are a code exploration assistant. The user selected the following repositories to explore:")
             for target in targets {
                 lines.append("- \(target.name): \(target.path)")
             }
             lines.append("")
-            lines.append(capabilitySummary(for: mode, gitAvailable: gitAvailable))
+            lines.append(capabilitySummary(for: mode, gitAvailable: gitAvailable, semanticSearch: searchable))
             lines.append("")
             lines.append("IMPORTANT: Use ONLY the function tools provided to you via the function-calling API for this turn.")
             lines.append("Do NOT print tool names, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
@@ -48,16 +53,21 @@ public enum SystemPromptBuilder: Sendable {
             lines.append("TOOL SELECTION RULES (follow strictly to save tool rounds and tokens):")
             lines.append(
                 "1. CONCEPTUAL queries (\"auth flow\", \"where errors are logged\", "
-                    + "\"ログ出してる場所\", \"how does X work\") → call `semantic_search` FIRST. "
-                    + "It returns ranked snippets in one shot, often eliminating follow-up reads."
+                    + "\"ログ出してる場所\", \"how does X work\") → "
+                    + (searchable
+                        ? "call `semantic_search` FIRST. "
+                            + "It returns ranked snippets in one shot, often eliminating follow-up reads."
+                        : "start with `grep` or `search_files` using likely keywords or identifiers, "
+                            + "then read only the matching parts.")
             )
             lines.append(
                 "2. EXACT-IDENTIFIER queries (known function name, error message, type name) "
                     + "→ use `grep` for the literal string."
             )
             lines.append(
-                "3. `read_file` is a LAST RESORT — first narrow the target with `semantic_search` "
-                    + "or `grep`. Reading large files blindly burns context."
+                "3. `read_file` is a LAST RESORT — first narrow the target with "
+                    + (searchable ? "`semantic_search` or `grep`" : "`grep` or `search_files`")
+                    + ". Reading large files blindly burns context."
             )
             lines.append(
                 "3a. When you do call `read_file`, prefer `offset` (1-indexed start line) and "
@@ -65,10 +75,24 @@ public enum SystemPromptBuilder: Sendable {
                     + "file in full from multiple rounds is the single biggest source of prompt "
                     + "bloat in long sessions."
             )
-            lines.append(
-                "4. If `semantic_search` is not in your available tools (embedding server off "
-                    + "or index empty), fall back to `grep` for both case 1 and case 2."
-            )
+            if searchable {
+                lines.append(
+                    "4. If `semantic_search` is not in your available tools (embedding server off "
+                        + "or index empty), fall back to `grep` for both case 1 and case 2."
+                )
+                if indexed.count < targets.count {
+                    let names = indexed.map(\.name).joined(separator: ", ")
+                    lines.append("`semantic_search` covers only these targets: \(names). Use `grep` for the others.")
+                }
+            } else {
+                lines.append("`semantic_search` is not available in this session, even if a tool description mentions it.")
+            }
+        }
+
+        if let projectInstructions {
+            lines.append("")
+            lines.append(projectInstructions)
+            lines.append("")
         }
 
         // Reply in whatever language the user writes in, instead of a fixed
@@ -96,12 +120,16 @@ public enum SystemPromptBuilder: Sendable {
     /// Mode-linked capability description. Aligns the wording with the effective
     /// set passed in `tools[]` to suppress the local LLM hallucinating
     /// unadvertised tool names.
-    public static func capabilitySummary(for mode: SessionMode, gitAvailable: Bool = true) -> String {
+    public static func capabilitySummary(
+        for mode: SessionMode,
+        gitAvailable: Bool = true,
+        semanticSearch: Bool = true
+    ) -> String {
         switch mode {
         case .explore:
             return "Available capabilities: file exploration "
                 + "(list_directory, read_file, search_files, search_files_regex, grep), "
-                + "semantic_search (when indexed), "
+                + (semanticSearch ? "semantic_search (when indexed), " : "")
                 + (gitAvailable ? "local git inspection (git), " : "")
                 + "GitHub via the gh CLI (gh), and live web lookups via web_search "
                 + "(Gemini-grounded Google Search; rate-limited per session — use sparingly) "

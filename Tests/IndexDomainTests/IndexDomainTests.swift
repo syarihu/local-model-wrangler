@@ -35,6 +35,37 @@ struct IndexDomainTests {
         #expect(!eventsReceived.value)
     }
 
+    // MARK: - GlobalContextIndexService Tests
+
+    @Test("Excluded chunks make room for others and global chunks stay")
+    func globalContextExclusion() {
+        func chunk(_ scope: ContextScope, _ label: String, score: Float) -> ContextChunk {
+            ContextChunk(
+                id: UUID(),
+                scope: scope,
+                sourceLabel: label,
+                sourcePath: "/" + label,
+                startLine: 1,
+                endLine: 30,
+                content: label,
+                vector: [score, (1 - score * score).squareRoot()]
+            )
+        }
+        let target = UUID()
+        let chunks = [
+            chunk(.project(target), "shown", score: 0.99),
+            chunk(.project(target), "rest", score: 0.8),
+            chunk(.global, "global", score: 0.9),
+            chunk(.project(UUID()), "elsewhere", score: 1)
+        ]
+
+        let candidates = GlobalContextIndexService.candidates(chunks, allowedTargetIDs: [target]) {
+            $0.sourceLabel == "shown"
+        }
+        let results = GlobalContextIndexService.rank(candidates, queryVector: [1, 0], topK: 2, threshold: 0.5)
+        #expect(results.map(\.sourceLabel) == ["global", "rest"])
+    }
+
     // MARK: - SemanticIndexService Tests
 
     @Test("SemanticIndexService extension and directory filters")

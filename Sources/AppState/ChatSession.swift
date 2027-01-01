@@ -139,6 +139,8 @@ public final class ChatSession: ObservableObject, Identifiable {
     @Published public var folderTarget: ExplorationTarget?
     /// Not part of the model: a grant only means something to the live session.
     public var folderGrant: FolderGrant?
+    /// Fixed on the first turn. Runtime only, like `folderGrant`.
+    public var promptSnapshot: PromptSnapshot?
     public let turnState: ChatTurnState
 
     public init(
