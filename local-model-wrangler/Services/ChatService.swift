@@ -59,8 +59,20 @@ class ChatService: ObservableObject {
     /// (`awaitingFirstByteSince` / `currentTurnStartedAt` / `lastTurnElapsed`)
     /// or `isStreaming`. A new UUID is assigned at the start of each turn, and
     /// cleanup-style writes only run "when they match my turn". On cancellation
-    /// it is set to `nil` to invalidate the old turn's defer.
-    private var activeTurnID: UUID?
+    /// `activeTurn` is set to `nil` to invalidate the old turn's defer.
+    private var activeTurn: ActiveTurn?
+    private var activeTurnID: UUID? {
+        activeTurn?.id
+    }
+
+    /// What cancellation has to clean up before it can return.
+    private struct ActiveTurn {
+        let id: UUID
+        let sessionID: UUID
+        var retryNudgeID: UUID?
+        var toolRound: ToolRoundTracker?
+    }
+
     /// Issued tool-call signature → result text, within a turn. A per-turn dedup
     /// table to suppress the behavior of repeating the same call over and over
     /// and melting the context. Local LLMs cheerfully retry failed or
@@ -173,23 +185,74 @@ class ChatService: ObservableObject {
         return targets
     }
 
-    /// `sessionID` is only used to release a pending approval; it defaults to
-    /// the app UI's current selection. The CLI bridge passes its own session
-    /// (and only calls this while its own turn is the one streaming).
+    /// Closes the in-flight turn synchronously: by the time this returns, every
+    /// unfinished tool message has its final content and the retry nudge is
+    /// gone, so a following turn can send the history and it stays unchanged.
+    /// `sessionID` only releases a pending approval in addition to the turn's
+    /// own session; it defaults to the app UI's current selection. The CLI
+    /// bridge passes its own session (and only calls this while its own turn is
+    /// the one streaming).
     func cancelStreaming(sessionID: UUID? = nil) {
         streamTask?.cancel()
         streamTask = nil
+        let turn = activeTurn
+        if let turn {
+            closeCancelledTurn(turn)
+        }
         // If a new turn starts while the old one is still running asynchronously,
         // the old defer's cleanup could overwrite the new turn's state. Set
-        // activeTurnID to nil so the old turn's in-defer guard
+        // activeTurn to nil so the old turn's in-defer guard
         // (`activeTurnID == turnID`) fails.
-        activeTurnID = nil
+        activeTurn = nil
         isStreaming = false
         // If a mutating tool was running, a Task suspended on the approval panel
         // is left behind, so release it as a denial (Task.cancel should fire
         // onCancel, but do it explicitly to be safe).
-        if let sid = sessionID ?? currentSessionID {
+        if let sid = turn?.sessionID {
             WriteApprovalService.shared.cancelPending(sessionID: sid)
+        }
+        if let sid = sessionID ?? currentSessionID, sid != turn?.sessionID {
+            WriteApprovalService.shared.cancelPending(sessionID: sid)
+        }
+    }
+
+    private func closeCancelledTurn(_ turn: ActiveTurn) {
+        if var round = turn.toolRound {
+            let closings = round.closeOpenCalls()
+            for closing in closings {
+                updateToolMessage(
+                    sessionID: turn.sessionID,
+                    messageID: closing.messageID,
+                    content: closing.outcome.text
+                )
+            }
+            let assistant = session(id: turn.sessionID)?.messages.first { $0.id == round.assistantID }
+            if let assistant, let calls = assistant.toolCalls {
+                assistant.toolCalls = ToolRoundTracker.settling(calls, with: closings)
+            }
+        }
+        if let nudgeID = turn.retryNudgeID {
+            removeMessage(sessionID: turn.sessionID, messageID: nudgeID)
+        }
+        if let session = session(id: turn.sessionID) {
+            session.turnState.awaitingFirstByteSince = nil
+            session.turnState.currentTurnStartedAt = nil
+        }
+    }
+
+    /// The only way turn code changes `activeTurn`: a cancelled turn that is
+    /// still running must not touch the next turn's state.
+    private func updateActiveTurn(_ turnID: UUID, _ body: (inout ActiveTurn) -> Void) {
+        guard activeTurn?.id == turnID, var turn = activeTurn else { return }
+        body(&turn)
+        activeTurn = turn
+    }
+
+    private func removeRetryNudge(turnID: UUID) {
+        updateActiveTurn(turnID) { turn in
+            guard let nudgeID = turn.retryNudgeID else { return }
+            removeMessage(sessionID: turn.sessionID, messageID: nudgeID)
+            turn.retryNudgeID = nil
         }
     }
 
@@ -273,7 +336,7 @@ class ChatService: ObservableObject {
     @discardableResult
     private func startTurn(sessionID: UUID) -> UUID {
         let turnID = UUID()
-        activeTurnID = turnID
+        activeTurn = ActiveTurn(id: turnID, sessionID: sessionID)
         toolCallHistory[turnID] = [:]
         guard let session = session(id: sessionID) else { return turnID }
         session.turnState.currentTurnStartedAt = Date()
@@ -292,12 +355,14 @@ class ChatService: ObservableObject {
         // conversation.
         toolCallHistory.removeValue(forKey: turnID)
         guard activeTurnID == turnID else { return }
+        // Fallback so the retry nudge isn't carried over to the next turn.
+        removeRetryNudge(turnID: turnID)
         guard let session = session(id: sessionID) else { return }
         if let startedAt = session.turnState.currentTurnStartedAt {
             session.turnState.lastTurnElapsed = Date().timeIntervalSince(startedAt)
         }
         session.turnState.currentTurnStartedAt = nil
-        activeTurnID = nil
+        activeTurn = nil
     }
 
     private func failConversation(sessionID: UUID, content: String) {
@@ -664,8 +729,8 @@ class ChatService: ObservableObject {
     /// tool result). This way, in the payload from
     /// `buildPayloadMessages(messages: ...dropLast())` that drops the next
     /// assistant placeholder, the nudge remains as the last element and acts as a
-    /// strong recency instruction. Always removed in the turn-end defer (same
-    /// lifetime management as preassembly).
+    /// strong recency instruction. Removed right after the retry round, or at
+    /// the latest when the turn ends or is cancelled.
     ///
     /// The stored role stays `.system` (the UI auto-hides it in messagesArea),
     /// but `transportRoleOverride = .user` is attached so it's sent with the user
@@ -916,17 +981,6 @@ class ChatService: ObservableObject {
         modelName: String,
         targets: [ExplorationTarget]
     ) async {
-        // Guard against the early-cancel race: if `cancelStreaming()` is called
-        // right after send() set `isStreaming = true` + spawned the Task but
-        // before the Task starts running, `activeTurnID` is set to nil and
-        // `isStreaming` falls to false. Coming here as-is would re-light the
-        // state, but the defer's `activeTurnID == turnID` guard can't reset
-        // `isStreaming = false` and it sticks. Early-return to leave without
-        // touching state.
-        guard activeTurnID == turnID else { return }
-        isStreaming = true
-        lastError = nil
-        setPendingContinuation(sessionID: sessionID, value: false)
         let turnStart = Date()
         let configuredMaxToolRounds = maxToolRounds
         var rounds = 0
@@ -946,9 +1000,6 @@ class ChatService: ObservableObject {
         // that, fall to the normal empty_response path (infinite-loop
         // prevention).
         var emptyResponseRetries = 0
-        // The nudge system message ID for empty_response retry. Always removed in
-        // the turn-end defer so it doesn't pollute history.
-        var emptyResponseNudgeID: UUID?
         // Per-turn event log for auto-retry. The source for firing, recovery
         // projection, and JSONL output. Held as an array to leave room for a
         // future increase of the retry limit (currently max 1).
@@ -966,11 +1017,6 @@ class ChatService: ObservableObject {
                 isStreaming = false
             }
             finishTurn(sessionID: sessionID, turnID: turnID)
-            // Always remove the empty_response retry nudge at the end so it isn't
-            // carried over to the next turn.
-            if let id = emptyResponseNudgeID {
-                removeMessage(sessionID: sessionID, messageID: id)
-            }
             // Determine any unresolved auto-retry event from exitReason and drop
             // it to JSONL. recoveryMetadata was already attached to the assistant
             // at projection time (placeholder creation), but the outcome was nil
@@ -1044,6 +1090,18 @@ class ChatService: ObservableObject {
                 generateSessionTitleIfNeeded(sessionID: sessionID)
             }
         }
+
+        // Guard against the early-cancel race: if `cancelStreaming()` is called
+        // right after send() set `isStreaming = true` + spawned the Task but
+        // before the Task starts running, `activeTurnID` is set to nil and
+        // `isStreaming` falls to false. Coming here as-is would re-light the
+        // state, but the defer's `activeTurnID == turnID` guard can't reset
+        // `isStreaming = false` and it sticks. Early-return without touching
+        // that state; it comes after the defer so the turn is still summarized.
+        guard activeTurnID == turnID else { return }
+        isStreaming = true
+        lastError = nil
+        setPendingContinuation(sessionID: sessionID, value: false)
 
         // Before the preassembly, which skips what the snapshot already shows.
         guard let snapshot = await promptSnapshot(sessionID: sessionID, turnID: turnID, targets: targets) else {
@@ -1160,7 +1218,7 @@ class ChatService: ObservableObject {
             // With defer removal alone, if the retry round chose a tool call the
             // nudge would linger throughout the turn and become a permanent
             // instruction.
-            let nudgeWasPresent = emptyResponseNudgeID != nil
+            let nudgeWasPresent = activeTurnID == turnID && activeTurn?.retryNudgeID != nil
 
             // preassembly is already inserted into session.messages as a
             // turn-scoped system message, so it's not passed to streamOnce
@@ -1188,9 +1246,8 @@ class ChatService: ObservableObject {
             // The nudge rode in the payload and has finished its role of
             // correcting this round's output. Don't let it linger into
             // subsequent rounds.
-            if nudgeWasPresent, let id = emptyResponseNudgeID {
-                removeMessage(sessionID: sessionID, messageID: id)
-                emptyResponseNudgeID = nil
+            if nudgeWasPresent {
+                removeRetryNudge(turnID: turnID)
             }
 
             // If a retry is pending and this round "produced something" (=
@@ -1287,8 +1344,10 @@ class ChatService: ObservableObject {
                     removeMessage(sessionID: sessionID, messageID: assistantID)
                     // Insert the nudge only once. It's removed immediately after
                     // the next round's streamOnce.
-                    if emptyResponseNudgeID == nil {
-                        emptyResponseNudgeID = appendEmptyResponseNudge(sessionID: sessionID)
+                    updateActiveTurn(turnID) { turn in
+                        if turn.retryNudgeID == nil {
+                            turn.retryNudgeID = appendEmptyResponseNudge(sessionID: sessionID)
+                        }
                     }
                     continue
                 }
@@ -1998,6 +2057,54 @@ class ChatService: ObservableObject {
         }
     }
 
+    /// Appends one placeholder per call, settles the suppressed ones, and hands
+    /// the round to `activeTurn` so a cancel can settle the rest. Returns the
+    /// placeholder message ID by call ID.
+    private func openToolRound(
+        sessionID: UUID,
+        turnID: UUID,
+        assistantID: UUID,
+        calls: [ToolInvocation],
+        suppressed: [SuppressedCall]
+    ) -> [String: UUID] {
+        // Append placeholders sequentially so the visual order matches the call order.
+        var placeholders: [String: UUID] = [:]
+        var round = ToolRoundTracker(assistantID: assistantID)
+        for call in calls {
+            let messageID = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
+            placeholders[call.id] = messageID
+            round.register(callID: call.id, messageID: messageID)
+        }
+
+        // Resolve suppressed (unadvertised or duplicate) outcomes immediately (no actual tool work).
+        for entry in suppressed {
+            if let mid = placeholders[entry.outcome.callID] {
+                updateToolMessage(sessionID: sessionID, messageID: mid, content: entry.outcome.text)
+                attachToolResult(
+                    sessionID: sessionID,
+                    assistantID: assistantID,
+                    callID: entry.outcome.callID,
+                    result: entry.outcome.text,
+                    isError: true
+                )
+                round.markClosed(callID: entry.outcome.callID)
+            }
+            AgentMetricsLogger.shared.logToolCall(
+                turnID: turnID,
+                toolName: entry.call.name,
+                inputBytes: entry.reason == "tool_not_advertised" ? entry.call.arguments.utf8.count : 0,
+                outputBytes: entry.outcome.text.count,
+                durationMs: 0,
+                truncated: false,
+                isError: true,
+                suppressedReason: entry.reason
+            )
+        }
+
+        updateActiveTurn(turnID) { $0.toolRound = round }
+        return placeholders
+    }
+
     private func executeToolCalls(
         sessionID: UUID,
         turnID: UUID,
@@ -2043,35 +2150,13 @@ class ChatService: ObservableObject {
         let parallelCalls = plan.parallelCalls
         let serialCalls = plan.serialCalls
 
-        // Append placeholders sequentially so the visual order matches the call order.
-        var placeholders: [String: UUID] = [:]
-        for call in calls {
-            placeholders[call.id] = appendToolPlaceholder(sessionID: sessionID, callID: call.id)
-        }
-
-        // Resolve suppressed (unadvertised or duplicate) outcomes immediately (no actual tool work).
-        for entry in plan.suppressedOutcomes {
-            if let mid = placeholders[entry.outcome.callID] {
-                updateToolMessage(sessionID: sessionID, messageID: mid, content: entry.outcome.text)
-                attachToolResult(
-                    sessionID: sessionID,
-                    assistantID: assistantID,
-                    callID: entry.outcome.callID,
-                    result: entry.outcome.text,
-                    isError: true
-                )
-            }
-            AgentMetricsLogger.shared.logToolCall(
-                turnID: turnID,
-                toolName: entry.call.name,
-                inputBytes: entry.reason == "tool_not_advertised" ? entry.call.arguments.utf8.count : 0,
-                outputBytes: entry.outcome.text.count,
-                durationMs: 0,
-                truncated: false,
-                isError: true,
-                suppressedReason: entry.reason
-            )
-        }
+        let placeholders = openToolRound(
+            sessionID: sessionID,
+            turnID: turnID,
+            assistantID: assistantID,
+            calls: calls,
+            suppressed: plan.suppressedOutcomes
+        )
 
         let runOne: @Sendable (ToolInvocation) async -> ToolOutcome = { call in
             let argsData = call.arguments.data(using: .utf8) ?? Data()
@@ -2118,6 +2203,12 @@ class ChatService: ObservableObject {
                 args["_session_id"] = sessionID.uuidString
             }
 
+            // Checked last, since decoding a large argument takes time. The turn is
+            // gone, so this outcome is dropped; just don't run the tool.
+            if Task.isCancelled {
+                return ToolOutcome(callID: call.id, text: ToolRoundTracker.notStartedText, isError: true)
+            }
+
             // Builtin tools self-log via AgentMetricsLogger (consumes
             // `_turn_id`); MCP tools are logged here after the call.
             if BuiltinToolProvider.handles(call.name) {
@@ -2143,7 +2234,10 @@ class ChatService: ObservableObject {
                 return ToolOutcome(callID: call.id, text: err, isError: true)
             }
             do {
-                let result = try await client.callTool(name: call.name, arguments: args)
+                guard let result = try await Self.callUnlessCancelled(client, name: call.name, arguments: args) else {
+                    // Never sent, so there is no tool call to log.
+                    return ToolOutcome(callID: call.id, text: ToolRoundTracker.notStartedText, isError: true)
+                }
                 await AgentMetricsLogger.shared.logToolCall(
                     turnID: turnID,
                     toolName: call.name,
@@ -2170,6 +2264,8 @@ class ChatService: ObservableObject {
         }
 
         let applyOutcome: (ToolOutcome) -> Void = { outcome in
+            // A late result must not change messages the next turn may have sent.
+            guard self.activeTurnID == turnID else { return }
             let toolName = nameByCallID[outcome.callID]
             let isMutating = toolName.map(Self.mutatingToolNames.contains) ?? false
             let didMutateState = Self.didMutateState(
@@ -2218,6 +2314,7 @@ class ChatService: ObservableObject {
                 result: outcome.text,
                 isError: outcome.isError
             )
+            self.updateActiveTurn(turnID) { $0.toolRound?.markClosed(callID: outcome.callID) }
         }
 
         // Parallel lane: builtins run synchronously off the MainActor (closure
@@ -2231,6 +2328,7 @@ class ChatService: ObservableObject {
             var readBuffer: [ToolOutcome] = []
             await withTaskGroup(of: ToolOutcome.self) { group in
                 for call in parallelCalls {
+                    updateActiveTurn(turnID) { $0.toolRound?.markStarted(callID: call.id) }
                     group.addTask { await runOne(call) }
                 }
                 for await outcome in group {
@@ -2263,11 +2361,28 @@ class ChatService: ObservableObject {
         // mutating tools and approval-required-but-non-mutating tools
         // (e.g. `web_fetch`).
         for call in serialCalls {
+            guard activeTurnID == turnID else { break }
+            updateActiveTurn(turnID) { $0.toolRound?.markStarted(callID: call.id) }
             let outcome = await runOne(call)
             applyOutcome(outcome)
         }
 
         toolCallHistory[turnID] = historyForTurn
+        // These messages are about to be sent; a later cancel must not touch them.
+        updateActiveTurn(turnID) { $0.toolRound = nil }
+    }
+
+    /// nil when the turn was cancelled before the call could be sent. The check
+    /// is on the MainActor, like the registry and `cancelStreaming()`, so no
+    /// cancel can slip in between the two.
+    @MainActor
+    private static func callUnlessCancelled(
+        _ client: MCPRegistry,
+        name: String,
+        arguments: [String: Any]
+    ) async throws -> String? {
+        guard !Task.isCancelled else { return nil }
+        return try await client.callTool(name: name, arguments: arguments)
     }
 
     /// Set of tool names targeted by `dedup history invalidation` (= those with

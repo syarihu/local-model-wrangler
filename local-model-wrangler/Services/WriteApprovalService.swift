@@ -99,6 +99,9 @@ final class WriteApprovalService: ObservableObject {
         detail: String,
         resolvedCommand: String
     ) async -> ApprovalResult {
+        // A cancelled turn can get here after the next one has put up its own
+        // request, and replacing `pending` would leave that one unanswerable.
+        guard !Task.isCancelled else { return .denied(message: nil) }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<ApprovalResult, Never>) in
