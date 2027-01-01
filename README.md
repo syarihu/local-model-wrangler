@@ -68,11 +68,12 @@ External MCP servers can be registered alongside the builtin tools as long as na
 
 ## Command-line client (`lmw`)
 
-The build also produces `lmw`, a thin terminal client for the app (Docker Desktop model: the Mac app owns the LLM server, agent loop, tools, and approval; `lmw` just drives it over a Unix domain socket at `~/.local-model-wrangler/cli.sock`). The app must be running. If the current directory is registered as an exploration target, that repo becomes the session's target.
+The build also produces `lmw`, a thin terminal client for the app (Docker Desktop model: the Mac app owns the LLM server, agent loop, tools, and approval; `lmw` just drives it over a Unix domain socket at `~/.local-model-wrangler/cli.sock`). The app must be running. If the current directory is registered as an exploration target, that repo becomes the session's target. Otherwise see [Unregistered folders](#unregistered-folders).
 
 ```bash
 lmw                                  # interactive chat in the terminal (Claude Code-style UI)
 lmw --mode explore|edit|command|auto_command
+lmw --trust                          # trust the current folder without being asked
 lmw -p "..."                         # one-shot: send one prompt, wait for the turn, print, exit (for benches / scripts)
 lmw -p "..." --timeout 120           # cancel and fail if the turn exceeds N seconds
 lmw --prompt-file prompt.txt         # read the one-shot prompt from a UTF-8 file
@@ -91,6 +92,18 @@ One-shot options (enabled by `-p`/`--prompt`, `--prompt-file`, or `--stdin`):
 - `--timeout SECS`: cancel and exit with failure if the turn exceeds `SECS`.
 
 `lmw run` points the external agent's endpoint at the app-managed local server; for Claude Code the Anthropic-compatible proxy auto-starts as needed (no model reload). One-shot mode auto-denies approval requests. In-session commands are listed by `/help`.
+
+### Unregistered folders
+
+In a directory that is not inside a registered exploration target, `lmw` can work in that folder for the session without adding it to the registered list. The folder is the git root, or the current directory outside a git repository. A git worktree counts as its own folder, and a new worktree of a registered repository is picked up as a registered target.
+
+The first run asks whether to trust the folder and remembers the answer in `config/trusted_folders.yaml`. Trusting a folder also covers its subfolders. If you decline, the session is a plain chat; run `lmw --trust` there to change the answer. The home directory, its parents and `/` are never used as a folder.
+
+One-shot and piped runs cannot ask. In a folder that is not trusted yet they are limited to `explore` mode, `git` is not available, `gh` only runs without `cwd`, and `--mode edit` or above fails. `--trust` lifts this for that run without saving anything.
+
+The folder is decided when the session starts and does not change afterwards. The app window uses it for that session only while the folder is trusted. `semantic_search` and project slash commands are not available for a folder that is not registered.
+
+The file tools (`read_file`, `list_directory`, `search_files`, `search_files_regex`, `grep`), the `cwd` of `git` and `gh`, and the write and command tools are limited to the session's targets, including paths that go through symlinks.
 
 ## Requirements
 
@@ -133,6 +146,7 @@ Everything lives under `~/.local-model-wrangler/`:
 | `config/models.yaml` | Model definitions (GGUF path, hfRepo, samplers, etc.) |
 | `config/repos.yaml` | Repository + MCP server definitions |
 | `config/exploration_targets.yaml` | Target repositories for chat exploration |
+| `config/trusted_folders.yaml` | Your trust answers for unregistered folders (editable by hand) |
 | `repos/<id>/` | Cloned repositories |
 | `models/` | Local GGUF model storage (recommended) |
 

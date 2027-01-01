@@ -24,6 +24,7 @@ var oneShotTimeoutSeconds: Int?
 var outputFormat: OutputFormat = .pretty
 var maxContinuations = 0
 var waitTimeoutSeconds = 0
+var trustFolder = false
 
 var iterator = arguments.makeIterator()
 while let arg = iterator.next() {
@@ -48,6 +49,8 @@ while let arg = iterator.next() {
         promptFilePath = value
     case "--stdin":
         readPromptFromStdin = true
+    case "--trust":
+        trustFolder = true
     case "--format":
         guard let value = iterator.next(), let parsed = OutputFormat(rawValue: value) else {
             fputs("--format requires a value (pretty|plain|json)\n", stderr)
@@ -80,12 +83,20 @@ while let arg = iterator.next() {
         usage: lmw [--mode explore|edit|command|auto_command]
                    [--prompt "..." | --prompt-file PATH] [--stdin]
                    [--format pretty|plain|json] [--max-continuations N]
-                   [--wait-timeout SECS] [--timeout SECS]
+                   [--wait-timeout SECS] [--timeout SECS] [--trust]
                lmw run <claude|codex> [-- agent-args...]
 
         Connects to the local-model-wrangler Mac app and chats from the terminal.
         The app has to be running. If the current directory is a registered
         exploration target, that repository becomes the session's target.
+        Otherwise the git root (or the current directory outside a repository) is
+        used for that session once you trust it; lmw asks on the first run and
+        remembers the answer. The home directory and above are never used.
+
+        --trust  Trusts the current folder without asking. With a terminal the
+        answer is remembered; in one-shot or piped runs it holds for that run.
+        Without it those runs never ask: they are limited to explore mode, with
+        git off, and --mode edit or above is refused.
 
         run subcommand: launches Claude Code / Codex pointed at the local server the
         app manages (in the spirit of `ollama run`). While the server is up, the
@@ -192,6 +203,9 @@ let repl = Repl(
     client: client,
     ui: ui,
     initialMode: requestedMode,
+    trust: ui.interactive
+        ? (trustFolder ? "allow" : "ask")
+        : (trustFolder ? "allow_once" : "explore_only"),
     outputFormat: outputFormat,
     maxContinuations: maxContinuations,
     waitTimeoutSeconds: waitTimeoutSeconds
@@ -206,6 +220,21 @@ sigintSource.setEventHandler {
 
 sigintSource.resume()
 
+@MainActor
+func consumeInput() -> Task<Void, Never> {
+    Task {
+        for await line in ui.lines {
+            await repl.handleInput(line)
+            if await repl.quitting {
+                break
+            }
+        }
+        // stdin EOF (Ctrl+D) — leave cleanly.
+        await repl.markQuitting()
+        await client.send(.bye)
+    }
+}
+
 /// Top-level storage is MainActor-isolated and can't host a mutating async
 /// iterator, so the loop body lives in a function with local state.
 @MainActor
@@ -217,8 +246,19 @@ func runREPL() async -> Int32 {
     // Drain handshake events (hello_ok → session_started) before consuming any
     // stdin, so piped input can't race ahead of session creation.
     var eventIterator = client.events.makeAsyncIterator()
+
+    // `ui.lines` gets one consumer. At a terminal it runs from the start, so a
+    // line typed before the trust question appears goes back to the input box
+    // instead of being taken as the answer.
+    var inputTask = ui.interactive ? consumeInput() : nil
+
     while await !repl.hasSession {
         guard let event = await eventIterator.next() else {
+            // Quitting at the trust question closes the connection too.
+            if await repl.quitting {
+                ui.shutdown()
+                return 0
+            }
             if isOneShot {
                 await repl.finalizeOneShotOutput(connectionEnded: true)
             }
@@ -232,12 +272,10 @@ func runREPL() async -> Int32 {
                 await repl.finalizeOneShotOutput()
             }
             ui.shutdown()
-            return 1
+            return await repl.rejected ? 1 : 0
         }
-        // A pre-session non-fatal error (e.g. a rejected `--mode`) sets the
-        // one-shot outcome to failed without ever starting a session. Bail here
-        // instead of looping forever waiting for a session_started that the
-        // server is never going to send.
+        // The app can close the session before it started; no session_started
+        // is coming then.
         if isOneShot, await repl.settled {
             await repl.finalizeOneShotOutput()
             await client.send(.bye)
@@ -299,16 +337,8 @@ func runREPL() async -> Int32 {
         return await repl.oneShotSucceeded ? 0 : 1
     }
 
-    let inputTask = Task {
-        for await line in ui.lines {
-            await repl.handleInput(line)
-            if await repl.quitting {
-                break
-            }
-        }
-        // stdin EOF (Ctrl+D) — leave cleanly.
-        await repl.markQuitting()
-        await client.send(.bye)
+    if inputTask == nil {
+        inputTask = consumeInput()
     }
 
     while let event = await eventIterator.next() {
@@ -318,12 +348,12 @@ func runREPL() async -> Int32 {
         }
     }
 
-    inputTask.cancel()
+    inputTask?.cancel()
     client.close()
     ui.shutdown()
 
     if await repl.quitting {
-        return 0
+        return await repl.rejected ? 1 : 0
     }
     fputs("\nThe connection ended (the app may have quit)\n", stderr)
     return 1

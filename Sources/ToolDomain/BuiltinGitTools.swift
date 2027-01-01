@@ -165,15 +165,16 @@ public enum BuiltinGitTools: BuiltinTool {
         if let scopeError = await ToolHelpers.ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
+        let environment = ToolHelpers.gitEnvironment(cwd: cwdURL.path, arguments: arguments)
 
         if !paths.isEmpty {
-            let stageResult = await ToolHelpers.runGit(args: ["add", "--"] + paths, cwd: cwdURL.path)
+            let stageResult = await ToolHelpers.runGit(args: ["add", "--"] + paths, cwd: cwdURL.path, environment: environment)
             if stageResult.exitCode != 0 {
                 return "Error: git add failed (exit \(stageResult.exitCode))\n\(stageResult.output)"
             }
         }
 
-        let diffResult = await ToolHelpers.runGit(args: ["diff", "--cached", "--stat"], cwd: cwdURL.path)
+        let diffResult = await ToolHelpers.runGit(args: ["diff", "--cached", "--stat"], cwd: cwdURL.path, environment: environment)
         let stagedSummary = diffResult.output.trimmingCharacters(in: .whitespacesAndNewlines)
         if stagedSummary.isEmpty {
             return "Error: no staged changes to commit. Pass `paths` or stage files first."
@@ -210,7 +211,7 @@ public enum BuiltinGitTools: BuiltinTool {
             )
         }
 
-        let commitResult = await ToolHelpers.runGit(args: ["commit", "-m", message], cwd: cwdURL.path)
+        let commitResult = await ToolHelpers.runGit(args: ["commit", "-m", message], cwd: cwdURL.path, environment: environment)
         if commitResult.exitCode != 0 {
             return "Error: git commit failed (exit \(commitResult.exitCode))\n\(commitResult.output)"
         }
@@ -241,13 +242,14 @@ public enum BuiltinGitTools: BuiltinTool {
         if let scopeError = await ToolHelpers.ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
+        let environment = ToolHelpers.gitEnvironment(cwd: cwdURL.path, arguments: arguments)
         guard let ctx = ToolHelpers.approvalContext(arguments: arguments) else {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
 
         let resolvedBase: String
         if base.isEmpty {
-            let head = await ToolHelpers.runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
+            let head = await ToolHelpers.runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path, environment: environment)
             resolvedBase = head.exitCode == 0
                 ? head.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 : "HEAD"
@@ -286,7 +288,7 @@ public enum BuiltinGitTools: BuiltinTool {
             )
         }
 
-        let result = await ToolHelpers.runGit(args: gitArgs, cwd: cwdURL.path)
+        let result = await ToolHelpers.runGit(args: gitArgs, cwd: cwdURL.path, environment: environment)
         if result.exitCode != 0 {
             return "Error: git checkout -b failed (exit \(result.exitCode))\n\(result.output)"
         }
@@ -307,6 +309,7 @@ public enum BuiltinGitTools: BuiltinTool {
         if let scopeError = await ToolHelpers.ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
+        let environment = ToolHelpers.gitEnvironment(cwd: cwdURL.path, arguments: arguments)
         guard let ctx = ToolHelpers.approvalContext(arguments: arguments) else {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
@@ -316,7 +319,7 @@ public enum BuiltinGitTools: BuiltinTool {
            !explicit.isEmpty {
             resolvedBranch = explicit
         } else {
-            let head = await ToolHelpers.runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
+            let head = await ToolHelpers.runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path, environment: environment)
             if head.exitCode != 0 {
                 return "Error: failed to resolve current branch (exit \(head.exitCode))\n\(head.output)"
             }
@@ -369,7 +372,7 @@ public enum BuiltinGitTools: BuiltinTool {
             )
         }
 
-        let result = await ToolHelpers.runGit(args: gitArgs, cwd: cwdURL.path)
+        let result = await ToolHelpers.runGit(args: gitArgs, cwd: cwdURL.path, environment: environment)
         if result.exitCode != 0 {
             return "Error: git push failed (exit \(result.exitCode))\n\(result.output)"
         }

@@ -16,6 +16,9 @@ public struct ChatSession: Identifiable, Sendable, Equatable, Codable {
     public var messages: [ChatMessage]
     public var targetIDs: [UUID]
     public var mode: SessionMode
+    /// An unregistered folder this session works in. Kept apart from
+    /// `targetIDs` because it is never in the registered target list.
+    public var folderTarget: ExplorationTarget?
 
     public init(
         id: UUID = UUID(),
@@ -25,7 +28,8 @@ public struct ChatSession: Identifiable, Sendable, Equatable, Codable {
         createdAt: Date = Date(),
         messages: [ChatMessage] = [],
         targetIDs: [UUID] = [],
-        mode: SessionMode = .explore
+        mode: SessionMode = .explore,
+        folderTarget: ExplorationTarget? = nil
     ) {
         self.id = id
         self.title = title
@@ -35,6 +39,7 @@ public struct ChatSession: Identifiable, Sendable, Equatable, Codable {
         self.messages = messages
         self.targetIDs = targetIDs
         self.mode = mode
+        self.folderTarget = folderTarget
     }
 
     /// Returns "whether this session accepts settings / target selection / mode changes".

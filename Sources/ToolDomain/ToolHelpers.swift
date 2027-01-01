@@ -22,6 +22,35 @@ public enum ToolHelpers {
         return URL(fileURLWithPath: expanded).standardizedFileURL
     }
 
+    /// `url` with symlinks resolved, or nil when it cannot be resolved safely.
+    /// Tools that create or replace files operate on this, so the path that was
+    /// checked is the path that gets written.
+    public static func canonicalURL(_ url: URL) -> URL? {
+        PathScope.canonicalPath(url.path).map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Refusal for a path that cannot be resolved (a symlink loop, for one).
+    public static func unresolvablePath(_ url: URL) -> String {
+        "Error: path '\(url.path)' is outside the session's selected targets (it could not be resolved)"
+    }
+
+    /// The scope decision itself, independent of where the roots come from.
+    /// ChatService recognises these messages by their wording.
+    public static func scopeViolation(url: URL, allowedRoots: [String]) -> String? {
+        if allowedRoots.isEmpty {
+            return "Error: no exploration targets selected for this session. "
+                + "Pick targets in the chat header before using this tool."
+        }
+        if let target = PathScope.canonicalPath(url.path) {
+            for root in allowedRoots {
+                guard let base = PathScope.canonicalPath(PathResolver.expandTilde(root)) else { continue }
+                if PathScope.contains(root: base, path: target) { return nil }
+            }
+        }
+        let allowed = allowedRoots.map { PathResolver.expandTilde($0) }.joined(separator: ", ")
+        return "Error: path '\(url.path)' is outside the session's selected targets. Allowed roots: \(allowed)"
+    }
+
     /// Returns `nil` when `url` is inside the session's scope, or an error string to
     /// hand back to the model when it is not.
     ///
@@ -98,12 +127,25 @@ public enum ToolHelpers {
         return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    public static func runGit(args: [String], cwd: String) async -> GitResult {
+    /// Environment for a git or gh process started in `cwd`. Inside a folder
+    /// target (`_folder_root`, set by the runtime, never by the model) git must
+    /// not adopt a repository above the folder, such as one in the home
+    /// directory.
+    public static func gitEnvironment(cwd: String, arguments: [String: Any]) -> [String: String]? {
+        guard let folder = arguments["_folder_root"] as? String,
+              let path = PathScope.canonicalPath(cwd),
+              PathScope.contains(root: folder, path: path)
+        else { return nil }
+        return ["GIT_CEILING_DIRECTORIES": URL(fileURLWithPath: folder).deletingLastPathComponent().path]
+    }
+
+    public static func runGit(args: [String], cwd: String, environment: [String: String]? = nil) async -> GitResult {
         let command = (["git"] + args).map(shellEscape).joined(separator: " ")
         do {
             let result = try await ShellHelper.runShell(
                 command: command,
-                workingDirectory: URL(fileURLWithPath: cwd)
+                workingDirectory: URL(fileURLWithPath: cwd),
+                environment: environment
             )
             return GitResult(output: result.output, exitCode: result.exitCode)
         } catch {
@@ -111,12 +153,18 @@ public enum ToolHelpers {
         }
     }
 
-    public static func runGh(args: [String], cwd: String, stdin: Data?) async -> GitResult {
+    public static func runGh(
+        args: [String],
+        cwd: String,
+        stdin: Data?,
+        environment: [String: String]? = nil
+    ) async -> GitResult {
         do {
             let result = try await ShellHelper.run(
                 executable: "/usr/bin/env",
                 arguments: ["gh"] + args,
                 workingDirectory: URL(fileURLWithPath: cwd),
+                environment: environment,
                 standardInput: stdin
             )
             return GitResult(output: result.output, exitCode: result.exitCode)

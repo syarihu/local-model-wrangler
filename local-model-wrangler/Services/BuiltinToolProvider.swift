@@ -258,7 +258,7 @@ enum BuiltinToolProvider {
         }
 
         static func callTool(name: String, arguments: [String: Any]) async -> String {
-            BuiltinToolProvider.dispatchTool(name: name, arguments: arguments)
+            await BuiltinToolProvider.dispatchTool(name: name, arguments: arguments)
         }
     }
 
@@ -325,27 +325,15 @@ enum BuiltinToolProvider {
     @MainActor
     private static func ensurePathInScope(_ url: URL, scopedTargetIDs: [UUID]) -> String? {
         let service = ExplorationTargetService.shared
-        let candidates: [ExplorationTarget]
-        if scopedTargetIDs.isEmpty {
-            candidates = []
-        } else {
-            let idSet = Set(scopedTargetIDs)
-            candidates = service.targets.filter { idSet.contains($0.id) }
-        }
-        if candidates.isEmpty {
-            return "Error: no exploration targets selected for this session. Pick targets in the chat header before using write tools."
-        }
-        let target = url.standardizedFileURL.path
-        for candidate in candidates {
-            let basePath = URL(fileURLWithPath: PathResolver.expandTilde(candidate.path))
-                .standardizedFileURL.path
-            let withSlash = basePath.hasSuffix("/") ? basePath : basePath + "/"
-            if target == basePath || target.hasPrefix(withSlash) {
-                return nil
-            }
-        }
-        let allowed = candidates.map { PathResolver.expandTilde($0.path) }.joined(separator: ", ")
-        return "Error: path '\(url.path)' is outside the session's selected targets. Allowed roots: \(allowed)"
+        // A folder target was resolved when its session started. One that has
+        // since turned into a symlink would grant wherever it points now.
+        // Registered targets may be symlinks: the user chose those paths.
+        let idSet = Set(scopedTargetIDs)
+        let folderTargets = ChatSessionStore.shared.sessions
+            .compactMap(\.folderTarget)
+            .filter { idSet.contains($0.id) && PathScope.isStillCanonical($0.path) }
+        let roots = (service.targets.filter { idSet.contains($0.id) } + folderTargets).map(\.path)
+        return ToolHelpers.scopeViolation(url: url, allowedRoots: roots)
     }
 
     /// Single source of each builtin tool's "minimum required SessionMode".
@@ -467,15 +455,11 @@ enum BuiltinToolProvider {
     }
 
     /// Compute the size the LLM "spent" on this tool call's arguments, excluding
-    /// runtime metadata that ChatService injects (`_turn_id`, `_target_ids`,
-    /// `_session_id`, `_session_mode`). Without stripping, those keys inflate
+    /// runtime metadata that ChatService injects (the `_`-prefixed keys). Without stripping, those keys inflate
     /// every measurement and make before/after comparisons noisy.
     private static func sanitizedInputBytes(_ arguments: [String: Any]) -> Int {
         var clean = arguments
-        clean.removeValue(forKey: "_turn_id")
-        clean.removeValue(forKey: "_target_ids")
-        clean.removeValue(forKey: "_session_id")
-        clean.removeValue(forKey: "_session_mode")
+        clean = clean.filter { !$0.key.hasPrefix("_") }
         // CLAUDE.md rule: fix dict key order with `.sortedKeys`. To keep the measured
         // value (inputBytes) reproducible across turns, follow the same rule on the
         // measurement path too.
@@ -544,58 +528,56 @@ enum BuiltinToolProvider {
         }
     }
 
-    private static func dispatchTool(name: String, arguments: [String: Any]) -> String {
+    private static func dispatchTool(name: String, arguments: [String: Any]) async -> String {
+        let pathKey: String
+        switch name {
+        case "list_directory", "read_file":
+            pathKey = "path"
+        case "search_files", "search_files_regex", "grep":
+            guard arguments["pattern"] is String else {
+                return "Error: missing required argument 'pattern'"
+            }
+            pathKey = "root_path"
+        default:
+            return "Error: unknown tool '\(name)'"
+        }
+        guard let path = arguments[pathKey] as? String, !path.isEmpty else {
+            return "Error: missing required argument '\(pathKey)' — pass an absolute path under one of the listed exploration targets"
+        }
+        if let error = ensureAbsolute(path) { return error }
+        // The tools work on the resolved URL, so what they open is what was checked.
+        let requested = resolveURL(path)
+        guard let url = ToolHelpers.canonicalURL(requested) else {
+            return ToolHelpers.unresolvablePath(requested)
+        }
+        let scopedTargetIDs = ToolHelpers.parseTargetIDs(arguments["_target_ids"])
+        if let error = await ToolHelpers.ensurePathInScope(url, scopedTargetIDs: scopedTargetIDs) {
+            return error
+        }
+        return runFileTool(name: name, path: path, url: url, arguments: arguments)
+    }
+
+    private static func runFileTool(name: String, path: String, url: URL, arguments: [String: Any]) -> String {
+        let pattern = (arguments["pattern"] as? String) ?? ""
+        let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
         switch name {
         case "list_directory":
-            guard let path = arguments["path"] as? String, !path.isEmpty else {
-                return "Error: missing required argument 'path' — pass an absolute path under one of the listed exploration targets"
-            }
-            if let scopeError = ensureAbsolute(path) { return scopeError }
-            return listDirectory(path: path)
+            return listDirectory(path: path, url: url)
         case "read_file":
-            guard let path = arguments["path"] as? String, !path.isEmpty else {
-                return "Error: missing required argument 'path' — pass an absolute path under one of the listed exploration targets"
-            }
-            if let scopeError = ensureAbsolute(path) { return scopeError }
             let offset = (arguments["offset"] as? Int).flatMap { $0 > 0 ? $0 : nil }
             let limit = (arguments["limit"] as? Int).flatMap { $0 > 0 ? $0 : nil }
-            return readFile(path: path, offset: offset, limit: limit)
+            return readFile(path: path, url: url, offset: offset, limit: limit)
         case "search_files":
-            guard let pattern = arguments["pattern"] as? String else {
-                return "Error: missing required argument 'pattern'"
-            }
-            guard let root = arguments["root_path"] as? String, !root.isEmpty else {
-                return "Error: missing required argument 'root_path' — pass an absolute path under one of the listed exploration targets"
-            }
-            if let scopeError = ensureAbsolute(root) { return scopeError }
             let recursive = (arguments["recursive"] as? Bool) ?? true
-            return searchFiles(pattern: pattern, rootPath: root, recursive: recursive)
+            return searchFiles(pattern: pattern, root: url, recursive: recursive)
         case "search_files_regex":
-            guard let pattern = arguments["pattern"] as? String else {
-                return "Error: missing required argument 'pattern'"
-            }
-            guard let root = arguments["root_path"] as? String, !root.isEmpty else {
-                return "Error: missing required argument 'root_path' — pass an absolute path under one of the listed exploration targets"
-            }
-            if let scopeError = ensureAbsolute(root) { return scopeError }
-            let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
-            return searchFilesRegex(pattern: pattern, rootPath: root, filePattern: filePattern)
-        case "grep":
-            guard let pattern = arguments["pattern"] as? String else {
-                return "Error: missing required argument 'pattern'"
-            }
-            guard let root = arguments["root_path"] as? String, !root.isEmpty else {
-                return "Error: missing required argument 'root_path' — pass an absolute path under one of the listed exploration targets"
-            }
-            if let scopeError = ensureAbsolute(root) { return scopeError }
-            let filePattern = (arguments["file_pattern"] as? String) ?? "**/*"
+            return searchFilesRegex(pattern: pattern, root: url, filePattern: filePattern)
+        default:
             // Default 50 → 25: grep is small at 1-2KB per call by observation, but
             // spikes on large hit counts, so halve it preventively. The LLM can
             // explicitly raise it if it decides that's "not enough".
             let maxMatches = (arguments["max_matches"] as? Int) ?? 25
-            return grep(pattern: pattern, rootPath: root, filePattern: filePattern, maxMatches: maxMatches)
-        default:
-            return "Error: unknown tool '\(name)'"
+            return grep(pattern: pattern, root: url, filePattern: filePattern, maxMatches: maxMatches)
         }
     }
 
@@ -624,8 +606,7 @@ enum BuiltinToolProvider {
 
     // MARK: - Tool implementations
 
-    private static func listDirectory(path: String) -> String {
-        let resolved = resolveURL(path)
+    private static func listDirectory(path: String, url resolved: URL) -> String {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue else {
@@ -647,14 +628,17 @@ enum BuiltinToolProvider {
         }
     }
 
-    private static func readFile(path: String, offset: Int?, limit: Int?) -> String {
-        let resolved = resolveURL(path)
+    private static func readFile(path: String, url resolved: URL, offset: Int?, limit: Int?) -> String {
         let fm = FileManager.default
         guard fm.fileExists(atPath: resolved.path) else {
             return "Error: File \(path) does not exist."
         }
         do {
             let attrs = try fm.attributesOfItem(atPath: resolved.path)
+            // Opening a FIFO blocks until somebody writes to it.
+            guard attrs[.type] as? FileAttributeType == .typeRegular else {
+                return "Error: \(path) is not a regular file."
+            }
             if let size = attrs[.size] as? Int, size > maxFileSize {
                 return "Error: File too large (>1MB)"
             }
@@ -729,8 +713,7 @@ enum BuiltinToolProvider {
         }
     }
 
-    private static func searchFiles(pattern: String, rootPath: String, recursive: Bool) -> String {
-        let root = resolveURL(rootPath)
+    private static func searchFiles(pattern: String, root: URL, recursive: Bool) -> String {
         // Match Python's glob semantics: when recursive is false, ** acts like *.
         let regexBody = globToRegex(pattern, recursiveDoubleStar: recursive)
         guard let regex = try? NSRegularExpression(pattern: "^" + regexBody + "$") else {
@@ -748,8 +731,7 @@ enum BuiltinToolProvider {
         return results.isEmpty ? "No matches found." : results.joined(separator: "\n")
     }
 
-    private static func searchFilesRegex(pattern: String, rootPath: String, filePattern: String) -> String {
-        let root = resolveURL(rootPath)
+    private static func searchFilesRegex(pattern: String, root: URL, filePattern: String) -> String {
         guard let nameRegex = try? NSRegularExpression(pattern: pattern) else {
             return "Error: Invalid regex"
         }
@@ -771,8 +753,7 @@ enum BuiltinToolProvider {
         return results.isEmpty ? "No matches found." : results.joined(separator: "\n")
     }
 
-    private static func grep(pattern: String, rootPath: String, filePattern: String, maxMatches: Int) -> String {
-        let root = resolveURL(rootPath)
+    private static func grep(pattern: String, root: URL, filePattern: String, maxMatches: Int) -> String {
         guard let lineRegex = try? NSRegularExpression(pattern: pattern) else {
             return "Error: Invalid regex"
         }
@@ -823,7 +804,7 @@ enum BuiltinToolProvider {
     private static func resolveURL(_ path: String) -> URL {
         let expanded = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded).standardizedFileURL
-        return url.resolvingSymlinksInPath()
+        return url
     }
 
     private static func relativePath(from base: String, to target: String) -> String {

@@ -109,8 +109,7 @@ public enum BuiltinShellTools: BuiltinTool {
             guard let args = arguments["args"] as? [String] else {
                 return "Error: missing required argument 'args'"
             }
-            let cwd = arguments["cwd"] as? String
-            return await runGH(args: args, cwd: cwd)
+            return await runGH(args: args, arguments: arguments)
         case "git":
             guard let args = arguments["args"] as? [String] else {
                 return "Error: missing required argument 'args'"
@@ -118,13 +117,13 @@ public enum BuiltinShellTools: BuiltinTool {
             guard let cwd = arguments["cwd"] as? String, !cwd.isEmpty else {
                 return "Error: missing required argument 'cwd'"
             }
-            return await runGit(args: args, cwd: cwd)
+            return await runGit(args: args, cwd: cwd, arguments: arguments)
         default:
             return "Error: unsupported tool '\(name)'"
         }
     }
 
-    private static func runGH(args: [String], cwd: String?) async -> String {
+    private static func runGH(args: [String], arguments: [String: Any]) async -> String {
         guard let subcommand = args.first, !subcommand.isEmpty else {
             return "Error: gh requires at least one argument (subcommand)"
         }
@@ -143,15 +142,23 @@ public enum BuiltinShellTools: BuiltinTool {
             }
         }
 
+        var directory: Directory?
+        if let cwd = arguments["cwd"] as? String, !cwd.isEmpty {
+            switch await checkedDirectory(cwd, arguments: arguments) {
+            case let .success(checked): directory = checked
+            case let .failure(refusal): return refusal.message
+            }
+        }
+
         return await execShell(
             executable: "gh",
             args: args,
-            cwd: cwd,
+            directory: directory,
             commandDescription: "gh"
         )
     }
 
-    private static func runGit(args: [String], cwd: String) async -> String {
+    private static func runGit(args: [String], cwd: String, arguments: [String: Any]) async -> String {
         guard let subcommand = args.first, !subcommand.isEmpty else {
             return "Error: git requires at least one argument (subcommand)"
         }
@@ -164,29 +171,64 @@ public enum BuiltinShellTools: BuiltinTool {
             return "Error: git -c/--config overrides are not permitted"
         }
 
+        let directory: Directory
+        switch await checkedDirectory(cwd, arguments: arguments) {
+        case let .success(checked): directory = checked
+        case let .failure(refusal): return refusal.message
+        }
+
         return await execShell(
             executable: "git",
             args: args,
-            cwd: cwd,
+            directory: directory,
             commandDescription: "git"
         )
+    }
+
+    private struct Directory {
+        let url: URL
+        var environment: [String: String]?
+    }
+
+    private struct Refusal: Error {
+        let message: String
+    }
+
+    /// Resolves `cwd`, refuses it outside the session's targets, and applies the
+    /// limits of a folder target (`_folder_root` / `_folder_restricted`, set by
+    /// the runtime, never by the model).
+    private static func checkedDirectory(
+        _ cwd: String,
+        arguments: [String: Any]
+    ) async -> Result<Directory, Refusal> {
+        let requested = ToolHelpers.resolveURL(cwd)
+        let url = ToolHelpers.canonicalURL(requested) ?? requested
+        let scopedTargetIDs = ToolHelpers.parseTargetIDs(arguments["_target_ids"])
+        if let scopeError = await ToolHelpers.ensurePathInScope(url, scopedTargetIDs: scopedTargetIDs) {
+            return .failure(Refusal(message: scopeError))
+        }
+        if arguments["_folder_restricted"] as? Bool == true,
+           let folder = arguments["_folder_root"] as? String,
+           PathScope.contains(root: folder, path: url.path) {
+            return .failure(Refusal(message: "Error: this folder is not trusted, so git and gh cannot run inside it. "
+                + "Run gh without `cwd` (use `--repo owner/repo`), or ask the user to trust the folder."))
+        }
+        let environment = ToolHelpers.gitEnvironment(cwd: url.path, arguments: arguments)
+        return .success(Directory(url: url, environment: environment))
     }
 
     private static func execShell(
         executable: String,
         args: [String],
-        cwd: String?,
+        directory: Directory?,
         commandDescription: String
     ) async -> String {
-        let resolvedCwd: URL? = cwd.flatMap { value in
-            value.isEmpty ? nil : URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
-        }
-
         let command = ([executable] + args).map(ToolHelpers.shellEscape).joined(separator: " ")
         do {
             let result = try await ShellHelper.runShell(
                 command: command,
-                workingDirectory: resolvedCwd
+                workingDirectory: directory?.url,
+                environment: directory?.environment
             )
             let trimmedOutput = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.exitCode != 0 {

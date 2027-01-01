@@ -102,7 +102,11 @@ class ChatService: ObservableObject {
     /// current selection — used by the CLI bridge so a terminal-initiated
     /// session doesn't yank the chat window away from what the user is viewing.
     @discardableResult
-    func newSession(mode: SessionMode? = nil, select: Bool = true) -> UUID {
+    func newSession(
+        mode: SessionMode? = nil,
+        select: Bool = true,
+        folderTarget: ExplorationTarget? = nil
+    ) -> UUID {
         // If a mode is passed explicitly, use it; otherwise snapshot the default
         // from AppSettings **only at this moment**. Never read
         // `defaultSessionMode` directly from `runConversation` or `ChatView`: if
@@ -116,7 +120,8 @@ class ChatService: ObservableObject {
             createdAt: Date(),
             messages: [],
             targetIDs: [],
-            mode: resolvedMode
+            mode: resolvedMode,
+            folderTarget: folderTarget
         )
         sessions.insert(session, at: 0)
         if select {
@@ -152,6 +157,20 @@ class ChatService: ObservableObject {
     func clearTargets(sessionID: UUID) {
         guard let session = session(id: sessionID) else { return }
         session.targetIDs.removeAll()
+        session.folderTarget = nil
+    }
+
+    /// The targets for a turn sent from the app window: the selected registered
+    /// ones, plus the session's folder while it is still trusted.
+    func targets(for session: ChatSession) -> [ExplorationTarget] {
+        let registered = ExplorationTargetService.shared.targets
+        var targets = registered.filter { session.targetIDs.contains($0.id) }
+        if let folder = session.folderTarget,
+           FolderTrustService.shared.decision(for: folder.path) == .trusted
+           || SessionFolderResolver.matchRegistered(cwd: folder.path, registered: registered) != nil {
+            targets.append(folder)
+        }
+        return targets
     }
 
     /// `sessionID` is only used to release a pending approval; it defaults to
@@ -494,9 +513,53 @@ class ChatService: ObservableObject {
         SessionTitleGenerator.sanitizeGeneratedTitle(raw, originalUserMessage: originalUserMessage)
     }
 
+    /// What this turn's targets owe to the session's folder target.
+    private struct FolderUse {
+        /// Canonical path of the folder when it is among the turn's targets.
+        var root: String?
+        /// The folder was granted for reading only.
+        var restricted = false
+        /// No registered target is along, so there is nothing indexed to search.
+        var isOnlyTarget = false
+
+        var gitAvailable: Bool {
+            !(restricted && isOnlyTarget)
+        }
+
+        /// The limits every tool that starts git or gh applies inside the folder.
+        func arguments(toolName: String) -> [String: Any] {
+            let startsGit = ["git", "gh", "git_commit", "git_create_branch", "git_push", "gh_pr_create"]
+            guard startsGit.contains(toolName), let root else { return [:] }
+            return ["_folder_root": root, "_folder_restricted": restricted]
+        }
+    }
+
+    /// `_` keys carry what the runtime vouches for, so drop any the model sent
+    /// to a builtin tool. External MCP tools keep their arguments as they are.
+    private nonisolated static func withoutRuntimeKeys(_ arguments: [String: Any], toolName: String) -> [String: Any] {
+        guard BuiltinToolProvider.handles(toolName) else { return arguments }
+        return arguments.filter { !$0.key.hasPrefix("_") }
+    }
+
+    private func folderUse(sessionID: UUID, targets: [ExplorationTarget]) -> FolderUse {
+        guard let session = session(id: sessionID),
+              let folder = session.folderTarget,
+              targets.contains(where: { $0.id == folder.id })
+        else { return FolderUse() }
+        return FolderUse(
+            root: folder.path,
+            restricted: session.folderGrant == .exploreOnly,
+            isOnlyTarget: targets.count == 1
+        )
+    }
+
     private func ensureSystemPrompt(sessionID: UUID, targets: [ExplorationTarget], mode: SessionMode) {
         guard let session = session(id: sessionID) else { return }
-        let prompt = systemPrompt(for: targets, mode: mode)
+        let prompt = systemPrompt(
+            for: targets,
+            mode: mode,
+            gitAvailable: folderUse(sessionID: sessionID, targets: targets).gitAvailable
+        )
         if let firstSystemIdx = session.messages.firstIndex(where: { $0.role == .system }) {
             session.messages[firstSystemIdx].content = prompt
         } else {
@@ -505,8 +568,12 @@ class ChatService: ObservableObject {
         }
     }
 
-    private func systemPrompt(for targets: [ExplorationTarget], mode: SessionMode) -> String {
-        SystemPromptBuilder.systemPrompt(for: targets, mode: mode)
+    private func systemPrompt(
+        for targets: [ExplorationTarget],
+        mode: SessionMode,
+        gitAvailable: Bool
+    ) -> String {
+        SystemPromptBuilder.systemPrompt(for: targets, mode: mode, gitAvailable: gitAvailable)
     }
 
     /// Mode-linked capability description. Delegated to SystemPromptBuilder in ChatCore.
@@ -695,7 +762,8 @@ class ChatService: ObservableObject {
 
     private func prepareTurnToolDefinitions(
         targets: [ExplorationTarget],
-        sessionMode: SessionMode
+        sessionMode: SessionMode,
+        folder: FolderUse
     ) async -> TurnToolConfiguration {
         var definitions: [[String: Any]] = BuiltinToolProvider.alwaysOnToolDefinitions()
         let alwaysOnNames: Set<String> = Set(
@@ -706,6 +774,7 @@ class ChatService: ObservableObject {
             && EmbeddingServerService.shared.status == .running
             && SemanticIndexService.shared.totalChunks > 0
             && !SemanticIndexService.shared.isIndexing
+            && !(folder.root != nil && folder.isOnlyTarget)
         if !targets.isEmpty {
             definitions.append(contentsOf: BuiltinToolProvider.openAIToolDefinitions(
                 includingSemanticSearch: semanticEnabled
@@ -750,6 +819,7 @@ class ChatService: ObservableObject {
                   let name = function["name"] as? String
             else { return false }
             if alwaysOnNames.contains(name) { return true }
+            if name == "git", !folder.gitAvailable { return false }
             if BuiltinToolProvider.handles(name) {
                 return modeAllowedBuiltin.contains(name)
             }
@@ -986,7 +1056,11 @@ class ChatService: ObservableObject {
         // the prefix is preserved across turns and the cache stays alive.
         applyPreassemblyToLastUser(sessionID: sessionID, text: preassembly)
 
-        let toolConfig = await prepareTurnToolDefinitions(targets: targets, sessionMode: sessionMode)
+        let toolConfig = await prepareTurnToolDefinitions(
+            targets: targets,
+            sessionMode: sessionMode,
+            folder: folderUse(sessionID: sessionID, targets: targets)
+        )
         let toolDefinitions = toolConfig.definitions
         let advertisedToolNames = toolConfig.advertisedNames
 
@@ -1187,7 +1261,8 @@ class ChatService: ObservableObject {
                 assistantID: assistantID,
                 calls: calls,
                 advertisedToolNames: advertisedToolNames,
-                sessionMode: sessionMode
+                sessionMode: sessionMode,
+                targets: targets
             )
         }
 
@@ -1855,18 +1930,18 @@ class ChatService: ObservableObject {
         assistantID: UUID,
         calls: [ToolInvocation],
         advertisedToolNames: Set<String>,
-        sessionMode: SessionMode
+        sessionMode: SessionMode,
+        targets: [ExplorationTarget]
     ) async {
         let client = MCPRegistry.shared
         let mcpReady = client.isInitialized
 
-        // Snapshot the chat session's selected exploration targets so
-        // semantic_search is scoped to what the user picked in this chat
-        // (otherwise the in-memory index returns chunks across all indexed
-        // repos including ones the user didn't select).
-        let scopedTargetIDs: Set<UUID> = sessions
-            .first(where: { $0.id == sessionID })
-            .map { Set($0.targetIDs) } ?? []
+        // Scope tools to the targets this turn was started with, which is what
+        // the model was told about (otherwise the in-memory index returns
+        // chunks across all indexed repos including ones the user didn't
+        // select).
+        let scopedTargetIDs = targets.map(\.id.uuidString)
+        let folder = folderUse(sessionID: sessionID, targets: targets)
 
         // Per-turn dedup: if a call with the same name + args already ran,
         // short-circuit and return an error to the model. Measurements confirmed
@@ -1927,12 +2002,20 @@ class ChatService: ObservableObject {
         let runOne: @Sendable (ToolInvocation) async -> ToolOutcome = { call in
             let argsData = call.arguments.data(using: .utf8) ?? Data()
             var args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+            args = Self.withoutRuntimeKeys(args, toolName: call.name)
 
-            // Scope semantic_search and write tools to the chat session's
+            // Scope semantic_search, file and shell tools to the chat session's
             // selected targets so the LLM can only operate on what the
             // user explicitly opted into for this conversation.
             let scopedNames: Set = [
                 "semantic_search",
+                "read_file",
+                "list_directory",
+                "search_files",
+                "search_files_regex",
+                "grep",
+                "git",
+                "gh",
                 "Write",
                 "Edit",
                 "git_commit",
@@ -1942,8 +2025,9 @@ class ChatService: ObservableObject {
                 "run_command"
             ]
             if scopedNames.contains(call.name), !scopedTargetIDs.isEmpty {
-                args["_target_ids"] = scopedTargetIDs.map(\.uuidString)
+                args["_target_ids"] = scopedTargetIDs
             }
+            args.merge(folder.arguments(toolName: call.name)) { _, ours in ours }
             // Always inject `_session_id` / `_session_mode` into builtin tools.
             // Passing `_session_id` only to approval tools would leave `Write` /
             // `Edit` unable to get the session context when re-checking the mode,

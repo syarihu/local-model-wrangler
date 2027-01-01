@@ -16,8 +16,14 @@ final class CLIBridgeConnection {
 
     private var lineBuffer = LMWLineBuffer()
     private var handshakeDone = false
-    private var forwarder: CLISessionForwarder?
-    private var closed = false
+    var forwarder: CLISessionForwarder?
+    private(set) var closed = false
+    /// Bumped on every start_session so that a delayed one can tell it has been
+    /// replaced.
+    var startGeneration = 0
+    /// A start_session held back until the client answers `trust_request`. No
+    /// session exists yet, so nothing shows up in the app's sidebar.
+    var pendingTrust: (mode: SessionMode?, folder: String)?
 
     init(connection: NWConnection, queue: DispatchQueue, onClose: @escaping @MainActor (CLIBridgeConnection) -> Void) {
         self.connection = connection
@@ -84,6 +90,9 @@ final class CLIBridgeConnection {
         case let .startSession(p):
             guard requireHandshake() else { return }
             handleStartSession(p)
+        case let .trustResponse(p):
+            guard requireHandshake() else { return }
+            handleTrustResponse(p)
         case let .userMessage(p):
             guard requireHandshake() else { return }
             handleUserMessage(p)
@@ -145,72 +154,6 @@ final class CLIBridgeConnection {
         }
     }
 
-    private func handleStartSession(_ p: CLIClientMessage.StartSession) {
-        // Re-issuing start_session (e.g. /clear) abandons the old forwarder.
-        // The old session itself stays in the app's sidebar.
-        if let old = forwarder {
-            if old.turnActive {
-                ChatService.shared.cancelStreaming(sessionID: old.session.id)
-            }
-            old.teardown()
-            forwarder = nil
-        }
-
-        var mode: SessionMode?
-        if let raw = p.mode {
-            guard let parsed = SessionMode(rawValue: raw) else {
-                sendError(code: "invalid_request", message: "unknown mode: \(raw)", fatal: false)
-                return
-            }
-            mode = parsed
-        }
-
-        let sessionID = ChatService.shared.newSession(mode: mode, select: false)
-        guard let session = ChatService.shared.session(id: sessionID) else {
-            sendError(code: "internal", message: "session creation failed", fatal: true)
-            return
-        }
-
-        let matched = Self.matchTarget(cwd: p.cwd)
-        if let matched {
-            session.targetIDs = [matched.id]
-        }
-
-        forwarder = CLISessionForwarder(session: session) { [weak self] event in
-            self?.send(event)
-        }
-        let slashCommands = SlashCommandService.shared.commands(forTargetIDs: session.targetIDs).map {
-            CLIServerMessage.SlashCommandInfo(
-                name: $0.slashName,
-                argumentHint: $0.argumentHint,
-                description: $0.description,
-                scope: $0.scopeLabel
-            )
-        }
-        send(.sessionStarted(.init(
-            sessionId: session.id,
-            mode: session.mode.rawValue,
-            targets: matched.map { [$0.name] } ?? [],
-            slashCommands: slashCommands
-        )))
-    }
-
-    /// Deepest registered exploration target whose path contains `cwd`, so a
-    /// worktree child wins over its parent repo.
-    private static func matchTarget(cwd: String) -> ExplorationTarget? {
-        let normalizedCwd = URL(fileURLWithPath: PathResolver.expandTilde(cwd)).standardizedFileURL.path
-        var best: (target: ExplorationTarget, depth: Int)?
-        for target in ExplorationTargetService.shared.targets {
-            let path = URL(fileURLWithPath: PathResolver.expandTilde(target.path)).standardizedFileURL.path
-            guard normalizedCwd == path || normalizedCwd.hasPrefix(path + "/") else { continue }
-            let depth = path.count
-            if best == nil || depth > best!.depth {
-                best = (target, depth)
-            }
-        }
-        return best?.target
-    }
-
     private func handleUserMessage(_ p: CLIClientMessage.UserMessage) {
         guard let forwarder, forwarder.session.id == p.sessionId else {
             sendError(code: "invalid_request", message: "unknown session", fatal: false)
@@ -225,7 +168,8 @@ final class CLIBridgeConnection {
             return
         }
         let session = forwarder.session
-        let targets = ExplorationTargetService.shared.targets.filter { session.targetIDs.contains($0.id) }
+        guard !refusesTurn(for: session) else { return }
+        let targets = Self.turnTargets(for: session)
         let modelName = ChatBackendEndpoint.modelIdentifier()
 
         // Same slash expansion the app UI applies in ChatView.sendMessage: the
@@ -241,20 +185,24 @@ final class CLIBridgeConnection {
                     targets: allTargets,
                     scope: command.scope
                 )
-                guard let self, !self.closed else { return }
+                // The expansion can take a while: the session may have been
+                // replaced, or its mode or targets changed in the app.
+                guard let self, !self.closed, self.forwarder === forwarder,
+                      !self.refusesTurn(for: session)
+                else { return }
                 let turnID = ChatService.shared.send(
                     message: final,
                     displayContent: displayLabel,
                     baseURL: url,
                     modelName: modelName,
-                    targets: targets,
+                    targets: Self.turnTargets(for: session),
                     sessionID: session.id
                 )
                 guard turnID != nil else {
                     self.send(.busy)
                     return
                 }
-                self.forwarder?.beginTurn()
+                forwarder.beginTurn()
             }
             return
         }
@@ -306,7 +254,8 @@ final class CLIBridgeConnection {
             return
         }
         let session = forwarder.session
-        let targets = ExplorationTargetService.shared.targets.filter { session.targetIDs.contains($0.id) }
+        guard !refusesTurn(for: session) else { return }
+        let targets = Self.turnTargets(for: session)
         let turnID = ChatService.shared.continueConversation(
             baseURL: url,
             modelName: ChatBackendEndpoint.modelIdentifier(),
@@ -338,6 +287,10 @@ final class CLIBridgeConnection {
             )
             return
         }
+        if session.folderGrant == .exploreOnly, mode >= .edit {
+            sendUntrustedMode()
+            return
+        }
         session.mode = mode
         send(.modeChanged(.init(mode: mode.rawValue)))
     }
@@ -350,13 +303,13 @@ final class CLIBridgeConnection {
 
     // MARK: - Send / close
 
-    private func send(_ message: CLIServerMessage) {
+    func send(_ message: CLIServerMessage) {
         guard !closed else { return }
         guard let data = try? LMWProtocol.encodeFrame(message) else { return }
         connection.send(content: data, completion: .contentProcessed { _ in })
     }
 
-    private func sendError(code: String, message: String, fatal: Bool) {
+    func sendError(code: String, message: String, fatal: Bool) {
         let error = CLIServerMessage.error(.init(code: code, message: message, fatal: fatal))
         if fatal {
             close(finalMessage: error)
@@ -377,6 +330,7 @@ final class CLIBridgeConnection {
     private func close(finalMessage: CLIServerMessage?) {
         guard !closed else { return }
         closed = true
+        pendingTrust = nil
         if let forwarder {
             if forwarder.turnActive {
                 ChatService.shared.cancelStreaming(sessionID: forwarder.session.id)
