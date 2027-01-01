@@ -121,10 +121,12 @@ public enum ToolHelpers {
     public static func shellEscape(_ value: String) -> String {
         if value.isEmpty { return "''" }
         let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./=:-+@")
-        if value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
+        // zsh expands a word that begins with `=`.
+        if value.unicodeScalars.first != "=", value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
             return value
         }
-        return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        // `.literal`: a quote followed by a combining mark must be escaped too.
+        return "'" + value.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
     }
 
     /// Environment for a git or gh process started in `cwd`. Inside a folder

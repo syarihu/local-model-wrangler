@@ -2,8 +2,8 @@ import Foundation
 import Utility
 
 /// Read-only `gh` and `git` shell wrappers exposed as builtin tools.
-/// Both delegate to the user's login shell (`zsh -l -c`) so the host's PATH is honored.
-/// Subcommand allowlists block any destructive operation.
+/// Both start through the user's login shell (`zsh -l`) so the host's PATH is honored.
+/// Subcommand and argument allowlists keep them read-only; they run without approval.
 public enum BuiltinShellTools: BuiltinTool {
     private static let ghAllowedSubcommands: [String: Set<String>] = [
         "pr": ["view", "list", "diff", "checks", "status"],
@@ -37,7 +37,8 @@ public enum BuiltinShellTools: BuiltinTool {
         ["issue","list","--state","open","--limit","20"], \
         ["search","code","--repo","owner/repo","query"].
 
-        Pass `cwd` to auto-detect the repo, or use `--repo owner/repo` in args.
+        Pass `cwd` to auto-detect the repo, or use `--repo owner/repo` in args. \
+        `--web` and jq expressions that use `env` are refused.
         """,
         inputSchema: [
             "type": "object",
@@ -65,6 +66,9 @@ public enum BuiltinShellTools: BuiltinTool {
 
         Examples: ["log","--oneline","-20"], ["diff","main..HEAD","--","src/"], \
         ["blame","-L","100,150","src/foo.swift"], ["show","HEAD"].
+
+        `branch`, `tag` and `remote` only list. Paths must be inside the selected \
+        targets. Options outside the read-only set are refused.
         """,
         inputSchema: [
             "type": "object",
@@ -142,6 +146,13 @@ public enum BuiltinShellTools: BuiltinTool {
             }
         }
 
+        if args.contains(where: containsNUL) {
+            return "Error: gh arguments cannot contain NUL"
+        }
+        if let refusal = GitHubArgumentPolicy.refusal(for: args) {
+            return refusal
+        }
+
         var directory: Directory?
         if let cwd = arguments["cwd"] as? String, !cwd.isEmpty {
             switch await checkedDirectory(cwd, arguments: arguments) {
@@ -167,22 +178,85 @@ public enum BuiltinShellTools: BuiltinTool {
             return "Error: git subcommand '\(subcommand)' is not allowed. Allowed: \(list)"
         }
 
-        for arg in args where arg == "-c" || arg.hasPrefix("--config=") {
+        for arg in args where arg.utf8.elementsEqual("-c".utf8) || arg.utf8.starts(with: "--config=".utf8) {
             return "Error: git -c/--config overrides are not permitted"
         }
+        if args.contains(where: containsNUL) {
+            return "Error: git arguments cannot contain NUL"
+        }
+        let checked: GitArgumentPolicy.Checked
+        switch GitArgumentPolicy.check(args) {
+        case let .success(result): checked = result
+        case let .failure(refusal): return refusal.message
+        }
 
-        let directory: Directory
+        var directory: Directory
         switch await checkedDirectory(cwd, arguments: arguments) {
         case let .success(checked): directory = checked
         case let .failure(refusal): return refusal.message
         }
 
+        if let scopeError = await operandScopeError(checked.operands, cwd: directory.url.path, arguments: arguments) {
+            return scopeError
+        }
+        for name in checked.remoteNames {
+            let url = await ToolHelpers.runGit(
+                args: ["remote", "get-url", name],
+                cwd: directory.url.path,
+                environment: directory.environment
+            )
+            guard url.exitCode == 0 else {
+                return "Error: git remote '\(name)' is not configured. Run [\"remote\",\"-v\"] to list the remotes"
+            }
+        }
+        // Keeps `status` from rewriting the index.
+        directory.environment = (directory.environment ?? [:]).merging(["GIT_OPTIONAL_LOCKS": "0"]) { _, new in new }
+
         return await execShell(
             executable: "git",
-            args: args,
+            args: checked.args,
             directory: directory,
             commandDescription: "git"
         )
+    }
+
+    private static func containsNUL(_ argument: String) -> Bool {
+        argument.utf8.contains(0)
+    }
+
+    /// git can read an operand as a file, so each one must be inside the session's
+    /// targets, both as the system opens it (symlinks before `..`) and with `..`
+    /// removed first, as git does for pathspecs. A revision resolves to a path
+    /// that does not exist inside `cwd`.
+    private static func operandScopeError(
+        _ operands: [String],
+        cwd: String,
+        arguments: [String: Any]
+    ) async -> String? {
+        let scopedTargetIDs = ToolHelpers.parseTargetIDs(arguments["_target_ids"])
+        for operand in operands {
+            let joined = operand.utf8.first == UInt8(ascii: "/") ? operand : cwd + "/" + operand
+            for path in [joined, lexicallyNormalized(joined)] {
+                let url = URL(fileURLWithPath: path)
+                if let error = await ToolHelpers.ensurePathInScope(url, scopedTargetIDs: scopedTargetIDs) {
+                    return error
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func lexicallyNormalized(_ path: String) -> String {
+        var components: [String] = []
+        for bytes in path.utf8.split(separator: UInt8(ascii: "/")) {
+            let component = String(Substring(bytes))
+            if component == ".." {
+                _ = components.popLast()
+            } else if component != "." {
+                components.append(component)
+            }
+        }
+        return "/" + components.joined(separator: "/")
     }
 
     private struct Directory {
@@ -223,12 +297,15 @@ public enum BuiltinShellTools: BuiltinTool {
         directory: Directory?,
         commandDescription: String
     ) async -> String {
-        let command = ([executable] + args).map(ToolHelpers.shellEscape).joined(separator: " ")
+        // The login shell only provides PATH: the arguments are handed over as
+        // they are, never as shell text, so what was checked is what runs.
         do {
-            let result = try await ShellHelper.runShell(
-                command: command,
+            let result = try await ShellHelper.run(
+                executable: "/bin/zsh",
+                arguments: ["-l", "-c", "exec \"$@\"", "zsh", executable] + args,
                 workingDirectory: directory?.url,
-                environment: directory?.environment
+                environment: directory?.environment,
+                timeoutSeconds: ShellHelper.runShellDefaultTimeoutSec
             )
             let trimmedOutput = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.exitCode != 0 {
