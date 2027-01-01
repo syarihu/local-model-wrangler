@@ -308,13 +308,12 @@ public enum BuiltinShellTools: BuiltinTool {
                 timeoutSeconds: ShellHelper.runShellDefaultTimeoutSec
             )
             let trimmedOutput = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if executable == "git", meansDifferencesFound(
-                subcommand: args.first,
+            if executable == "git", let header = findingHeader(
+                args: args,
                 exitCode: result.exitCode,
                 timedOut: result.timedOut,
                 output: result.output
             ) {
-                let header = "Differences found (git exited with code 1)"
                 return trimmedOutput.isEmpty ? header : "\(header)\n\(trimmedOutput)"
             }
             if result.exitCode != 0 {
@@ -327,18 +326,49 @@ public enum BuiltinShellTools: BuiltinTool {
         }
     }
 
-    /// `git diff` exits 1 for differences, but also when it cannot read a file
-    /// or when the macOS shim cannot start git.
-    static func meansDifferencesFound(subcommand: String?, exitCode: Int32, timedOut: Bool, output: String) -> Bool {
-        guard subcommand == "diff", exitCode == 1, !timedOut else { return false }
+    /// The first line of a result whose non-zero exit reports what git found, or
+    /// nil for any other run. `args` must have passed `GitArgumentPolicy`, which
+    /// leaves options such as `--check` recognizable as whole tokens.
+    static func findingHeader(args: [String], exitCode: Int32, timedOut: Bool, output: String) -> String? {
+        guard let subcommand = args.first, !timedOut else { return nil }
+        let isHistory = subcommand == "log" || subcommand == "show"
+        let checks = args.contains("--check")
+        let differences = "Differences found (git exited with code 1)"
+        // The macOS shim exits 1 when it cannot start git.
+        let shimFailures = ["xcrun: error: ", "xcode-select: "]
+        var header: String
+        switch exitCode {
+        case 1 where subcommand == "diff":
+            // `git diff` also exits 1 when it cannot read a file.
+            guard !reportsFailure(output, prefixes: ["error: "] + shimFailures) else { return nil }
+            header = differences
+            if checks, args.contains("--quiet") { header += ". --quiet turned --check off" }
+        case 1 where isHistory && args.contains("--exit-code"):
+            // Not `error: `, which can start a commit subject.
+            guard !reportsFailure(output, prefixes: shimFailures) else { return nil }
+            header = differences
+        case 2 where checks && (isHistory || subcommand == "diff"),
+             3 where checks && subcommand == "diff":
+            header = "Whitespace problems or conflict markers found (git exited with code \(exitCode))"
+        default:
+            return nil
+        }
+        if subcommand == "show" {
+            header += ". If several objects were given, those after the first finding may not be shown or checked"
+        }
+        return header
+    }
+
+    /// Whether a line before the first diff header starts with one of `prefixes`.
+    private static func reportsFailure(_ output: String, prefixes: [String]) -> Bool {
         let lines = output.split(whereSeparator: \.isNewline)
         // Not `fatal:` or `warning:`, which can come with real differences.
         guard let failure = lines.firstIndex(where: { line in
-            ["error: ", "xcrun: error: ", "xcode-select: "].contains { line.hasPrefix($0) }
-        }) else { return true }
+            prefixes.contains { line.hasPrefix($0) }
+        }) else { return false }
         // `--word-diff` content has no line prefix, so a real diff can contain such
         // a line. With color, escape codes precede the header.
         let header = #/(\x1B\[[0-9;]*m)*diff --(git|cc) /#
-        return lines[..<failure].contains { $0.prefixMatch(of: header) != nil }
+        return !lines[..<failure].contains { $0.prefixMatch(of: header) != nil }
     }
 }
