@@ -1080,6 +1080,9 @@ class ChatService: ObservableObject {
             instructions: snapshot.instructions,
             alreadyHasOverride: alreadyHasOverride
         )
+        // The turn may have been cancelled during the search, and the last user
+        // message may now belong to the next turn.
+        guard activeTurnID == turnID else { return }
 
         // Snapshot the session's permission mode here. It assumes the mode
         // doesn't change across turns (the `ChatView` side disables the picker
@@ -1311,6 +1314,10 @@ class ChatService: ObservableObject {
                 targets: targets
             )
         }
+
+        // A cancel during the last round's tools ends up here; leave the session
+        // to the turn that owns it now.
+        guard activeTurnID == turnID else { return }
 
         // Loop exited due to maxToolRounds — tool calls remain pending.
         exitReason = .maxRounds
@@ -1830,6 +1837,9 @@ class ChatService: ObservableObject {
                 output.firstByteAt = Date()
             }
             await MainActor.run {
+                // Text arriving after a cancel would change a message the next
+                // turn may already have sent, and count toward that turn.
+                guard service.activeTurnID == turnID else { return }
                 if !textToFlush.isEmpty {
                     // ChatMessage is a class, so append directly via the ref. No
                     // array linear scan & take MainActor only once per 30ms.
@@ -1839,7 +1849,6 @@ class ChatService: ObservableObject {
                     BackendStatsService.shared.recordOutputTokens(count: tokensToFlush)
                 }
                 if needsClearFirstByte,
-                   service.activeTurnID == turnID,
                    let session = service.session(id: sessionID),
                    session.turnState.awaitingFirstByteSince != nil {
                     session.turnState.awaitingFirstByteSince = nil
@@ -1877,6 +1886,7 @@ class ChatService: ObservableObject {
                 // user sees.
                 await flush(force: true)
                 await MainActor.run {
+                    guard service.activeTurnID == turnID else { return }
                     BackendStatsService.shared.setUsage(
                         promptTokens: prompt,
                         completionTokens: completion,
