@@ -61,7 +61,8 @@ class WorktreeRegistrarService: ObservableObject {
         }
     }
 
-    private func reconcile() async {
+    /// Also awaited by the CLI bridge for a worktree the loop has not seen yet.
+    func reconcile() async {
         // Only top-level targets (no need to recursively expand children = worktrees themselves).
         let topLevels = targetService.targets.filter { $0.parentID == nil }
         for parent in topLevels {

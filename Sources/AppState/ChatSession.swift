@@ -135,6 +135,10 @@ public final class ChatSession: ObservableObject, Identifiable {
     @Published public var messages: [ChatMessage]
     @Published public var targetIDs: [UUID]
     @Published public var mode: SessionMode
+    /// See `Model.ChatSession.folderTarget`.
+    @Published public var folderTarget: ExplorationTarget?
+    /// Not part of the model: a grant only means something to the live session.
+    public var folderGrant: FolderGrant?
     public let turnState: ChatTurnState
 
     public init(
@@ -146,8 +150,10 @@ public final class ChatSession: ObservableObject, Identifiable {
         mode: SessionMode = .explore,
         titleGenerationState: TitleGenerationState = .idle,
         lastGeneratedTitle: String? = nil,
-        turnState: ChatTurnState = ChatTurnState()
+        turnState: ChatTurnState = ChatTurnState(),
+        folderTarget: ExplorationTarget? = nil
     ) {
+        self.folderTarget = folderTarget
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -169,7 +175,8 @@ public final class ChatSession: ObservableObject, Identifiable {
             mode: model.mode,
             titleGenerationState: model.titleGenerationState,
             lastGeneratedTitle: model.lastGeneratedTitle,
-            turnState: turnState
+            turnState: turnState,
+            folderTarget: model.folderTarget
         )
     }
 
@@ -182,7 +189,8 @@ public final class ChatSession: ObservableObject, Identifiable {
             createdAt: createdAt,
             messages: messages.map { $0.toModel() },
             targetIDs: targetIDs,
-            mode: mode
+            mode: mode,
+            folderTarget: folderTarget
         )
     }
 

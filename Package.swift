@@ -21,6 +21,13 @@ let package = Package(
             ],
             path: "Sources/Utility"
         ),
+        .testTarget(
+            name: "UtilityTests",
+            dependencies: [
+                "Utility"
+            ],
+            path: "Tests/UtilityTests"
+        ),
         .target(
             name: "CommandSecurity",
             dependencies: [
@@ -223,6 +230,13 @@ let package = Package(
         .target(
             name: "LMWProtocol",
             path: "lmw-protocol"
+        ),
+        .testTarget(
+            name: "LMWProtocolTests",
+            dependencies: [
+                "LMWProtocol"
+            ],
+            path: "Tests/LMWProtocolTests"
         ),
         // Terminal front-end. Thin client: connects to the app's Unix domain
         // socket and renders the chat; the agent loop itself runs in the app.

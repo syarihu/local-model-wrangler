@@ -81,18 +81,27 @@ struct OneShotResult: Codable {
 /// input box pinned at the bottom while output stacks up above it.
 actor Repl {
     enum State {
+        /// Waiting for session_started (startup and /clear).
+        case starting
+        /// Waiting for the answer to the server's trust question.
+        case awaitingTrust(path: String)
         case idle
         case streaming
         case awaitingApproval(id: UUID)
         case awaitingDenyMessage(id: UUID)
     }
 
-    private let client: LMWClient
-    private let ui: TerminalUI
+    let client: LMWClient
+    let ui: TerminalUI
     private let outputFormat: OutputFormat
     private let maxContinuations: Int
     private let waitTimeoutSeconds: Int
-    private var state: State = .idle
+    /// `start_session.trust`, repeated on every start_session.
+    private let trust: String
+    /// The server turned down the start of a session, so exit with a failure.
+    private(set) var rejected = false
+    private var hadSession = false
+    private(set) var state: State = .starting
     private var sessionID: UUID?
     private var currentMode: String
     private var targets: [String] = []
@@ -224,12 +233,14 @@ actor Repl {
         client: LMWClient,
         ui: TerminalUI,
         initialMode: String?,
+        trust: String,
         outputFormat: OutputFormat = .pretty,
         maxContinuations: Int = 0,
         waitTimeoutSeconds: Int = 0
     ) {
         self.client = client
         self.ui = ui
+        self.trust = trust
         currentMode = initialMode ?? ""
         self.outputFormat = outputFormat
         self.maxContinuations = max(0, maxContinuations)
@@ -320,7 +331,7 @@ actor Repl {
             cwd: cwd,
             pid: ProcessInfo.processInfo.processIdentifier
         )))
-        await client.send(.startSession(.init(mode: requestedMode, cwd: cwd)))
+        await client.send(.startSession(.init(mode: requestedMode, cwd: cwd, trust: trust)))
         return true
     }
 
@@ -336,7 +347,7 @@ actor Repl {
 
     /// Startup banner: app name + model on one line, session context below.
     /// Drawn once per session (also on /clear).
-    private func emitBanner(targets: [String]) {
+    private func emitBanner(targets: [String], note: String?) {
         guard !isStructuredOutput else { return }
         let shortModel = (modelName as NSString).lastPathComponent
         ui.emit(ANSI.bold(ANSI.cyan("◆ Local Model Wrangler")) + ANSI.dim("  \(shortModel)") + "\n")
@@ -344,9 +355,12 @@ actor Repl {
             ui.emit(ANSI.yellow("  The LLM server is stopped. Start it from the app's menu bar.") + "\n")
         }
         let targetText = targets.isEmpty
-            ? ANSI.yellow("none (this directory is not a registered target)")
-            : targets.joined(separator: ", ")
+            ? ANSI.yellow(Self.noTargetText(note: note))
+            : Self.printable(targets.joined(separator: ", "))
         ui.emit(ANSI.dim("  mode: \(currentMode) · target: \(targetText)") + "\n")
+        if let limit = Self.limitText(note: note) {
+            ui.emit(ANSI.yellow("  " + limit) + "\n")
+        }
         ui.emit("\n")
     }
 
@@ -365,6 +379,10 @@ actor Repl {
 
     private func refreshStatus() {
         switch state {
+        case .starting:
+            ui.setStatus("Connecting…")
+        case .awaitingTrust:
+            ui.setStatus("[y] trust · [n] don't trust · Ctrl+C to quit")
         case .idle:
             var parts = ["mode: \(currentMode)"]
             if !targetsLabel.isEmpty {
@@ -387,7 +405,7 @@ actor Repl {
         }
     }
 
-    private func transition(to newState: State) {
+    func transition(to newState: State) {
         let wasStreaming = isStreaming(state)
         state = newState
         let nowStreaming = isStreaming(newState)
@@ -465,9 +483,10 @@ actor Repl {
 
         case let .sessionStarted(p):
             sessionID = p.sessionId
+            hadSession = true
             currentMode = p.mode
             targets = p.targets
-            targetsLabel = p.targets.joined(separator: ", ")
+            targetsLabel = Self.printable(p.targets.joined(separator: ", "))
             // A fresh session (incl. /clear) starts with no turn history.
             statsLabel = ""
             hasPriorTurn = false
@@ -480,8 +499,16 @@ actor Repl {
                     description: [$0.description, "(\($0.scope))"].compactMap { $0 }.joined(separator: " ")
                 )
             })
-            emitBanner(targets: p.targets)
+            emitBanner(targets: p.targets, note: p.targetNote)
+            if isStructuredOutput, let note = p.targetNote {
+                let text = p.targets.isEmpty ? "target: " + Self.noTargetText(note: note) : Self.limitText(note: note)
+                emitDiagnostic((text ?? note) + "\n")
+            }
             transition(to: .idle)
+
+        case let .trustRequest(request):
+            transition(to: .awaitingTrust(path: request.path))
+            emitTrustQuestion(path: request.path)
 
         case .turnStarted:
             busyRetryTask?.cancel()
@@ -727,7 +754,14 @@ actor Repl {
             }
             failureReason = p.code
             failureError = p.message
-            if p.fatal {
+            // The trust question stays open through a non-fatal error.
+            if !p.fatal, awaitingTrust { return }
+            // Without a first session nothing else is going to arrive.
+            if sessionID == nil, p.fatal || !hadSession {
+                rejected = true
+                oneShotOutcome = .failed
+                quitting = true
+            } else if p.fatal {
                 stopActivityIndicator()
                 turnStartUptime = nil
                 oneShotOutcome = .failed
@@ -739,6 +773,9 @@ actor Repl {
                 // streaming state so input works again. For one-shot this is a
                 // failed run (the prompt produced no completed turn).
                 oneShotOutcome = .failed
+                // A late reply to the session being replaced by /clear must
+                // not open the input before the new one exists.
+                if case .starting = state { return }
                 transition(to: .idle)
             }
         }
@@ -748,6 +785,15 @@ actor Repl {
 
     func handleInput(_ line: String) async {
         switch state {
+        case let .awaitingTrust(path):
+            await handleTrustInput(line, path: path)
+            return
+        case .starting:
+            // Hand the line back until there is a session to send it to.
+            if !line.isEmpty {
+                ui.setBuffer(line)
+            }
+            return
         case let .awaitingApproval(id):
             await handleApprovalInput(line, id: id)
             return
@@ -845,9 +891,12 @@ actor Repl {
             quitting = true
             await client.send(.bye)
         case "clear":
+            sessionID = nil
+            transition(to: .starting)
             await client.send(.startSession(.init(
                 mode: currentMode.isEmpty ? nil : currentMode,
-                cwd: FileManager.default.currentDirectoryPath
+                cwd: FileManager.default.currentDirectoryPath,
+                trust: trust
             )))
         case "mode":
             if arg.isEmpty {
@@ -882,7 +931,13 @@ actor Repl {
             // Treat as a deny — same as the app's cancel paths.
             transition(to: .streaming)
             await client.send(.approvalResponse(.init(approvalId: id, approved: false, message: nil)))
-        case .idle:
+        case .awaitingTrust:
+            // Quit without recording an answer.
+            quitting = true
+            await client.send(.bye)
+            ui.shutdown()
+            exit(0)
+        case .idle, .starting:
             let now = Date()
             if let last = lastSigint, now.timeIntervalSince(last) < 1.5 {
                 quitting = true
@@ -929,6 +984,10 @@ actor Repl {
         Esc                Clear the input box
         Newline            Shift+Enter (needs a key mapping) / Ctrl+J / \\+Enter at end of line
         Send               Enter
+
+        An unregistered folder is used once you trust it (asked on the first run,
+        or pass --trust). The answers are in trusted_folders.yaml in the app's
+        config directory.
 
         """)
     }

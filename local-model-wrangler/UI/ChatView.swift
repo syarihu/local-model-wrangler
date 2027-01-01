@@ -6,6 +6,8 @@ struct ChatView: View {
     @ObservedObject var processManager: ProcessManager
     @ObservedObject var configService: ConfigService
     @ObservedObject var targetService: ExplorationTargetService = .shared
+    /// Observed so folder targets appear and disappear with their trust.
+    @ObservedObject var folderTrust: FolderTrustService = .shared
     @ObservedObject var slashCommands: SlashCommandService = .shared
     /// High-frequency progress updates fire on `semanticIndex.progress`; this object itself
     /// publishes only the indexing toggle (boolean) and targetName. Because only
@@ -228,7 +230,7 @@ struct ChatView: View {
 
     private func continueConversation(session: ChatSession) {
         guard !chatService.isStreaming, !semanticIndex.isIndexing, let url = activeServerURL() else { return }
-        let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        let selectedTargets = chatService.targets(for: session)
         chatService.continueConversation(
             baseURL: url,
             modelName: modelIdentifier(),
@@ -354,13 +356,14 @@ struct ChatView: View {
         let lockReason: String? = lockedByBench
             ? L10n.chatTargetLockedBench
             : (lockedBySession ? L10n.chatTargetLockedSession : nil)
+        let selected = chatService.targets(for: session)
         return HStack(spacing: 8) {
             Image(systemName: "folder")
                 .foregroundColor(.secondary)
                 .chatFont(.caption)
 
             Menu {
-                if !session.targetIDs.isEmpty {
+                if !session.targetIDs.isEmpty || session.folderTarget != nil {
                     Button {
                         chatService.clearTargets(sessionID: session.id)
                     } label: {
@@ -414,9 +417,9 @@ struct ChatView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(targetLabel(session: session))
-                        .fontWeight(session.targetIDs.isEmpty ? .regular : .medium)
-                        .foregroundColor(session.targetIDs.isEmpty ? .secondary : .primary)
+                    Text(targetLabel(selected))
+                        .fontWeight(selected.isEmpty ? .regular : .medium)
+                        .foregroundColor(selected.isEmpty ? .secondary : .primary)
                     Image(systemName: "chevron.down")
                         .chatFont(.caption2)
                         .foregroundColor(.secondary)
@@ -463,8 +466,7 @@ struct ChatView: View {
         return TargetTree(topLevel: topLevel, childrenByParent: childrenByParent)
     }
 
-    private func targetLabel(session: ChatSession) -> String {
-        let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
+    private func targetLabel(_ selected: [ExplorationTarget]) -> String {
         if selected.isEmpty {
             return L10n.chatTargetNone
         } else if selected.count == 1 {
@@ -795,7 +797,6 @@ struct ChatView: View {
               !benchRunner.isRunning,
               let url = activeServerURL() else { return }
         guard let session = chatService.session(id: chatService.currentSessionID ?? UUID()) else { return }
-        let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
         let allTargets = targetService.targets
 
         let captured = inputText
@@ -811,12 +812,16 @@ struct ChatView: View {
                     targets: allTargets,
                     scope: cmd.scope
                 )
+                // Send to the session the command was typed in, with what it
+                // has now: the selection may have moved during the expansion.
+                guard chatService.session(id: session.id) != nil else { return }
                 chatService.send(
                     message: final,
                     displayContent: displayLabel,
                     baseURL: url,
                     modelName: modelIdentifier(),
-                    targets: selectedTargets
+                    targets: chatService.targets(for: session),
+                    sessionID: session.id
                 )
             }
         } else {
@@ -824,7 +829,7 @@ struct ChatView: View {
                 message: captured,
                 baseURL: url,
                 modelName: modelIdentifier(),
-                targets: selectedTargets
+                targets: chatService.targets(for: session)
             )
         }
     }
@@ -983,7 +988,6 @@ struct ChatView: View {
         let displayLabel = args.isEmpty ? "/\(cmd.slashName)" : "/\(cmd.slashName) \(args)"
         inputText = ""
         slashHighlightIndex = 0
-        let selectedTargets = targetService.targets.filter { session.targetIDs.contains($0.id) }
         let allTargets = targetService.targets
         Task {
             let argSubstituted = slashCommands.expand(cmd, arguments: args)
@@ -992,12 +996,16 @@ struct ChatView: View {
                 targets: allTargets,
                 scope: cmd.scope
             )
+            // Send to the session the command was picked in, with what it has
+            // now: the selection may have moved during the expansion.
+            guard chatService.session(id: session.id) != nil else { return }
             chatService.send(
                 message: final,
                 displayContent: displayLabel,
                 baseURL: url,
                 modelName: modelIdentifier(),
-                targets: selectedTargets
+                targets: chatService.targets(for: session),
+                sessionID: session.id
             )
         }
     }
@@ -1964,6 +1972,7 @@ private struct SessionRow: View {
     /// Observed to show "target project / branch" on the second line of the session row. Only the
     /// relevant row is re-evaluated on each session.targetIDs or branches update.
     @ObservedObject var targetService: ExplorationTargetService = .shared
+    @ObservedObject var folderTrust: FolderTrustService = .shared
     @ObservedObject var gitBranches: GitBranchService = .shared
 
     /// Flag to show the "regenerate title" button only on hover.
@@ -2026,7 +2035,7 @@ private struct SessionRow: View {
     /// "my-app / main" (plus a "+N more" suffix when several are selected). Empty string
     /// if nothing is selected.
     private var projectSubtitle: String {
-        let selected = targetService.targets.filter { session.targetIDs.contains($0.id) }
+        let selected = chatService.targets(for: session)
         guard let first = selected.first else { return "" }
         let label: String
         if let branch = gitBranches.branches[first.id], !branch.isEmpty {

@@ -1,5 +1,11 @@
 import Foundation
 
+/// How far a session may go in its folder target. Decided at session start.
+public enum FolderGrant: Sendable, Equatable {
+    case exploreOnly
+    case full
+}
+
 /// Defines permission levels for builtin and external tools in a chat session.
 public enum SessionMode: String, Codable, CaseIterable, Comparable, Sendable {
     /// Read-only. File exploration, semantic_search, and read-only gh/git subcommands only.

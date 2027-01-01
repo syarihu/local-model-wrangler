@@ -107,6 +107,7 @@ public enum BuiltinGitHubTools: BuiltinTool {
         if let scopeError = await ToolHelpers.ensurePathInScope(cwdURL, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
+        let environment = ToolHelpers.gitEnvironment(cwd: cwdURL.path, arguments: arguments)
         guard let ctx = ToolHelpers.approvalContext(arguments: arguments) else {
             return "Error: missing approval context (_session_id / _turn_id). This tool must be invoked through ChatService."
         }
@@ -115,7 +116,11 @@ public enum BuiltinGitHubTools: BuiltinTool {
         if let head {
             resolvedHead = head
         } else {
-            let h = await ToolHelpers.runGit(args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: cwdURL.path)
+            let h = await ToolHelpers.runGit(
+                args: ["rev-parse", "--abbrev-ref", "HEAD"],
+                cwd: cwdURL.path,
+                environment: environment
+            )
             resolvedHead = h.exitCode == 0
                 ? h.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 : "(current branch)"
@@ -169,7 +174,12 @@ public enum BuiltinGitHubTools: BuiltinTool {
             )
         }
 
-        let result = await ToolHelpers.runGh(args: ghArgs, cwd: cwdURL.path, stdin: Data(body.utf8))
+        let result = await ToolHelpers.runGh(
+            args: ghArgs,
+            cwd: cwdURL.path,
+            stdin: Data(body.utf8),
+            environment: environment
+        )
         if result.exitCode != 0 {
             if result.output.contains("failed to launch gh") {
                 return "Error: `gh` CLI not found. Install with `brew install gh` then run `gh auth login`."

@@ -8,7 +8,8 @@ public enum SystemPromptBuilder: Sendable {
     public static func systemPrompt(
         for targets: [ExplorationTarget],
         mode: SessionMode,
-        date: Date = Date()
+        date: Date = Date(),
+        gitAvailable: Bool = true
     ) -> String {
         var lines: [String] = []
 
@@ -26,7 +27,7 @@ public enum SystemPromptBuilder: Sendable {
                 lines.append("- \(target.name): \(target.path)")
             }
             lines.append("")
-            lines.append(capabilitySummary(for: mode))
+            lines.append(capabilitySummary(for: mode, gitAvailable: gitAvailable))
             lines.append("")
             lines.append("IMPORTANT: Use ONLY the function tools provided to you via the function-calling API for this turn.")
             lines.append("Do NOT print tool names, JSON, or any tool_calls block as plain text — the runtime executes function calls automatically.")
@@ -95,12 +96,13 @@ public enum SystemPromptBuilder: Sendable {
     /// Mode-linked capability description. Aligns the wording with the effective
     /// set passed in `tools[]` to suppress the local LLM hallucinating
     /// unadvertised tool names.
-    public static func capabilitySummary(for mode: SessionMode) -> String {
+    public static func capabilitySummary(for mode: SessionMode, gitAvailable: Bool = true) -> String {
         switch mode {
         case .explore:
             return "Available capabilities: file exploration "
                 + "(list_directory, read_file, search_files, search_files_regex, grep), "
-                + "semantic_search (when indexed), local git inspection (git), "
+                + "semantic_search (when indexed), "
+                + (gitAvailable ? "local git inspection (git), " : "")
                 + "GitHub via the gh CLI (gh), and live web lookups via web_search "
                 + "(Gemini-grounded Google Search; rate-limited per session — use sparingly) "
                 + "— all read-only. "

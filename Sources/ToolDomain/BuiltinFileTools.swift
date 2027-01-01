@@ -107,7 +107,13 @@ public enum BuiltinFileTools: BuiltinTool {
             return "Error: missing required argument 'content'"
         }
         let scopedTargetIDs = ToolHelpers.parseTargetIDs(arguments["_target_ids"])
-        let resolved = ToolHelpers.resolveURL(filePath)
+        let requested = ToolHelpers.resolveURL(filePath)
+        // Writing atomically replaces a final symlink instead of following it,
+        // so work on the resolved path that the scope check sees.
+        // `requested` is what messages name.
+        guard let resolved = ToolHelpers.canonicalURL(requested) else {
+            return ToolHelpers.unresolvablePath(requested)
+        }
         if let scopeError = await ToolHelpers.ensurePathInScope(resolved, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
@@ -120,11 +126,11 @@ public enum BuiltinFileTools: BuiltinTool {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             try content.write(to: resolved, atomically: true, encoding: .utf8)
             let action = isOverwrite ? "Overwrote" : "Created"
-            let header = "\(action) \(resolved.path) (\(content.count) chars)"
+            let header = "\(action) \(requested.path) (\(content.count) chars)"
             let diff = await ToolHelpers.generateUnifiedDiff(
                 oldContent: oldContent,
                 newContent: content,
-                label: resolved.lastPathComponent
+                label: requested.lastPathComponent
             )
             return ToolHelpers.appendDiff(to: header, diff: diff)
         } catch {
@@ -150,12 +156,18 @@ public enum BuiltinFileTools: BuiltinTool {
         }
         let replaceAll = (arguments["replace_all"] as? Bool) ?? false
         let scopedTargetIDs = ToolHelpers.parseTargetIDs(arguments["_target_ids"])
-        let resolved = ToolHelpers.resolveURL(filePath)
+        let requested = ToolHelpers.resolveURL(filePath)
+        // Writing atomically replaces a final symlink instead of following it,
+        // so work on the resolved path that the scope check sees.
+        // `requested` is what messages name.
+        guard let resolved = ToolHelpers.canonicalURL(requested) else {
+            return ToolHelpers.unresolvablePath(requested)
+        }
         if let scopeError = await ToolHelpers.ensurePathInScope(resolved, scopedTargetIDs: scopedTargetIDs) {
             return scopeError
         }
         guard FileManager.default.fileExists(atPath: resolved.path) else {
-            return "Error: file does not exist: \(resolved.path)"
+            return "Error: file does not exist: \(requested.path)"
         }
         do {
             let original = try String(contentsOf: resolved, encoding: .utf8)
@@ -179,11 +191,11 @@ public enum BuiltinFileTools: BuiltinTool {
                 replacedCount = 1
             }
             try updated.write(to: resolved, atomically: true, encoding: .utf8)
-            let header = "Edited \(resolved.path) (\(replacedCount) replacement\(replacedCount == 1 ? "" : "s"))"
+            let header = "Edited \(requested.path) (\(replacedCount) replacement\(replacedCount == 1 ? "" : "s"))"
             let diff = await ToolHelpers.generateUnifiedDiff(
                 oldContent: original,
                 newContent: updated,
-                label: resolved.lastPathComponent
+                label: requested.lastPathComponent
             )
             return ToolHelpers.appendDiff(to: header, diff: diff)
         } catch {

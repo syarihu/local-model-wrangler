@@ -51,6 +51,7 @@ public enum CLIClientMessage: Codable, Sendable {
     case setMode(SetMode)
     case cancelTurn
     case continueTurn
+    case trustResponse(TrustResponse)
     /// Ask the app to bring up the Anthropic-compatible proxy against the
     /// running backend (for `lmw run claude`) without a model reload. The app
     /// replies with a fresh `hello_ok` carrying the now-live `anthropicBaseURL`.
@@ -74,10 +75,24 @@ public enum CLIClientMessage: Codable, Sendable {
         /// `auto_command`). nil = the app's default mode.
         public var mode: String?
         public var cwd: String
+        /// How an unregistered `cwd` may be trusted: `ask` / `allow` /
+        /// `allow_once` / `explore_only`. nil from clients that predate this,
+        /// which get no folder target.
+        public var trust: String?
 
-        public init(mode: String?, cwd: String) {
+        public init(mode: String?, cwd: String, trust: String? = nil) {
             self.mode = mode
             self.cwd = cwd
+            self.trust = trust
+        }
+    }
+
+    /// Answer to `trust_request`.
+    public struct TrustResponse: Codable, Sendable {
+        public var trusted: Bool
+
+        public init(trusted: Bool) {
+            self.trusted = trusted
         }
     }
 
@@ -123,6 +138,7 @@ public enum CLIClientMessage: Codable, Sendable {
         case setMode = "set_mode"
         case cancelTurn = "cancel_turn"
         case continueTurn = "continue_turn"
+        case trustResponse = "trust_response"
         case ensureProxy = "ensure_proxy"
         case bye
     }
@@ -137,6 +153,7 @@ public enum CLIClientMessage: Codable, Sendable {
         case .setMode: self = try .setMode(c.decode(SetMode.self, forKey: .payload))
         case .cancelTurn: self = .cancelTurn
         case .continueTurn: self = .continueTurn
+        case .trustResponse: self = try .trustResponse(c.decode(TrustResponse.self, forKey: .payload))
         case .ensureProxy: self = .ensureProxy
         case .bye: self = .bye
         }
@@ -165,6 +182,9 @@ public enum CLIClientMessage: Codable, Sendable {
             try c.encode(Kind.cancelTurn, forKey: .type)
         case .continueTurn:
             try c.encode(Kind.continueTurn, forKey: .type)
+        case let .trustResponse(response):
+            try c.encode(Kind.trustResponse, forKey: .type)
+            try c.encode(response, forKey: .payload)
         case .ensureProxy:
             try c.encode(Kind.ensureProxy, forKey: .type)
         case .bye:
@@ -178,6 +198,9 @@ public enum CLIClientMessage: Codable, Sendable {
 public enum CLIServerMessage: Codable, Sendable {
     case helloOK(HelloOK)
     case sessionStarted(SessionStarted)
+    /// Asks whether the folder may be used; `session_started` follows the
+    /// answer. Only sent to a client that said `trust: ask`.
+    case trustRequest(TrustRequest)
     case turnStarted
     case textDelta(TextDelta)
     case assistantDone(AssistantDone)
@@ -223,27 +246,6 @@ public enum CLIServerMessage: Codable, Sendable {
             self.modelName = modelName
             self.openaiBaseUrl = openaiBaseUrl
             self.anthropicBaseUrl = anthropicBaseUrl
-        }
-    }
-
-    public struct SessionStarted: Codable, Sendable {
-        public var sessionId: UUID
-        public var mode: String
-        /// Display names of the exploration targets matched from the CLI's cwd.
-        /// Empty = no registered target contains cwd (chat works, repo tools
-        /// are not exposed to the LLM).
-        public var targets: [String]
-        /// Slash commands defined in the app (global + project scope for the
-        /// matched targets). The client merges these into its suggestion list
-        /// and sends an invocation as a plain user_message — the bridge
-        /// expands it server-side. Optional for wire compatibility.
-        public var slashCommands: [SlashCommandInfo]?
-
-        public init(sessionId: UUID, mode: String, targets: [String], slashCommands: [SlashCommandInfo]?) {
-            self.sessionId = sessionId
-            self.mode = mode
-            self.targets = targets
-            self.slashCommands = slashCommands
         }
     }
 
@@ -392,7 +394,7 @@ public enum CLIServerMessage: Codable, Sendable {
     public struct ServerError: Codable, Sendable {
         /// Stable machine-readable code: `version_mismatch` /
         /// `server_not_running` / `invalid_request` / `mode_locked` /
-        /// `internal`.
+        /// `untrusted_folder` / `internal`.
         public var code: String
         public var message: String
         public var fatal: Bool
@@ -411,6 +413,7 @@ public enum CLIServerMessage: Codable, Sendable {
     private enum Kind: String, Codable {
         case helloOK = "hello_ok"
         case sessionStarted = "session_started"
+        case trustRequest = "trust_request"
         case turnStarted = "turn_started"
         case textDelta = "text_delta"
         case assistantDone = "assistant_done"
@@ -430,6 +433,7 @@ public enum CLIServerMessage: Codable, Sendable {
         switch try c.decode(Kind.self, forKey: .type) {
         case .helloOK: self = try .helloOK(c.decode(HelloOK.self, forKey: .payload))
         case .sessionStarted: self = try .sessionStarted(c.decode(SessionStarted.self, forKey: .payload))
+        case .trustRequest: self = try .trustRequest(c.decode(TrustRequest.self, forKey: .payload))
         case .turnStarted: self = .turnStarted
         case .textDelta: self = try .textDelta(c.decode(TextDelta.self, forKey: .payload))
         case .assistantDone: self = try .assistantDone(c.decode(AssistantDone.self, forKey: .payload))
@@ -455,6 +459,9 @@ public enum CLIServerMessage: Codable, Sendable {
         case let .sessionStarted(p):
             try c.encode(Kind.sessionStarted, forKey: .type)
             try c.encode(p, forKey: .payload)
+        case let .trustRequest(request):
+            try c.encode(Kind.trustRequest, forKey: .type)
+            try c.encode(request, forKey: .payload)
         case .turnStarted:
             try c.encode(Kind.turnStarted, forKey: .type)
         case let .textDelta(p):
@@ -488,6 +495,49 @@ public enum CLIServerMessage: Codable, Sendable {
         case let .error(p):
             try c.encode(Kind.error, forKey: .type)
             try c.encode(p, forKey: .payload)
+        }
+    }
+}
+
+public extension CLIServerMessage {
+    struct SessionStarted: Codable, Sendable {
+        public var sessionId: UUID
+        public var mode: String
+        /// Display names of the session's targets: the registered one matched
+        /// from the CLI's cwd, or else the folder itself. Empty = chat works,
+        /// repo tools are not exposed to the LLM.
+        public var targets: [String]
+        /// Slash commands defined in the app (global + project scope for the
+        /// matched targets). The client merges these into its suggestion list
+        /// and sends an invocation as a plain user_message — the bridge
+        /// expands it server-side. Optional for wire compatibility.
+        public var slashCommands: [SlashCommandInfo]?
+        /// Why there is no target (`too_broad` / `declined` /
+        /// `declined_not_saved`) or a limited one (`explore_only` /
+        /// `trusted_not_saved`). `*_not_saved`: the answer holds for this
+        /// session only because it could not be saved.
+        public var targetNote: String?
+
+        public init(
+            sessionId: UUID,
+            mode: String,
+            targets: [String],
+            slashCommands: [SlashCommandInfo]?,
+            targetNote: String? = nil
+        ) {
+            self.sessionId = sessionId
+            self.mode = mode
+            self.targets = targets
+            self.slashCommands = slashCommands
+            self.targetNote = targetNote
+        }
+    }
+
+    struct TrustRequest: Codable, Sendable {
+        public var path: String
+
+        public init(path: String) {
+            self.path = path
         }
     }
 }
