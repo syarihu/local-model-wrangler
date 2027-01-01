@@ -1,0 +1,53 @@
+# The size and complexity limits are fitted to the existing code. `warning` marks
+# the outliers worth splitting up, and `error` sits above the current maximum, so
+# today's code passes. Lower them as the code is split up. Rules not listed here
+# keep their defaults.
+
+excluded:
+  - .build
+  - .claude
+
+identifier_name:
+  # Short names (`i`, `fm`, `ok`) are used throughout.
+  min_length:
+    warning: 1
+    error: 1
+  excluded:
+    # Keys of the OpenAI-compatible API response, decoded as they are.
+    - ^prompt_tokens$
+    - ^completion_tokens$
+    - ^total_tokens$
+    - ^finish_reason$
+    - ^tool_calls$
+
+line_length:
+  warning: 200
+  error: 500
+
+file_length:
+  warning: 1200
+  error: 3500
+
+type_body_length:
+  warning: 850
+  error: 1800
+
+function_body_length:
+  warning: 130
+  error: 320
+
+cyclomatic_complexity:
+  warning: 20
+  error: 75
+
+function_parameter_count:
+  warning: 9
+  error: 18
+
+large_tuple:
+  warning: 4
+  error: 5
+
+nesting:
+  type_level:
+    warning: 2

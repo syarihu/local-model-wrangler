@@ -161,6 +161,8 @@ public enum BuiltinCommandTools: BuiltinTool {
     private static let runCommandLogMinPruneAgeSec: TimeInterval = 300
     private static let readCommandLogMaxChars = OutputCaps.readCommandLogMaxChars
 
+    // The patterns are literals, so a failure here is a programming error.
+    // swiftlint:disable force_try
     private static let runCommandCompilerErrorMarkerRegex = try! NSRegularExpression(
         pattern: "(?i)^\\s*e:\\s"
     )
@@ -170,6 +172,7 @@ public enum BuiltinCommandTools: BuiltinTool {
     private static let runCommandWarningRegex = try! NSRegularExpression(
         pattern: "(?i)(^\\s*w:\\s|\\b(warning|warnings|warn)\\b)"
     )
+    // swiftlint:enable force_try
     private static let runCommandApprovalSingleLineMax = 400
     private static let runCommandApprovalDetailMax = 4 * 1024
 
