@@ -308,6 +308,15 @@ public enum BuiltinShellTools: BuiltinTool {
                 timeoutSeconds: ShellHelper.runShellDefaultTimeoutSec
             )
             let trimmedOutput = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if executable == "git", meansDifferencesFound(
+                subcommand: args.first,
+                exitCode: result.exitCode,
+                timedOut: result.timedOut,
+                output: result.output
+            ) {
+                let header = "Differences found (git exited with code 1)"
+                return trimmedOutput.isEmpty ? header : "\(header)\n\(trimmedOutput)"
+            }
             if result.exitCode != 0 {
                 let body = trimmedOutput.isEmpty ? "(no output)" : trimmedOutput
                 return "Error: \(commandDescription) exited with code \(result.exitCode)\n\(body)"
@@ -316,5 +325,20 @@ public enum BuiltinShellTools: BuiltinTool {
         } catch {
             return "Error: failed to run \(commandDescription): \(error.localizedDescription)"
         }
+    }
+
+    /// `git diff` exits 1 for differences, but also when it cannot read a file
+    /// or when the macOS shim cannot start git.
+    static func meansDifferencesFound(subcommand: String?, exitCode: Int32, timedOut: Bool, output: String) -> Bool {
+        guard subcommand == "diff", exitCode == 1, !timedOut else { return false }
+        let lines = output.split(whereSeparator: \.isNewline)
+        // Not `fatal:` or `warning:`, which can come with real differences.
+        guard let failure = lines.firstIndex(where: { line in
+            ["error: ", "xcrun: error: ", "xcode-select: "].contains { line.hasPrefix($0) }
+        }) else { return true }
+        // `--word-diff` content has no line prefix, so a real diff can contain such
+        // a line. With color, escape codes precede the header.
+        let header = #/(\x1B\[[0-9;]*m)*diff --(git|cc) /#
+        return lines[..<failure].contains { $0.prefixMatch(of: header) != nil }
     }
 }
