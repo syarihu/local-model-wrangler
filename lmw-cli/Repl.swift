@@ -150,7 +150,7 @@ actor Repl {
         .init(name: "mode", argumentHint: "<mode>", description: "Change the mode (before the first message)"),
         .init(name: "continue", argumentHint: "", description: "Continue a turn that stopped"),
         .init(name: "cancel", argumentHint: "", description: "Cancel the running turn"),
-        .init(name: "quit", argumentHint: "", description: "Quit"),
+        .init(name: "quit", argumentHint: "", description: "Quit")
     ]
     /// Set when the user asked to quit; the event loop ending then exits 0
     /// instead of reporting a lost connection.
