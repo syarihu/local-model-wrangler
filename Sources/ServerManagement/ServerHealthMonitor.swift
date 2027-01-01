@@ -6,12 +6,15 @@ public final class ServerHealthMonitor {
 
     private var monitors: [String: MonitorState] = [:]
     private let maxFailures = 3
+    /// Never reused, so that a late response to a replaced monitor is dropped.
+    private var lastGeneration = 0
 
     private struct MonitorState {
         var timer: Timer?
         var consecutiveFailures: Int = 0
         var generation: Int = 0
         var healthURL: String
+        var treats503AsLoading: Bool
         var callback: @Sendable (Bool) -> Void
     }
 
@@ -19,8 +22,12 @@ public final class ServerHealthMonitor {
 
     // MARK: - Single Monitor (legacy, used by ProcessManager)
 
-    public func startMonitoring(url: String = "http://localhost:8080/health", onStatusChange: @escaping @Sendable (Bool) -> Void) {
-        startMonitoring(id: "__llm_server__", url: url, onStatusChange: onStatusChange)
+    public func startMonitoring(
+        url: String = "http://localhost:8080/health",
+        treats503AsLoading: Bool = false,
+        onStatusChange: @escaping @Sendable (Bool) -> Void
+    ) {
+        startMonitoring(id: "__llm_server__", url: url, treats503AsLoading: treats503AsLoading, onStatusChange: onStatusChange)
     }
 
     public func stopMonitoring() {
@@ -29,11 +36,17 @@ public final class ServerHealthMonitor {
 
     // MARK: - Multi Monitor
 
-    public func startMonitoring(id: String, url: String, onStatusChange: @escaping @Sendable (Bool) -> Void) {
+    public func startMonitoring(
+        id: String,
+        url: String,
+        treats503AsLoading: Bool = false,
+        onStatusChange: @escaping @Sendable (Bool) -> Void
+    ) {
         stopMonitoring(id: id)
 
-        let generation = (monitors[id]?.generation ?? 0) + 1
-        var state = MonitorState(healthURL: url, callback: onStatusChange)
+        lastGeneration += 1
+        let generation = lastGeneration
+        var state = MonitorState(healthURL: url, treats503AsLoading: treats503AsLoading, callback: onStatusChange)
         state.generation = generation
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -62,6 +75,19 @@ public final class ServerHealthMonitor {
         }
     }
 
+    enum Reading: Equatable {
+        case healthy
+        case loading
+        case unreachable
+    }
+
+    /// Any HTTP response counts as healthy, except that llama-server answers
+    /// 503 while it is still loading the model.
+    nonisolated static func reading(reachable: Bool, statusCode: Int?, treats503AsLoading: Bool) -> Reading {
+        guard reachable else { return .unreachable }
+        return treats503AsLoading && statusCode == 503 ? .loading : .healthy
+    }
+
     private func checkHealth(id: String, generation: Int) {
         guard let state = monitors[id], state.generation == generation else { return }
         guard let url = URL(string: state.healthURL) else { return }
@@ -70,12 +96,20 @@ public final class ServerHealthMonitor {
             Task { @MainActor in
                 guard let self, var currentState = self.monitors[id], currentState.generation == generation else { return }
 
-                let healthy = (error == nil && response != nil)
-                if healthy {
+                switch Self.reading(
+                    reachable: error == nil && response != nil,
+                    statusCode: (response as? HTTPURLResponse)?.statusCode,
+                    treats503AsLoading: currentState.treats503AsLoading
+                ) {
+                case .healthy:
                     currentState.consecutiveFailures = 0
                     self.monitors[id] = currentState
                     currentState.callback(true)
-                } else {
+                case .loading:
+                    // Alive but not ready: neither a success nor a failure.
+                    currentState.consecutiveFailures = 0
+                    self.monitors[id] = currentState
+                case .unreachable:
                     currentState.consecutiveFailures += 1
                     self.monitors[id] = currentState
                     if currentState.consecutiveFailures >= self.maxFailures {

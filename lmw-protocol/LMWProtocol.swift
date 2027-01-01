@@ -56,6 +56,11 @@ public enum CLIClientMessage: Codable, Sendable {
     /// running backend (for `lmw run claude`) without a model reload. The app
     /// replies with a fresh `hello_ok` carrying the now-live `anthropicBaseURL`.
     case ensureProxy
+    /// Wait for the chat server, starting it first if asked to. The app replies
+    /// like `ensureProxy`: a fresh `hello_ok`, or a non-fatal
+    /// `server_start_failed` error. Only send it when `hello_ok` carried
+    /// `serverStatus`: older apps drop the connection on unknown frames.
+    case ensureServer(EnsureServer)
     case bye
 
     public struct Hello: Codable, Sendable {
@@ -84,6 +89,15 @@ public enum CLIClientMessage: Codable, Sendable {
             self.mode = mode
             self.cwd = cwd
             self.trust = trust
+        }
+    }
+
+    public struct EnsureServer: Codable, Sendable {
+        /// False only waits for a server that is already on its way up.
+        public var startIfStopped: Bool
+
+        public init(startIfStopped: Bool) {
+            self.startIfStopped = startIfStopped
         }
     }
 
@@ -140,6 +154,7 @@ public enum CLIClientMessage: Codable, Sendable {
         case continueTurn = "continue_turn"
         case trustResponse = "trust_response"
         case ensureProxy = "ensure_proxy"
+        case ensureServer = "ensure_server"
         case bye
     }
 
@@ -155,6 +170,7 @@ public enum CLIClientMessage: Codable, Sendable {
         case .continueTurn: self = .continueTurn
         case .trustResponse: self = try .trustResponse(c.decode(TrustResponse.self, forKey: .payload))
         case .ensureProxy: self = .ensureProxy
+        case .ensureServer: self = try .ensureServer(c.decode(EnsureServer.self, forKey: .payload))
         case .bye: self = .bye
         }
     }
@@ -187,6 +203,9 @@ public enum CLIClientMessage: Codable, Sendable {
             try c.encode(response, forKey: .payload)
         case .ensureProxy:
             try c.encode(Kind.ensureProxy, forKey: .type)
+        case let .ensureServer(p):
+            try c.encode(Kind.ensureServer, forKey: .type)
+            try c.encode(p, forKey: .payload)
         case .bye:
             try c.encode(Kind.bye, forKey: .type)
         }
@@ -233,19 +252,24 @@ public enum CLIServerMessage: Codable, Sendable {
         /// not running. Optional on the wire for compatibility. See the note on
         /// `openaiBaseUrl` for why this is `Url`, not `URL`.
         public var anthropicBaseUrl: String?
+        /// `stopped` / `starting` / `running` / `error`. nil from apps that
+        /// predate `ensure_server`.
+        public var serverStatus: String?
 
         public init(
             protocolVersion: Int,
             serverRunning: Bool,
             modelName: String,
             openaiBaseUrl: String? = nil,
-            anthropicBaseUrl: String? = nil
+            anthropicBaseUrl: String? = nil,
+            serverStatus: String? = nil
         ) {
             self.protocolVersion = protocolVersion
             self.serverRunning = serverRunning
             self.modelName = modelName
             self.openaiBaseUrl = openaiBaseUrl
             self.anthropicBaseUrl = anthropicBaseUrl
+            self.serverStatus = serverStatus
         }
     }
 
@@ -394,7 +418,7 @@ public enum CLIServerMessage: Codable, Sendable {
     public struct ServerError: Codable, Sendable {
         /// Stable machine-readable code: `version_mismatch` /
         /// `server_not_running` / `invalid_request` / `mode_locked` /
-        /// `untrusted_folder` / `internal`.
+        /// `untrusted_folder` / `server_start_failed` / `internal`.
         public var code: String
         public var message: String
         public var fatal: Bool

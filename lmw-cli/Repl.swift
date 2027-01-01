@@ -114,6 +114,7 @@ actor Repl {
     /// once session_started fills in mode/targets.
     private var modelName = ""
     private var serverRunning = false
+    private var serverStatus: String?
     /// Renders streamed agent text from Markdown to ANSI, line by line.
     private var markdown = MarkdownRenderer()
     /// Most recent context-usage fragment from turn_done (e.g. `ctx 12%`),
@@ -352,7 +353,7 @@ actor Repl {
         let shortModel = (modelName as NSString).lastPathComponent
         ui.emit(ANSI.bold(ANSI.cyan("◆ Local Model Wrangler")) + ANSI.dim("  \(shortModel)") + "\n")
         if !serverRunning {
-            ui.emit(ANSI.yellow("  The LLM server is stopped. Start it from the app's menu bar.") + "\n")
+            ui.emit(ANSI.yellow("  " + ServerStarter.stoppedNotice(serverStatus: serverStatus)) + "\n")
         }
         let targetText = targets.isEmpty
             ? ANSI.yellow(Self.noTargetText(note: note))
@@ -480,6 +481,7 @@ actor Repl {
         case let .helloOK(p):
             modelName = p.modelName
             serverRunning = p.serverRunning
+            serverStatus = p.serverStatus
 
         case let .sessionStarted(p):
             sessionID = p.sessionId
@@ -747,13 +749,14 @@ actor Repl {
             }
 
         case let .error(p):
+            let message = ServerStarter.hinted(p, serverStatus: serverStatus)
             if isStructuredOutput {
-                emitDiagnostic("error[\(p.code)]: \(p.message)\n")
+                emitDiagnostic("error[\(p.code)]: \(message)\n")
             } else {
-                ui.emit(ANSI.red("error[\(p.code)]: \(p.message)") + "\n")
+                ui.emit(ANSI.red("error[\(p.code)]: \(message)") + "\n")
             }
             failureReason = p.code
-            failureError = p.message
+            failureError = message
             // The trust question stays open through a non-fatal error.
             if !p.fatal, awaitingTrust { return }
             // Without a first session nothing else is going to arrive.

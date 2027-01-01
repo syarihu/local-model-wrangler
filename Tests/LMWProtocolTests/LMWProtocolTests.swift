@@ -31,6 +31,31 @@ struct LMWProtocolTests {
         #expect(started.targetNote == "too_broad")
     }
 
+    @Test("Server start messages round trip")
+    func serverStartMessages() throws {
+        guard case let .ensureServer(request) = try roundTrip(
+            CLIClientMessage.ensureServer(.init(startIfStopped: true))
+        ) else { Issue.record("wrong kind"); return }
+        #expect(request.startIfStopped)
+
+        guard case let .helloOK(hello) = try roundTrip(CLIServerMessage.helloOK(.init(
+            protocolVersion: 1, serverRunning: false, modelName: "m", serverStatus: "starting"
+        ))) else { Issue.record("wrong kind"); return }
+        #expect(hello.serverStatus == "starting")
+    }
+
+    @Test("A hello_ok without server_status decodes")
+    func legacyHelloOK() throws {
+        let payload = #"{"model_name":"m","protocol_version":1,"server_running":false}"#
+        let frame = #"{"payload":"# + payload + #","type":"hello_ok","v":1}"#
+        guard case let .helloOK(hello) = try LMWProtocol.decoder().decode(
+            CLIServerMessage.self,
+            from: Data(frame.utf8)
+        ) else { Issue.record("wrong kind"); return }
+        #expect(hello.serverStatus == nil)
+        #expect(!hello.serverRunning)
+    }
+
     @Test("Frames from peers without the new fields still decode")
     func legacyFrames() throws {
         let start = #"{"payload":{"cwd":"/tmp"},"type":"start_session","v":1}"#

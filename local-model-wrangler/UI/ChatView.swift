@@ -198,7 +198,7 @@ struct ChatView: View {
                 Image(systemName: "circle")
                     .foregroundColor(.secondary)
                     .chatFont(.caption)
-                Text(L10n.chatServerStoppedHint)
+                Text(processManager.status == .starting ? processManager.status.label : L10n.chatServerStoppedHint)
                     .chatFont(.caption)
                     .foregroundColor(.secondary)
             }
