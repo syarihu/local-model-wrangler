@@ -60,6 +60,9 @@ public final class ProcessManager: ObservableObject {
     /// claude`) against an already-running single-mode backend, without a model
     /// reload. Distinct from proxy *mode*, where the proxy is `process` itself.
     private var auxProxyProcess: Process?
+    /// The process stopped because its partner exited. Its shutdown output would
+    /// push the reason for the exit out of the log tail that `lmw` reports.
+    private var silencedProcess: Process?
     /// Set once a standalone proxy is confirmed healthy on the proxy port —
     /// possibly one *adopted* from a previous app run (orphan), for which we
     /// hold no `Process` handle. Detection is therefore port/health based, not
@@ -73,6 +76,9 @@ public final class ProcessManager: ObservableObject {
     private var startedModel: ModelConfig?
     /// Why the last `start` was refused, when another program held a port.
     private var portRefusal: String?
+    /// Why the server last exited on its own. Kept apart from the log, whose
+    /// late output can push it out of the tail.
+    private var exitReason: String?
     /// Exists only while a server is on its way up.
     /// `stops`: the `stopGeneration` the wait began with.
     private var readinessWait: (stops: Int, task: Task<ServerStartOutcome, Never>)?
@@ -136,6 +142,7 @@ public final class ProcessManager: ObservableObject {
         startGeneration += 1
         startedModel = model
         portRefusal = nil
+        exitReason = nil
 
         if useMLXProxy {
             startProxyMode(model: model)
@@ -162,6 +169,7 @@ public final class ProcessManager: ObservableObject {
         proc.environment = ServerPort.environment(for: CommandLineBuilder.mlxBackendPort)
 
         configurePipes(for: proc, queue: queue)
+        watchExit(of: proc)
 
         do {
             try proc.run()
@@ -197,6 +205,7 @@ public final class ProcessManager: ObservableObject {
         proxy.currentDirectoryURL = CommandLineBuilder.mlxProxyRepoPath
         proxy.environment = proxyEnvironment(for: model)
         configurePipes(for: proxy, queue: queue)
+        watchExit(of: proxy)
 
         do {
             try proxy.run()
@@ -210,12 +219,13 @@ public final class ProcessManager: ObservableObject {
             return
         }
 
-        // Proxy itself checks the backend via /health, so we only monitor the proxy.
+        // The proxy's /health also says whether the backend is ready, so only the
+        // proxy is polled.
         let healthURL = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: true)
-        healthMonitor.startMonitoring(url: healthURL, treats503AsLoading: true) { [weak self] healthy in
+        healthMonitor.startMonitoring(url: healthURL, expectsProxyHealth: true) { [weak self] healthy in
             Task { @MainActor in
                 guard let self else { return }
-                if healthy, self.process === proxy, proxy.isRunning {
+                if healthy, self.process === proxy, proxy.isRunning, backend.isRunning {
                     self.status = .running
                 } else if !healthy {
                     self.handleServerDown()
@@ -335,13 +345,8 @@ public final class ProcessManager: ObservableObject {
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        guard let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            return false
-        }
-        return json["backend"] as? Bool == true
+        guard let (data, response) = try? await session.data(from: url) else { return false }
+        return ServerHealthMonitor.proxyReportsBackend(statusCode: (response as? HTTPURLResponse)?.statusCode, body: data)
     }
 
     private func startSingleProcess(model: ModelConfig) {
@@ -377,6 +382,7 @@ public final class ProcessManager: ObservableObject {
     public func stop() {
         stopGeneration += 1
         portRefusal = nil
+        exitReason = nil
         healthMonitor.stopMonitoring()
         status = .stopped
 
@@ -488,19 +494,18 @@ public final class ProcessManager: ObservableObject {
         // who was waiting. A request made after a stop is a new one.
         if let wait = readinessWait, wait.stops == stopGeneration { return await wait.task.value }
 
-        // The proxy can die on its own and leave the backend holding the port.
-        let orphanedBackend = process == nil && backendProcess != nil
+        // An exit may not have been handled yet.
         let entry = ServerStartWait.entry(
             status: status,
             hasProcess: process != nil,
-            hasExitedProcess: orphanedBackend || [process, backendProcess].contains { $0?.isRunning == false },
+            hasExitedProcess: [process, backendProcess].contains { $0?.isRunning == false },
             startIfStopped: startIfStopped
         )
         switch entry {
         case .refuseStopped:
             return .failed(ServerStartWait.stoppedReason)
         case .refuseExited:
-            return await failureAfterExit(generation: startGeneration)
+            return await failureAfterExit()
         case .restart:
             // Before the task, which only runs once the processes may have changed.
             stop()
@@ -540,7 +545,8 @@ public final class ProcessManager: ObservableObject {
         return nil
     }
 
-    private func pollUntilReady(timeout: TimeInterval) async -> ServerStartOutcome {
+    /// Internal for tests.
+    func pollUntilReady(timeout: TimeInterval) async -> ServerStartOutcome {
         let deadline = Date().addingTimeInterval(timeout)
         var generation = startGeneration
         var stops = stopGeneration
@@ -559,7 +565,8 @@ public final class ProcessManager: ObservableObject {
                 status: status,
                 stopped: stops != stopGeneration,
                 hasProcess: !watched.isEmpty,
-                processExited: watched.contains { !$0.isRunning },
+                // An exit handled before the first look leaves nothing to watch.
+                processExited: exitReason != nil || watched.contains { !$0.isRunning },
                 backendReady: backendReady,
                 proxyReady: proxyReady,
                 timedOut: Date() >= deadline
@@ -570,7 +577,7 @@ public final class ProcessManager: ObservableObject {
                 // A start made elsewhere during the wait may have been refused.
                 return .failed(portRefusal ?? ServerStartWait.stoppedReason)
             case .exited:
-                return await failureAfterExit(generation: generation)
+                return await failureAfterExit()
             case .timedOut:
                 return .failed(ServerStartWait.timeoutReason(seconds: Int(timeout)))
             case .wait:
@@ -579,20 +586,20 @@ public final class ProcessManager: ObservableObject {
         }
     }
 
-    private func failureAfterExit(generation: Int) async -> ServerStartOutcome {
-        let reason = await logFailureReason("The server process exited before it was ready.")
-        // Clears what is left behind: the status can stay `starting`, and in
-        // proxy mode the other process keeps running.
-        if generation == startGeneration { stop() }
-        return .failed(reason)
+    private func failureAfterExit() async -> ServerStartOutcome {
+        await .failed(logFailureReason("The server process exited before it was ready."))
     }
 
     private func logFailureReason(_ summary: String) async -> String {
+        let generation = startGeneration
+        let handled = exitReason
         // The last output can still be on its way from the pipe.
         try? await Task.sleep(nanoseconds: 300_000_000)
         logBuffer.flush()
-        let tail = ServerStartWait.logTail(logBuffer.logLines)
-        return ([summary] + tail + ["Log: \(serverLogFileURL.path)"]).joined(separator: "\n")
+        // The exit may be handled only during the sleep. A later start's is not ours.
+        let exit = handled ?? (generation == startGeneration ? exitReason : nil)
+        let tail = ServerStartWait.logTail(logBuffer.logLines).filter { $0 != exit }
+        return ([summary] + [exit].compactMap { $0 } + tail + ["Log: \(serverLogFileURL.path)"]).joined(separator: "\n")
     }
 
     private func probeBackendReady() async -> Bool {
@@ -630,15 +637,22 @@ public final class ProcessManager: ObservableObject {
         proc.standardOutput = stdout
         proc.standardError = stderr
 
-        observePipe(stdout, queue: queue) { [weak self] text in
+        // Not the process itself, which holds the pipes.
+        let source = ObjectIdentifier(proc)
+        let receive: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in
-                self?.appendLog(text)
+                self?.appendOutput(text, from: source)
             }
         }
-        observePipe(stderr, queue: queue) { [weak self] text in
-            Task { @MainActor in
-                self?.appendLog(text)
-            }
+        observePipe(stdout, queue: queue, handler: receive)
+        observePipe(stderr, queue: queue, handler: receive)
+    }
+
+    private func appendOutput(_ text: String, from source: ObjectIdentifier) {
+        if let silencedProcess, ObjectIdentifier(silencedProcess) == source {
+            appendToServerLogFile(text)
+        } else {
+            appendLog(text)
         }
     }
 
@@ -691,19 +705,71 @@ public final class ProcessManager: ObservableObject {
         appendLog("\n===== [server-session \(timestamp)] \(note) =====\n")
     }
 
+    /// For a server that stops answering while alive. Exits belong to
+    /// `handleExit`, and a late health result after one changes nothing.
     private func handleServerDown() {
-        if let proc = process, !proc.isRunning {
-            healthMonitor.stopMonitoring()
-            process = nil
-            startedAt = nil
-            status = .stopped
-            teardownAuxProxy()
-        } else if let startedAt, Date().timeIntervalSince(startedAt) < startupGracePeriod {
+        guard process != nil, [process, backendProcess].allSatisfy({ $0?.isRunning != false }) else { return }
+        if let startedAt, Date().timeIntervalSince(startedAt) < startupGracePeriod {
             // keep .starting during grace period
         } else {
             startedAt = nil
             status = .error
             appendLog("[server] stopped responding")
         }
+    }
+
+    // MARK: - Exit
+
+    /// Must be called before `run`, so that an immediate exit is not missed.
+    private func watchExit(of proc: Process) {
+        proc.terminationHandler = { [weak self] exited in
+            Task { @MainActor in
+                self?.handleExit(of: exited)
+            }
+        }
+    }
+
+    /// One server process cannot serve without the other, so an exit of either
+    /// takes both down. Deliberate stops drop the handles first and are ignored
+    /// here. Neither generation is bumped: a `lmw` wait has to see this as an
+    /// exit, not as a stop or a new server.
+    func handleExit(of proc: Process) {
+        guard proc === process || proc === backendProcess else { return }
+        let role: ServerExit.Role = proc === backendProcess ? .backend : backendProcess == nil ? .server : .proxy
+        let partner = proc === process ? backendProcess : process
+        // One that has exited too may still have its own reason on the way.
+        let survivor = partner?.isRunning == true ? partner : nil
+        let outcome = ServerExit.outcome(
+            status: status,
+            exited: role,
+            signaled: proc.terminationReason == .uncaughtSignal,
+            code: proc.terminationStatus,
+            stopsPartner: survivor != nil
+        )
+
+        healthMonitor.stopMonitoring()
+        startedAt = nil
+        appendLog(outcome.message)
+        exitReason = outcome.message
+        silencedProcess = survivor
+        cleanupProcess()
+        status = outcome.status
+    }
+
+    /// For tests: runs stand-in processes and tracks them as `start` does.
+    func runStandIns(process: Process, backend: Process? = nil, status: ServerStatus) throws {
+        let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
+        if let backend {
+            configurePipes(for: backend, queue: queue)
+            watchExit(of: backend)
+            try backend.run()
+            backendProcess = backend
+        }
+        configurePipes(for: process, queue: queue)
+        watchExit(of: process)
+        try process.run()
+        self.process = process
+        self.status = status
+        exitReason = nil
     }
 }

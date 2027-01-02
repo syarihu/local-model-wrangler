@@ -47,6 +47,19 @@ struct ServerManagementTests {
         #expect(specArgs.contains("--chat-template-kwargs"))
     }
 
+    @Test("The health URL is the proxy's whenever the proxy is used", arguments: [
+        ("llama", false, "http://localhost:8080/health"),
+        ("llama", true, "http://localhost:8888/health"),
+        ("mlx", false, "http://localhost:8080/v1/models"),
+        ("mlx", true, "http://localhost:8888/health")
+    ])
+    @MainActor
+    func healthCheckURL(backend: String, useProxy: Bool, expected: String) {
+        var model = ModelConfig(id: "test", name: "Test")
+        model.backend = backend
+        #expect(CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: useProxy) == expected)
+    }
+
     @Test("KV cache types default to q8_0 and respect explicit values")
     @MainActor
     func llamaKVCacheTypes() throws {

@@ -94,12 +94,12 @@ public struct CommandLineBuilder {
     }
 
     public static func healthCheckURL(for model: ModelConfig, useMLXProxy: Bool) -> String {
+        // The proxy fronts either backend, and is not ready when the backend is.
+        if useMLXProxy {
+            return "http://localhost:\(mlxProxyPort)/health"
+        }
         if model.isMLX {
-            if useMLXProxy {
-                return "http://localhost:\(mlxProxyPort)/health"
-            } else {
-                return "http://localhost:\(mlxBackendPort)/v1/models"
-            }
+            return "http://localhost:\(mlxBackendPort)/v1/models"
         }
         return "http://localhost:8080/health"
     }
