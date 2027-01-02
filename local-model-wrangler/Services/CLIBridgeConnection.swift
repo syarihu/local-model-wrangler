@@ -153,9 +153,13 @@ final class CLIBridgeConnection {
     /// running backend (no model reload), then report the refreshed base URLs.
     private func handleEnsureProxy() {
         Task { @MainActor in
-            _ = await ProcessManager.shared.ensureAnthropicProxy()
+            let failure = await ProcessManager.shared.ensureAnthropicProxy()
             guard !closed else { return }
-            sendHelloOK()
+            if let failure {
+                sendError(code: "proxy_start_failed", message: failure, fatal: false)
+            } else {
+                sendHelloOK()
+            }
         }
     }
 

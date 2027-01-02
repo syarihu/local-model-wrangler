@@ -2450,6 +2450,16 @@ enum L10n {
         string("server.start_error.start_failed", detail)
     }
 
+    /// Error: another program holds the port. `%1$@` port, `%2$@` process name, `%3$@` process ID.
+    static func serverStartErrorPortInUse(_ port: Int, name: String, pid: Int32) -> String {
+        string("server.start_error.port_in_use", String(port), name, String(pid))
+    }
+
+    /// Error: the port is taken by a process that could not be identified. `%@` is the port.
+    static func serverStartErrorPortInUseUnknown(_ port: Int) -> String {
+        string("server.start_error.port_in_use_unknown", String(port))
+    }
+
     // MARK: OAuth errors surfaced in the UI (MCPOAuthService.OAuthError)
 
     /// Error: the authorization server metadata could not be fetched.

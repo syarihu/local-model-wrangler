@@ -227,7 +227,7 @@ flowchart TD
 | | `Model` | Pure immutable domain value types: `AppSettings`, `ModelsConfig`, `RepoConfig`, `ServerStatus`, `ChatMessage`, `ChatSession`, `ToolInvocation`, `ToolOutcome`, `SessionMode`, `SlashCommand`. |
 | | `LMWProtocol` | Wire DTOs and newline-delimited JSON (NDJSON) framing shared between the app daemon and the `lmw` CLI. |
 | **Infrastructure** | `Storage` | Persistent configuration and disk I/O: `ConfigService` (`models.yaml`), `RepoService` (`repos.yaml`), `KeychainService`, `EmbeddingCacheService`. |
-| | `ServerManagement` | Backend process lifecycles & monitoring: `CommandLineBuilder` (llama.cpp/MLX args), `ProcessManager`, `ServerHealthMonitor`, `BackendStatsService`, `MCPServerManager`, `EmbeddingServerService`. |
+| | `ServerManagement` | Backend process lifecycles & monitoring: `CommandLineBuilder` (llama.cpp/MLX args), `ProcessManager`, `ServerHealthMonitor`, `BackendStatsService`, `MCPServerManager`, `EmbeddingServerService`, `ServerPort`. |
 | | `MCPClient` | Model Context Protocol client: `MCPClient` (JSON-RPC over Streamable HTTP / stdio), `MCPStdioTransport`, `MCPOAuthService`, `LoopbackCallbackServer`, `ExternalMCPService`, `MCPRegistry`. |
 | **Domain** | `ToolDomain` | Tool execution runtime: `BuiltinTool` protocol, `ToolEnvironment`, partitioned tools (`BuiltinFileTools`, `BuiltinGitTools`, `BuiltinGitHubTools`, `BuiltinCommandTools`, `BuiltinShellTools`, `BuiltinDatetimeTool`), `MCPTool`. |
 | | `IndexDomain` | Code indexing & workspace discovery: `SemanticIndexService` (chunking & embeddings), `GlobalContextIndexService` (architecture rules & context files), `FSEventsWatcher`, `IndexJanitorService`. |

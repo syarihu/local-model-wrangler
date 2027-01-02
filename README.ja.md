@@ -227,7 +227,7 @@ flowchart TD
 | | `Model` | 純粋な不変ドメイン値型: `AppSettings`, `ModelsConfig`, `RepoConfig`, `ServerStatus`, `ChatMessage`, `ChatSession`, `ToolInvocation`, `ToolOutcome`, `SessionMode`, `SlashCommand` |
 | | `LMWProtocol` | アプリ本体デーモンと `lmw` CLI 間の Wire DTO および改行区切り JSON（NDJSON）フレーミング |
 | **Infrastructure** | `Storage` | 設定永続化とディスク I/O: `ConfigService` (`models.yaml`), `RepoService` (`repos.yaml`), `KeychainService`, `EmbeddingCacheService` |
-| | `ServerManagement` | ローカル LLM プロセス管理と死活監視: `CommandLineBuilder` (llama.cpp/MLX 引数組み立て), `ProcessManager`, `ServerHealthMonitor`, `BackendStatsService`, `MCPServerManager`, `EmbeddingServerService` |
+| | `ServerManagement` | ローカル LLM プロセス管理と死活監視: `CommandLineBuilder` (llama.cpp/MLX 引数組み立て), `ProcessManager`, `ServerHealthMonitor`, `BackendStatsService`, `MCPServerManager`, `EmbeddingServerService`, `ServerPort` |
 | | `MCPClient` | Model Context Protocol クライアント: `MCPClient` (Streamable HTTP / stdio 経由の JSON-RPC), `MCPStdioTransport`, `MCPOAuthService`, `LoopbackCallbackServer`, `ExternalMCPService`, `MCPRegistry` |
 | **Domain** | `ToolDomain` | ツール実行基盤: `BuiltinTool` プロトコル, `ToolEnvironment`, 各種ツール（`BuiltinFileTools`, `BuiltinGitTools`, `BuiltinGitHubTools`, `BuiltinCommandTools`, `BuiltinShellTools`, `BuiltinDatetimeTool`）, `MCPTool` |
 | | `IndexDomain` | コード索引・コンテキスト収集: `SemanticIndexService`（チャンキングと埋め込みベクトル検索）, `GlobalContextIndexService`（リポジトリ構造とルール収集）, `FSEventsWatcher`, `IndexJanitorService` |

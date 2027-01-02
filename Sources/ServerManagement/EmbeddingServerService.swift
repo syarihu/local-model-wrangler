@@ -19,6 +19,7 @@ public enum EmbeddingServerStartError: LocalizedError, Equatable, Sendable {
     case exitedImmediately
     case healthcheckTimeout(Int)
     case startFailed(String)
+    case portInUse(ServerPort.Holder)
 
     /// Localization hook. The app target installs an `L10n`-backed renderer at
     /// launch; this module can't reach the app's string catalog, so it ships the
@@ -32,6 +33,7 @@ public enum EmbeddingServerStartError: LocalizedError, Equatable, Sendable {
         case .exitedImmediately: return "Server process exited immediately after launch"
         case let .healthcheckTimeout(sec): return "Server failed to respond to health checks within \(sec) seconds"
         case let .startFailed(msg): return "Failed to start server: \(msg)"
+        case let .portInUse(holder): return ServerPort.inUseMessage(holder)
         }
     }
 }
@@ -283,11 +285,20 @@ public final class EmbeddingServerService: ObservableObject {
             return
         }
 
-        clearPort(Self.port)
+        // Keeps the health task of an exited server from overwriting what follows.
+        process = nil
+        if let holder = ServerPort.reclaim(Self.port) {
+            let error = EmbeddingServerStartError.portInUse(holder)
+            let message = error.errorDescription ?? ServerPort.inUseMessage(holder)
+            status = .error(message)
+            appendLog("[server] \(message)")
+            return
+        }
 
         let proc = Process()
         proc.executableURL = serverURL
         proc.arguments = Self.launchArguments(modelPath: modelURL.path, device: settings.embeddingDevice)
+        proc.environment = ServerPort.environment(for: Self.port)
 
         let queue = DispatchQueue(label: "embedding-server-pipe", attributes: .concurrent)
         let stdout = Pipe()
@@ -307,7 +318,12 @@ public final class EmbeddingServerService: ObservableObject {
             Task { @MainActor in
                 for _ in 0 ..< 30 {
                     try? await Task.sleep(nanoseconds: 500_000_000)
-                    if await self.checkHealth() {
+                    // Stopped or replaced: the result is no longer this task's.
+                    guard self.process === proc else { return }
+                    let healthy = await self.checkHealth()
+                    guard self.process === proc else { return }
+                    // Another server may be answering if this one lost the port.
+                    if healthy, proc.isRunning {
                         self.status = .running
                         self.appendLog("[server] running")
                         return
@@ -318,6 +334,7 @@ public final class EmbeddingServerService: ObservableObject {
                         return
                     }
                 }
+                guard self.process === proc else { return }
                 self.status = .error(EmbeddingServerStartError.healthcheckTimeout(15).errorDescription ?? "Healthcheck timeout")
             }
         } catch {
@@ -416,18 +433,6 @@ public final class EmbeddingServerService: ObservableObject {
             status = .downloading(progress: progress)
             lastProgressPublishAt = now
         }
-    }
-
-    private func clearPort(_ port: Int) {
-        let proc = Process()
-        proc.executableURL = URL(filePath: "/bin/bash")
-        // Listeners only: a bare `lsof -i :port` also matches clients, and this app
-        // holds keep-alive connections to the port, so a restart could kill itself.
-        proc.arguments = ["-c", "lsof -nP -ti tcp:\(port) -sTCP:LISTEN | xargs kill -9 2>/dev/null; echo cleared"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        try? proc.run()
-        proc.waitUntilExit()
     }
 }
 

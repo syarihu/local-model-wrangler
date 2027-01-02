@@ -586,6 +586,8 @@
 "server.start_error.exited_immediately" = "起動直後にプロセスが終了しました";
 "server.start_error.healthcheck_timeout" = "起動から %lld 秒経ってもヘルスチェックが通りませんでした";
 "server.start_error.start_failed" = "起動に失敗しました: %@";
+"server.start_error.port_in_use" = "ポート %1$@ は %2$@ (PID %3$@) が使用しています。終了してからやり直してください";
+"server.start_error.port_in_use_unknown" = "ポート %@ は別のプロセスが使用しています。終了してからやり直してください";
 
 /* MARK: OAuth errors surfaced in the UI (MCPOAuthService.OAuthError) */
 "oauth.error.discovery_failed" = "認可サーバーのメタデータを取得できませんでした";

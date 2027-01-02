@@ -54,7 +54,8 @@ public enum CLIClientMessage: Codable, Sendable {
     case trustResponse(TrustResponse)
     /// Ask the app to bring up the Anthropic-compatible proxy against the
     /// running backend (for `lmw run claude`) without a model reload. The app
-    /// replies with a fresh `hello_ok` carrying the now-live `anthropicBaseURL`.
+    /// replies with a fresh `hello_ok` carrying the now-live `anthropicBaseURL`,
+    /// or a non-fatal `proxy_start_failed` error.
     case ensureProxy
     /// Wait for the chat server, starting it first if asked to. The app replies
     /// like `ensureProxy`: a fresh `hello_ok`, or a non-fatal

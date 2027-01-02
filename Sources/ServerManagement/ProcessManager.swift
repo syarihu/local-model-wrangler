@@ -71,6 +71,8 @@ public final class ProcessManager: ObservableObject {
     private var startGeneration = 0
     private var stopGeneration = 0
     private var startedModel: ModelConfig?
+    /// Why the last `start` was refused, when another program held a port.
+    private var portRefusal: String?
     /// Exists only while a server is on its way up.
     /// `stops`: the `stopGeneration` the wait began with.
     private var readinessWait: (stops: Int, task: Task<ServerStartOutcome, Never>)?
@@ -92,26 +94,32 @@ public final class ProcessManager: ObservableObject {
         return anthropicProxyAdopted
     }
 
+    /// Also true after a start that left nothing running, so that proxy mode
+    /// can be turned off when its port is taken.
+    public var canChangeSettings: Bool {
+        status == .stopped || (status == .error && process == nil && backendProcess == nil)
+    }
+
     public func setSandboxEnabled(_ enabled: Bool) {
-        guard status == .stopped else { return }
+        guard canChangeSettings else { return }
         sandboxEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "sandboxEnabled")
     }
 
     public func setUseMLXProxy(_ enabled: Bool) {
-        guard status == .stopped else { return }
+        guard canChangeSettings else { return }
         useMLXProxy = enabled
         UserDefaults.standard.set(enabled, forKey: "useMLXProxy")
     }
 
     public func setToolMode(_ mode: String) {
-        guard status == .stopped else { return }
+        guard canChangeSettings else { return }
         toolMode = mode
         UserDefaults.standard.set(mode, forKey: "toolMode")
     }
 
     public func setVerboseProxy(_ enabled: Bool) {
-        guard status == .stopped else { return }
+        guard canChangeSettings else { return }
         verboseProxy = enabled
         UserDefaults.standard.set(enabled, forKey: "verboseProxy")
     }
@@ -127,6 +135,7 @@ public final class ProcessManager: ObservableObject {
 
         startGeneration += 1
         startedModel = model
+        portRefusal = nil
 
         if useMLXProxy {
             startProxyMode(model: model)
@@ -136,7 +145,7 @@ public final class ProcessManager: ObservableObject {
     }
 
     /// Builds and launches the chat backend (llama-server or mlx_lm.server) on
-    /// the backend port. Retries on a transient mlx port conflict (EADDRINUSE).
+    /// the backend port.
     /// Returns the running Process, or nil after setting `status` on failure.
     /// Does not set up health monitoring — the caller wires that up.
     private func launchBackendProcess(model: ModelConfig, queue: DispatchQueue) -> Process? {
@@ -150,30 +159,18 @@ public final class ProcessManager: ObservableObject {
             proc.executableURL = serverURL
             proc.arguments = CommandLineBuilder.buildArguments(for: model)
         }
+        proc.environment = ServerPort.environment(for: CommandLineBuilder.mlxBackendPort)
 
         configurePipes(for: proc, queue: queue)
 
-        var runError: Error?
-        var attempts = 0
-        while attempts < 3 {
-            attempts += 1
-            do {
-                try proc.run()
-                return proc
-            } catch {
-                runError = error
-                if model.isMLX, (error as NSError).code == 48 {
-                    clearPort(CommandLineBuilder.mlxBackendPort)
-                    Thread.sleep(forTimeInterval: 1.0)
-                    continue
-                }
-                break
-            }
+        do {
+            try proc.run()
+            return proc
+        } catch {
+            status = .error
+            appendLog("[server] failed to start: \(error.localizedDescription)")
+            return nil
         }
-
-        status = .error
-        appendLog("[server] failed to start: \(runError?.localizedDescription ?? "unknown")")
-        return nil
     }
 
     /// Starts the backend on the backend port plus the Anthropic-compatible
@@ -181,18 +178,12 @@ public final class ProcessManager: ObservableObject {
     /// forwards to an OpenAI-compatible upstream, so it is backend-agnostic —
     /// this works for both MLX and llama.cpp.
     private func startProxyMode(model: ModelConfig) {
-        clearPort(CommandLineBuilder.mlxBackendPort)
-        clearPort(CommandLineBuilder.mlxProxyPort)
-        if !waitForPort(CommandLineBuilder.mlxBackendPort) {
-            appendLog("[warning] ポート \(CommandLineBuilder.mlxBackendPort) が解放されないため続行します")
-        }
-        if !waitForPort(CommandLineBuilder.mlxProxyPort) {
-            appendLog("[warning] ポート \(CommandLineBuilder.mlxProxyPort) が解放されないため続行します")
-        }
+        // Before the ports are checked, so a refusal is in this session's log tail.
+        appendServerLogSessionMarker("backend + proxy start: \(model.id)")
+        guard reclaimPorts([CommandLineBuilder.mlxBackendPort, CommandLineBuilder.mlxProxyPort]) else { return }
 
         status = .starting
         startedAt = Date()
-        appendServerLogSessionMarker("backend + proxy start: \(model.id)")
 
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
 
@@ -204,7 +195,7 @@ public final class ProcessManager: ObservableObject {
         proxy.executableURL = CommandLineBuilder.uvPath
         proxy.arguments = ["run", "main.py"]
         proxy.currentDirectoryURL = CommandLineBuilder.mlxProxyRepoPath
-        proxy.environment = CommandLineBuilder.buildMLXProxyEnvironment(for: model, toolMode: toolMode, verbose: verboseProxy)
+        proxy.environment = proxyEnvironment(for: model)
         configurePipes(for: proxy, queue: queue)
 
         do {
@@ -235,13 +226,14 @@ public final class ProcessManager: ObservableObject {
 
     /// Starts a standalone Anthropic proxy against the already-running backend
     /// (port 8080) so Claude Code can connect without restarting the model.
-    /// Idempotent: returns true immediately if a proxy is already up. Returns
-    /// false when the backend isn't running or the proxy doesn't come up.
+    /// Idempotent: does nothing if a proxy is already up. Returns a reason only
+    /// when another program holds the proxy port; other failures show up as
+    /// `anthropicProxyRunning` staying false.
     ///
     /// Used by the CLI bridge for `lmw run claude` so the user doesn't have to
     /// flip the proxy toggle and restart the server by hand.
-    public func ensureAnthropicProxy() async -> Bool {
-        if anthropicProxyRunning { return true }
+    public func ensureAnthropicProxy() async -> String? {
+        if anthropicProxyRunning { return nil }
 
         // A proxy may already be listening on the port — started in proxy mode,
         // or orphaned from a previous app run we hold no handle to. Adopt it
@@ -250,15 +242,16 @@ public final class ProcessManager: ObservableObject {
         // fast.
         if await waitForProxyHealth(timeout: 2) {
             anthropicProxyAdopted = true
-            return true
+            return nil
         }
 
-        guard status == .running else { return false }
-        guard let model = ConfigService.shared.selectedModel() else { return false }
+        guard status == .running else { return nil }
+        guard let model = ConfigService.shared.selectedModel() else { return nil }
 
-        clearPort(CommandLineBuilder.mlxProxyPort)
-        if !waitForPort(CommandLineBuilder.mlxProxyPort) {
-            appendLog("[warning] ポート \(CommandLineBuilder.mlxProxyPort) が解放されないため続行します")
+        if let holder = ServerPort.reclaim(CommandLineBuilder.mlxProxyPort) {
+            let reason = ServerPort.inUseMessage(holder)
+            appendLog("[proxy] \(reason)")
+            return reason
         }
 
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
@@ -266,7 +259,7 @@ public final class ProcessManager: ObservableObject {
         proxy.executableURL = CommandLineBuilder.uvPath
         proxy.arguments = ["run", "main.py"]
         proxy.currentDirectoryURL = CommandLineBuilder.mlxProxyRepoPath
-        proxy.environment = CommandLineBuilder.buildMLXProxyEnvironment(for: model, toolMode: toolMode, verbose: verboseProxy)
+        proxy.environment = proxyEnvironment(for: model)
         configurePipes(for: proxy, queue: queue)
 
         do {
@@ -275,7 +268,7 @@ public final class ProcessManager: ObservableObject {
             appendLog("[proxy] standalone Anthropic proxy started on port \(CommandLineBuilder.mlxProxyPort)")
         } catch {
             appendLog("[proxy] standalone proxy failed: \(error.localizedDescription)")
-            return false
+            return nil
         }
 
         let ready = await waitForProxyHealth()
@@ -285,7 +278,36 @@ public final class ProcessManager: ObservableObject {
             terminateInBackground(proxy)
             auxProxyProcess = nil
         }
-        return ready
+        return nil
+    }
+
+    private func proxyEnvironment(for model: ModelConfig) -> [String: String] {
+        ServerPort.environment(
+            for: CommandLineBuilder.mlxProxyPort,
+            base: CommandLineBuilder.buildMLXProxyEnvironment(for: model, toolMode: toolMode, verbose: verboseProxy)
+        )
+    }
+
+    /// Frees the ports for a server about to start. Stops nothing when another
+    /// program holds one of them.
+    private func reclaimPorts(_ ports: [Int]) -> Bool {
+        // `reclaim` refuses the first port before stopping anything by itself.
+        for port in ports.dropFirst() {
+            if let holder = ServerPort.foreignHolder(port) { return refuseStart(holder) }
+        }
+        for port in ports {
+            if let holder = ServerPort.reclaim(port) { return refuseStart(holder) }
+        }
+        return true
+    }
+
+    private func refuseStart(_ holder: ServerPort.Holder) -> Bool {
+        let reason = ServerPort.inUseMessage(holder)
+        portRefusal = reason
+        appendLog("[server] \(reason)")
+        healthMonitor.stopMonitoring()
+        status = .error
+        return false
     }
 
     /// Polls the proxy's `/health` until it reports the backend reachable, or
@@ -323,16 +345,11 @@ public final class ProcessManager: ObservableObject {
     }
 
     private func startSingleProcess(model: ModelConfig) {
-        if model.isMLX {
-            clearPort(CommandLineBuilder.mlxBackendPort)
-            if !waitForPort(CommandLineBuilder.mlxBackendPort) {
-                appendLog("[warning] ポート \(CommandLineBuilder.mlxBackendPort) が解放されないため続行します")
-            }
-        }
+        appendServerLogSessionMarker("llama-server start: \(model.id)")
+        guard reclaimPorts([CommandLineBuilder.mlxBackendPort]) else { return }
 
         status = .starting
         startedAt = Date()
-        appendServerLogSessionMarker("llama-server start: \(model.id)")
 
         let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
 
@@ -359,6 +376,7 @@ public final class ProcessManager: ObservableObject {
 
     public func stop() {
         stopGeneration += 1
+        portRefusal = nil
         healthMonitor.stopMonitoring()
         status = .stopped
 
@@ -397,7 +415,7 @@ public final class ProcessManager: ObservableObject {
         }
         if hadAuxProxy {
             anthropicProxyAdopted = false
-            clearPort(CommandLineBuilder.mlxProxyPort)
+            ServerPort.stopLeftovers(CommandLineBuilder.mlxProxyPort)
         }
     }
 
@@ -427,7 +445,7 @@ public final class ProcessManager: ObservableObject {
     }
 
     /// Tears down a standalone Anthropic proxy: the process we launched (if we
-    /// hold its handle) plus any orphan still bound to the proxy port, and
+    /// hold its handle) plus any orphan of ours still bound to the proxy port, and
     /// clears the adopted flag. No-op when no standalone proxy was in play, so
     /// it won't disturb proxy *mode* (where the proxy is `process`).
     private func teardownAuxProxy() {
@@ -438,7 +456,7 @@ public final class ProcessManager: ObservableObject {
         }
         if hadAuxProxy {
             anthropicProxyAdopted = false
-            clearPort(CommandLineBuilder.mlxProxyPort)
+            ServerPort.stopLeftovers(CommandLineBuilder.mlxProxyPort)
         }
     }
 
@@ -458,35 +476,6 @@ public final class ProcessManager: ObservableObject {
                 kill(pid, SIGKILL)
             }
         }
-    }
-
-    private func clearPort(_ port: Int) {
-        let process = Process()
-        process.executableURL = URL(filePath: "/bin/bash")
-        process.arguments = ["-c", "lsof -ti :\(port) | xargs kill -9 2>/dev/null; echo cleared"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        try? process.run()
-        process.waitUntilExit()
-    }
-
-    private func waitForPort(_ port: Int, timeout: TimeInterval = 5) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let process = Process()
-            process.executableURL = URL(filePath: "/bin/bash")
-            process.arguments = ["-c", "lsof -ti :\(port)"]
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            try? process.run()
-            process.waitUntilExit()
-            let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .newlines)
-            if output?.isEmpty ?? true {
-                return true
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        return false
     }
 
     // MARK: - Ensure ready
@@ -540,24 +529,11 @@ public final class ProcessManager: ObservableObject {
         guard let model = ConfigService.shared.selectedModel() else {
             return .failed("No model is selected. Select one in the app's menu bar.")
         }
-        // Only a single llama-server needs this: the other modes clear the port.
-        if !useMLXProxy, !model.isMLX {
-            let generation = startGeneration
-            let url = CommandLineBuilder.healthCheckURL(for: model, useMLXProxy: false)
-            // A server that was just stopped may still be answering.
-            let deadline = Date().addingTimeInterval(6)
-            while await probeStatusCode(url) != nil {
-                if startGeneration != generation { return nil }
-                if Date() >= deadline {
-                    return .failed("Port \(CommandLineBuilder.mlxBackendPort) is already in use by another program")
-                }
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-            if startGeneration != generation { return nil }
-        }
-        // Someone else may have started it during the await.
+        // Someone else may have started it since the caller looked.
         guard process == nil, status == .stopped || status == .error else { return nil }
         start(model: model)
+        // Not read from the log: late output of a stopped server can push it out.
+        if let portRefusal { return .failed(portRefusal) }
         if process == nil, status != .starting, status != .running {
             return await .failed(logFailureReason("The server could not be started."))
         }
@@ -591,7 +567,8 @@ public final class ProcessManager: ObservableObject {
             case .ready:
                 return .ready
             case .stopped:
-                return .failed(ServerStartWait.stoppedReason)
+                // A start made elsewhere during the wait may have been refused.
+                return .failed(portRefusal ?? ServerStartWait.stoppedReason)
             case .exited:
                 return await failureAfterExit(generation: generation)
             case .timedOut:
