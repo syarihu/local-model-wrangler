@@ -203,7 +203,10 @@ final class CLIBridgeConnection {
         // Same slash expansion the app UI applies in ChatView.sendMessage: the
         // CLI sends the raw "/cmd args" line and the body is expanded here so
         // both front-ends produce identical payloads.
-        if let (command, args) = Self.slashMatch(text: p.text, targetIDs: session.targetIDs) {
+        // A message with a display text is not something the user typed, so it
+        // is never taken as a command.
+        if p.displayText == nil,
+           let (command, args) = Self.slashMatch(text: p.text, targetIDs: session.targetIDs) {
             let displayLabel = args.isEmpty ? "/\(command.slashName)" : "/\(command.slashName) \(args)"
             let allTargets = ExplorationTargetService.shared.targets
             Task { @MainActor [weak self] in
@@ -237,6 +240,7 @@ final class CLIBridgeConnection {
 
         let turnID = ChatService.shared.send(
             message: p.text,
+            displayContent: p.displayText,
             baseURL: url,
             modelName: modelName,
             targets: targets,

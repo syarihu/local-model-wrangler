@@ -27,7 +27,26 @@ var waitTimeoutSeconds = 0
 var trustFolder = false
 var startServer = false
 
-var iterator = arguments.makeIterator()
+// `lmw review` has arguments of its own, and shares the rest with the chat.
+var reviewOptions: ReviewOptions?
+if arguments.first == "review" {
+    switch ReviewOptions.parse(Array(arguments.dropFirst())) {
+    case let .run(options):
+        reviewOptions = options
+        requestedMode = "explore"
+        outputFormat = options.format
+        trustFolder = options.trust
+        startServer = options.startServer
+    case .help:
+        print(ReviewOptions.usage)
+        exit(0)
+    case let .usageError(message):
+        fputs(message + "\n", stderr)
+        exit(2)
+    }
+}
+
+var iterator = (reviewOptions == nil ? arguments : []).makeIterator()
 while let arg = iterator.next() {
     switch arg {
     case "--mode", "-m":
@@ -87,6 +106,7 @@ while let arg = iterator.next() {
                    [--prompt "..." | --prompt-file PATH] [--stdin]
                    [--format pretty|plain|json] [--max-continuations N]
                    [--wait-timeout SECS] [--timeout SECS] [--trust] [--start-server]
+               lmw review [base] [--uncommitted] (lmw review --help)
                lmw run [--start-server] <claude|codex> [-- agent-args...]
 
         Connects to the local-model-wrangler Mac app and chats from the terminal.
@@ -106,6 +126,9 @@ while let arg = iterator.next() {
         answer is remembered; in one-shot or piped runs it holds for that run.
         Without it those runs never ask: they are limited to explore mode, with
         git off, and --mode edit or above is refused.
+
+        review subcommand: reviews the changes of the current branch (base...HEAD),
+        or the uncommitted ones, and stays in the chat at a terminal.
 
         run subcommand: launches Claude Code / Codex pointed at the local server the
         app manages (in the spirit of `ollama run`). While the server is up, the
@@ -181,17 +204,33 @@ if readPromptFromStdin {
     }
 }
 
-if outputFormat != .pretty, oneShotPrompt == nil {
+if outputFormat != .pretty, oneShotPrompt == nil, reviewOptions == nil {
     fputs("--format \(outputFormat.rawValue) requires one-shot mode (--prompt, --prompt-file, or --stdin)\n", stderr)
     exit(2)
 }
 
 let isOneShot = oneShotPrompt != nil
+/// Nobody is there to type: a one-shot, or a review that prints and exits.
+let isBatch = isOneShot || (reviewOptions != nil
+    && (outputFormat != .pretty || isatty(STDIN_FILENO) != 1 || isatty(STDOUT_FILENO) != 1))
+
+@MainActor
+func report(_ failure: StartupFailure) {
+    guard let reviewOptions else {
+        failure.report(format: outputFormat, mode: requestedMode)
+        return
+    }
+    ReviewCommand.reportFailure(
+        .init(reason: failure.reason, message: failure.message),
+        format: reviewOptions.format,
+        ui: nil
+    )
+}
 
 /// Done before the REPL takes over the terminal, while Ctrl+C still just quits.
-let canAsk = !isOneShot && isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1
+let canAsk = !isBatch && isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1
 if startServer || canAsk, let failure = await ServerStarter.prepare(startRequested: startServer, canAsk: canAsk) {
-    failure.report(format: outputFormat, mode: requestedMode)
+    report(failure)
     exit(1)
 }
 
@@ -200,7 +239,7 @@ switch await AppLauncher.connect() {
 case let .success(connected):
     client = connected
 case let .failure(failure):
-    failure.report(format: outputFormat, mode: requestedMode)
+    report(failure)
     exit(1)
 }
 
@@ -208,8 +247,8 @@ case let .failure(failure):
 /// Falls back to plain line I/O when stdin/stdout is not a TTY (pipes, tests).
 /// One-shot mode forces the plain path (no input box) and never reads stdin
 /// interactively.
-let ui = TerminalUI(forcePlain: isOneShot)
-if !isOneShot {
+let ui = TerminalUI(forcePlain: isBatch)
+if !isBatch {
     ui.start()
 }
 
@@ -249,10 +288,53 @@ func consumeInput() -> Task<Void, Never> {
     }
 }
 
+/// The review's report when the app refused or dropped the session before it
+/// started. A plain quit reports nothing.
+@MainActor
+func reportStartFailure(connectionEnded: Bool = false) async {
+    let rejected = await repl.rejected
+    guard let reviewOptions, connectionEnded || rejected else { return }
+    if connectionEnded {
+        await repl.reviewConnectionEnded()
+    }
+    await ReviewCommand.reportFailure(repl.reviewFailure, format: reviewOptions.format, ui: ui)
+}
+
+@MainActor
+func startOneShotTimeout(seconds: Int) -> Task<Void, Never> {
+    Task {
+        try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+        if Task.isCancelled { return }
+        fputs("One-shot timed out (\(seconds)s) — cancelling the turn\n", stderr)
+        await repl.requestCancel(timedOut: true)
+        try? await Task.sleep(nanoseconds: 15 * 1_000_000_000)
+        if Task.isCancelled { return }
+        fputs("The cancel did not take effect in time — disconnecting\n", stderr)
+        client.close()
+    }
+}
+
+/// Returns the exit status after a review, or nil to go on to the chat.
+@MainActor
+func leaveReview(status: Int32) async -> Int32? {
+    let lost = await repl.reviewConnectionLost
+    if isBatch || lost {
+        await client.send(.bye)
+        client.close()
+        ui.shutdown()
+        return lost && !isBatch ? 1 : status
+    }
+    if await !repl.quitting {
+        await repl.endReview()
+    }
+    return nil
+}
+
 /// Top-level storage is MainActor-isolated and can't host a mutating async
 /// iterator, so the loop body lives in a function with local state.
 @MainActor
 func runREPL() async -> Int32 {
+    await repl.setReviewing(reviewOptions != nil)
     guard await repl.start(cwd: FileManager.default.currentDirectoryPath, requestedMode: requestedMode) else {
         return 1
     }
@@ -276,6 +358,7 @@ func runREPL() async -> Int32 {
             if isOneShot {
                 await repl.finalizeOneShotOutput(connectionEnded: true)
             }
+            await reportStartFailure(connectionEnded: true)
             ui.shutdown()
             fputs("\nThe connection ended (the app may have quit)\n", stderr)
             return 1
@@ -285,6 +368,7 @@ func runREPL() async -> Int32 {
             if isOneShot {
                 await repl.finalizeOneShotOutput()
             }
+            await reportStartFailure()
             ui.shutdown()
             return await repl.rejected ? 1 : 0
         }
@@ -296,6 +380,15 @@ func runREPL() async -> Int32 {
             client.close()
             ui.shutdown()
             return 1
+        }
+    }
+
+    if let reviewOptions {
+        var session = LiveReviewSession(repl: repl, events: eventIterator)
+        let status = await ReviewCommand.run(reviewOptions, session: &session, ui: ui)
+        eventIterator = session.events
+        if let exitStatus = await leaveReview(status: status) {
+            return exitStatus
         }
     }
 
@@ -317,18 +410,7 @@ func runREPL() async -> Int32 {
         // the one-shot (and pile a huge response onto the app). On timeout we
         // cancel the turn; if the app doesn't surface turn_done(cancelled) in a
         // short grace window, force the connection closed so we still exit.
-        let timeoutTask: Task<Void, Never>? = oneShotTimeoutSeconds.map { secs in
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(secs) * 1_000_000_000)
-                if Task.isCancelled { return }
-                fputs("One-shot timed out (\(secs)s) — cancelling the turn\n", stderr)
-                await repl.requestCancel(timedOut: true)
-                try? await Task.sleep(nanoseconds: 15 * 1_000_000_000)
-                if Task.isCancelled { return }
-                fputs("The cancel did not take effect in time — disconnecting\n", stderr)
-                client.close()
-            }
-        }
+        let timeoutTask = oneShotTimeoutSeconds.map(startOneShotTimeout)
         var connectionEnded = false
         while true {
             guard let event = await eventIterator.next() else {

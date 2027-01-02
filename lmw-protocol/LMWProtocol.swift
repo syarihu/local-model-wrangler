@@ -114,10 +114,13 @@ public enum CLIClientMessage: Codable, Sendable {
     public struct UserMessage: Codable, Sendable {
         public var sessionId: UUID
         public var text: String
+        /// What the app shows instead of `text`. Apps that predate it ignore it.
+        public var displayText: String?
 
-        public init(sessionId: UUID, text: String) {
+        public init(sessionId: UUID, text: String, displayText: String? = nil) {
             self.sessionId = sessionId
             self.text = text
+            self.displayText = displayText
         }
     }
 
