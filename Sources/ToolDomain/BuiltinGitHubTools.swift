@@ -130,7 +130,7 @@ public enum BuiltinGitHubTools: BuiltinTool {
         if let base { ghArgs.append(contentsOf: ["--base", base]) }
         if let head { ghArgs.append(contentsOf: ["--head", head]) }
         if draft { ghArgs.append("--draft") }
-        let displayCommand = (["gh"] + ghArgs).map(ToolHelpers.shellEscape).joined(separator: " ")
+        let displayCommand = (["gh"] + ghArgs).map(ShellHelper.shellEscape).joined(separator: " ")
             + " < <(body via stdin)"
 
         let bodyPreview: String = {

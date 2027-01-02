@@ -116,4 +116,20 @@ struct MCPClientTests {
             _ = try await transport.callTool(name: "dummy", arguments: [:])
         }
     }
+
+    @Test("The MCP launch command keeps an argument one literal word", arguments: ["=ls", "a'\u{301};false;'", "pkg@latest"])
+    func launchArgumentStaysLiteral(value: String) throws {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = [
+            "-f", "-c", StdioMCPTransport.commandLine(command: "/usr/bin/printf", args: ["%s\\0", value])
+        ]
+        process.standardOutput = pipe
+        try process.run()
+        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "\(value)")
+        #expect(Array(data) == Array(value.utf8) + [0], "\(value)")
+    }
 }

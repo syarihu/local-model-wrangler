@@ -136,4 +136,51 @@ struct ServerManagementTests {
         monitor.stopMonitoring(id: "test-server")
         monitor.stopAll()
     }
+
+    @Test("The command preview keeps a value one literal argument", arguments: [
+        "=ls",
+        "a'\u{301};false;'",
+        "it's",
+        "a b",
+        "$HOME"
+    ])
+    @MainActor
+    func commandArgumentStaysLiteral(value: String) throws {
+        var model = ModelConfig(id: "test-mlx", name: "Test MLX")
+        model.backend = "mlx"
+        model.hfRepo = value
+
+        let command = "/usr/bin/printf '%s\\0' "
+            + CommandLineBuilder.buildCommand(for: model, sandboxEnabled: false, useMLXProxy: false)
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", "-c", command]
+        process.standardOutput = pipe
+        try process.run()
+        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+
+        // Compare bytes: `String ==` treats canonically equivalent text as equal.
+        let words = data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map { Array($0) }
+        let expected = [CommandLineBuilder.mlxServerPath.path] + CommandLineBuilder.buildMLXArguments(for: model)
+        #expect(process.terminationStatus == 0, "\(value)")
+        #expect(words == expected.map { Array($0.utf8) }, "\(value)")
+    }
+
+    @Test("Ordinary values are quoted as before", arguments: [
+        ("org/Qwen2.5-7B", "org/Qwen2.5-7B"),
+        ("/m/a+b@c", "'/m/a+b@c'"),
+        ("key=value", "key=value"),
+        ("a b", "'a b'")
+    ])
+    @MainActor
+    func commandQuotingOfOrdinaryValues(value: String, quoted: String) {
+        var model = ModelConfig(id: "test-mlx", name: "Test MLX")
+        model.backend = "mlx"
+        model.hfRepo = value
+
+        let command = CommandLineBuilder.buildCommand(for: model, sandboxEnabled: false, useMLXProxy: false)
+        #expect(command.hasSuffix(" --model \(quoted) --port 8080"), "\(command)")
+    }
 }

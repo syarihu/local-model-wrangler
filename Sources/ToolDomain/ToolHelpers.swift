@@ -118,17 +118,6 @@ public enum ToolHelpers {
         return count
     }
 
-    public static func shellEscape(_ value: String) -> String {
-        if value.isEmpty { return "''" }
-        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./=:-+@")
-        // zsh expands a word that begins with `=`.
-        if value.unicodeScalars.first != "=", value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
-            return value
-        }
-        // `.literal`: a quote followed by a combining mark must be escaped too.
-        return "'" + value.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
-    }
-
     /// Environment for a git or gh process started in `cwd`. Inside a folder
     /// target (`_folder_root`, set by the runtime, never by the model) git must
     /// not adopt a repository above the folder, such as one in the home
@@ -142,7 +131,7 @@ public enum ToolHelpers {
     }
 
     public static func runGit(args: [String], cwd: String, environment: [String: String]? = nil) async -> GitResult {
-        let command = (["git"] + args).map(shellEscape).joined(separator: " ")
+        let command = (["git"] + args).map(ShellHelper.shellEscape).joined(separator: " ")
         do {
             let result = try await ShellHelper.runShell(
                 command: command,
@@ -201,7 +190,7 @@ public enum ToolHelpers {
             "--label", "b/" + label,
             oldURL.path,
             newURL.path
-        ].map(shellEscape).joined(separator: " ")
+        ].map(ShellHelper.shellEscape).joined(separator: " ")
         do {
             let result = try await ShellHelper.runShell(command: command, workingDirectory: nil)
             if result.exitCode > 1 { return nil }

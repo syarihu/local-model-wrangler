@@ -200,7 +200,7 @@ public enum BuiltinGitTools: BuiltinTool {
             "Commit in \(cwdURL.path)",
             "Message:\n\(message)\n\nStaged changes:\n\(stagedSummary)\n\n"
                 + "(git hooks may execute — review staged content carefully)",
-            "git commit -m " + ToolHelpers.shellEscape(message)
+            "git commit -m " + ShellHelper.shellEscape(message)
         )
 
         if !approval.isApproved {
@@ -260,7 +260,7 @@ public enum BuiltinGitTools: BuiltinTool {
         let gitArgs: [String] = base.isEmpty
             ? ["checkout", "-b", branchName]
             : ["checkout", "-b", branchName, base]
-        let resolvedCommand = (["git"] + gitArgs).map(ToolHelpers.shellEscape).joined(separator: " ")
+        let resolvedCommand = (["git"] + gitArgs).map(ShellHelper.shellEscape).joined(separator: " ")
 
         // Fail closed. An unset handler means the tool environment was never
         // installed, i.e. this call did not come through ChatService. Treating
@@ -335,7 +335,7 @@ public enum BuiltinGitTools: BuiltinTool {
         if force { gitArgs.append("--force-with-lease") }
         gitArgs.append(remote)
         gitArgs.append(resolvedBranch)
-        let resolvedCommand = (["git"] + gitArgs).map(ToolHelpers.shellEscape).joined(separator: " ")
+        let resolvedCommand = (["git"] + gitArgs).map(ShellHelper.shellEscape).joined(separator: " ")
 
         let detailLines = [
             "Remote: \(remote)",

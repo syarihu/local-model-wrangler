@@ -288,8 +288,8 @@ public struct CommandLineBuilder {
     public static func buildCommand(for model: ModelConfig, sandboxEnabled: Bool, useMLXProxy: Bool = false) -> String {
         if model.isMLX {
             if useMLXProxy {
-                let uvBinary = shellEscape(expandTilde(uvPath.path))
-                let repoPath = shellEscape(expandTilde(mlxProxyRepoPath.path))
+                let uvBinary = ShellHelper.shellEscape(expandTilde(uvPath.path))
+                let repoPath = ShellHelper.shellEscape(expandTilde(mlxProxyRepoPath.path))
                 let envVars = [
                     "PORT=\(mlxProxyPort)",
                     "MLX_SERVER_URL=http://localhost:\(mlxBackendPort)/v1"
@@ -300,7 +300,7 @@ public struct CommandLineBuilder {
 
             let mlxBinary = expandTilde(mlxServerPath.path)
             let mlxArgs = buildMLXArguments(for: model)
-            return ([mlxBinary] + mlxArgs).map(shellEscape).joined(separator: " ")
+            return ([mlxBinary] + mlxArgs).map(ShellHelper.shellEscape).joined(separator: " ")
         }
 
         let binary = expandTilde(serverPath(for: model).path)
@@ -313,15 +313,7 @@ public struct CommandLineBuilder {
             allArgs = [binary] + args
         }
 
-        return allArgs.map(shellEscape).joined(separator: " ")
-    }
-
-    private static func shellEscape(_ argument: String) -> String {
-        if argument.isEmpty { return "''" }
-        if argument.range(of: "[^a-zA-Z0-9_./:=-]", options: .regularExpression) == nil {
-            return argument
-        }
-        return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return allArgs.map(ShellHelper.shellEscape).joined(separator: " ")
     }
 
     private static func expandTilde(_ path: String) -> String {

@@ -112,7 +112,7 @@ public final class StdioMCPTransport: MCPTransport {
         proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
         // Run through a login shell so PATH (npx/uvx etc.) resolves. `exec` replaces
         // the shell with the MCP process so signals reach it directly.
-        let cmdLine = "exec " + ([command] + args).map(Self.shellQuote).joined(separator: " ")
+        let cmdLine = Self.commandLine(command: command, args: args)
         proc.arguments = ["-lc", cmdLine]
 
         var environment = ProcessInfo.processInfo.environment
@@ -143,6 +143,10 @@ public final class StdioMCPTransport: MCPTransport {
         stdinHandle = inPipe.fileHandleForWriting
         startReader(outPipe.fileHandleForReading)
         drain(errPipe.fileHandleForReading)
+    }
+
+    nonisolated static func commandLine(command: String, args: [String]) -> String {
+        "exec " + ([command] + args).map(ShellHelper.shellEscape).joined(separator: " ")
     }
 
     // MARK: - I/O
@@ -224,17 +228,5 @@ public final class StdioMCPTransport: MCPTransport {
                 if chunk.isEmpty { break }
             }
         }
-    }
-
-    /// Minimal POSIX single-quote escaping for building the `zsh -lc` command line.
-    private nonisolated static func shellQuote(_ value: String) -> String {
-        if value.isEmpty { return "''" }
-        // Safe unquoted characters; otherwise wrap in single quotes (escaping any
-        // embedded single quote via the '\'' idiom).
-        let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./:@=")
-        if value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
-            return value
-        }
-        return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
