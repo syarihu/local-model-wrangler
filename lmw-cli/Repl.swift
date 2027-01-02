@@ -93,23 +93,25 @@ actor Repl {
 
     let client: LMWClient
     let ui: TerminalUI
-    private let outputFormat: OutputFormat
+    let outputFormat: OutputFormat
     private let maxContinuations: Int
     private let waitTimeoutSeconds: Int
     /// `start_session.trust`, repeated on every start_session.
-    private let trust: String
+    let trust: String
     /// The server turned down the start of a session, so exit with a failure.
     private(set) var rejected = false
     private var hadSession = false
+    /// Non-nil while a review drives the session instead of the user.
+    var review: ReviewState?
     private(set) var state: State = .starting
-    private var sessionID: UUID?
+    var sessionID: UUID?
     private var currentMode: String
-    private var targets: [String] = []
+    var targets: [String] = []
     private var targetsLabel = ""
     /// App-defined slash commands (from session_started); invocations are sent
     /// as plain user_messages and expanded by the bridge.
     private var serverCommandNames: Set<String> = []
-    private var lastSigint: Date?
+    var lastSigint: Date?
     /// Model name + server state from hello_ok, shown in the startup banner
     /// once session_started fills in mode/targets.
     private var modelName = ""
@@ -136,16 +138,16 @@ actor Repl {
     private var currentMessageID: UUID?
     private var currentMessageText = ""
     private var lastNonEmptyMessageText = ""
-    private var continuationsUsed = 0
-    private var totalElapsedMs = 0
-    private var hasElapsedMs = false
-    private var lastContextUsed: Int?
-    private var lastContextMax: Int?
+    var continuationsUsed = 0
+    var totalElapsedMs = 0
+    var hasElapsedMs = false
+    var lastContextUsed: Int?
+    var lastContextMax: Int?
     private var lastTokensPerSecond: Double?
-    private var failureReason = "unknown"
-    private var failureError: String?
+    var failureReason = "unknown"
+    var failureError: String?
     private var timedOut = false
-    private var pendingContinuationFinal = false
+    var pendingContinuationFinal = false
     private var didEmitStructuredOutput = false
     private var lastSubmittedPrompt: String?
     private var waitDeadlineUptime: TimeInterval?
@@ -175,6 +177,11 @@ actor Repl {
     /// stdin EOF (piped input exhausted / Ctrl+D) counts as an intentional
     /// quit, not a lost connection.
     func markQuitting() {
+        // Ctrl+D during a review ends it like Ctrl+C does.
+        // Read first: assigning through `review?` while reading it traps.
+        if !quitting, review?.stop == nil {
+            review?.stop = .cancelled
+        }
         quitting = true
     }
 
@@ -187,7 +194,7 @@ actor Repl {
         case failed
     }
 
-    private(set) var oneShotOutcome: OneShotOutcome = .pending
+    var oneShotOutcome: OneShotOutcome = .pending
     var oneShotSucceeded: Bool {
         if case .succeeded = oneShotOutcome { return true }
         return false
@@ -349,7 +356,7 @@ actor Repl {
     /// Startup banner: app name + model on one line, session context below.
     /// Drawn once per session (also on /clear).
     private func emitBanner(targets: [String], note: String?) {
-        guard !isStructuredOutput else { return }
+        guard !isStructuredOutput, review?.started != true else { return }
         let shortModel = (modelName as NSString).lastPathComponent
         ui.emit(ANSI.bold(ANSI.cyan("◆ Local Model Wrangler")) + ANSI.dim("  \(shortModel)") + "\n")
         if !serverRunning {
@@ -384,6 +391,8 @@ actor Repl {
             ui.setStatus("Connecting…")
         case .awaitingTrust:
             ui.setStatus("[y] trust · [n] don't trust · Ctrl+C to quit")
+        case .idle where review != nil:
+            ui.setStatus("Reviewing · Ctrl+C to stop")
         case .idle:
             var parts = ["mode: \(currentMode)"]
             if !targetsLabel.isEmpty {
@@ -502,10 +511,12 @@ actor Repl {
                 )
             })
             emitBanner(targets: p.targets, note: p.targetNote)
-            if isStructuredOutput, let note = p.targetNote {
+            if isStructuredOutput, review?.started != true, let note = p.targetNote {
                 let text = p.targets.isEmpty ? "target: " + Self.noTargetText(note: note) : Self.limitText(note: note)
                 emitDiagnostic((text ?? note) + "\n")
             }
+            review?.targetNote = p.targetNote
+            review?.started = true
             transition(to: .idle)
 
         case let .trustRequest(request):
@@ -513,6 +524,7 @@ actor Repl {
             emitTrustQuestion(path: request.path)
 
         case .turnStarted:
+            review?.turnStarted = true
             busyRetryTask?.cancel()
             busyRetryTask = nil
             waitDeadlineUptime = nil
@@ -529,6 +541,7 @@ actor Repl {
             transition(to: .streaming)
 
         case let .textDelta(p):
+            review?.collect(p)
             if isStructuredOutput {
                 if currentMessageID != p.messageId {
                     commitCurrentMessageText()
@@ -558,6 +571,7 @@ actor Repl {
             }
 
         case let .toolCallFinished(p):
+            review?.toolResultBytes += p.resultBytes
             if isStructuredOutput {
                 if p.isError {
                     emitDiagnostic("  ✗ error \(String(p.resultPreview.prefix(200)))\n")
@@ -574,17 +588,8 @@ actor Repl {
             if !isStructuredOutput {
                 markdown.flush { ui.emit($0 + "\n") }
             }
-            if autoDenyApprovals {
-                if isStructuredOutput {
-                    emitDiagnostic("(non-interactive mode: denied the approval request automatically)\n")
-                } else {
-                    ui.emit(ANSI.yellow("(non-interactive mode: denied the approval request automatically)") + "\n")
-                }
-                await client.send(.approvalResponse(.init(
-                    approvalId: p.approvalId,
-                    approved: false,
-                    message: "non-interactive mode"
-                )))
+            if autoDenyApprovals || review != nil {
+                await denyAutomatically(p.approvalId)
             } else {
                 transition(to: .awaitingApproval(id: p.approvalId))
                 ui.emit(approvalBoxText(p))
@@ -666,7 +671,7 @@ actor Repl {
             if isStructuredOutput {
                 commitCurrentMessageText()
                 emitDiagnostic(line + "\n")
-                if p.pendingContinuation {
+                if p.pendingContinuation, review == nil {
                     emitDiagnostic("Reached the tool-round limit. Use /continue or raise --max-continuations to keep going.\n")
                 }
             } else {
@@ -674,7 +679,7 @@ actor Repl {
                 // Blank line before the footer so the reply doesn't butt up
                 // against it.
                 ui.emit("\n" + ANSI.dim(line) + "\n")
-                if p.pendingContinuation {
+                if p.pendingContinuation, review == nil {
                     ui.emit(ANSI.yellow("Reached the tool-round limit. Use /continue to keep going.") + "\n")
                 }
             }
@@ -684,14 +689,14 @@ actor Repl {
 
         case let .modeChanged(p):
             currentMode = p.mode
-            if isStructuredOutput {
-                emitDiagnostic("mode: \(p.mode)\n")
-            } else {
-                ui.emit(ANSI.dim("mode: \(p.mode)") + "\n")
-            }
+            reportModeChange(p.mode)
             refreshStatus()
 
         case .busy:
+            if review != nil {
+                reviewTurnBusy()
+                return
+            }
             if let prompt = lastSubmittedPrompt, waitTimeoutSeconds > 0, let sessionID {
                 let now = ProcessInfo.processInfo.systemUptime
                 let deadline = waitDeadlineUptime ?? (now + TimeInterval(waitTimeoutSeconds))
@@ -735,6 +740,7 @@ actor Repl {
             transition(to: .idle)
 
         case .sessionClosed:
+            review?.connectionLost = true
             // The connection may drop mid-stream; stop the spinner explicitly
             // since no turn_done / transition will arrive.
             stopActivityIndicator()
@@ -765,6 +771,7 @@ actor Repl {
                 oneShotOutcome = .failed
                 quitting = true
             } else if p.fatal {
+                review?.connectionLost = true
                 stopActivityIndicator()
                 turnStartUptime = nil
                 oneShotOutcome = .failed
@@ -787,6 +794,13 @@ actor Repl {
     // MARK: - User input
 
     func handleInput(_ line: String) async {
+        // Lines typed during a review stay in the input box for the chat.
+        if review != nil, !awaitingTrust {
+            if !line.isEmpty {
+                ui.setBuffer(line)
+            }
+            return
+        }
         switch state {
         case let .awaitingTrust(path):
             await handleTrustInput(line, path: path)
@@ -865,6 +879,17 @@ actor Repl {
         await client.send(.userMessage(.init(sessionId: sessionID, text: prompt)))
     }
 
+    private func denyAutomatically(_ id: UUID) async {
+        let why = review == nil ? "non-interactive mode" : "review"
+        let notice = "(\(why): denied the approval request automatically)"
+        if isStructuredOutput {
+            emitDiagnostic(notice + "\n")
+        } else {
+            ui.emit(ANSI.yellow(notice) + "\n")
+        }
+        await client.send(.approvalResponse(.init(approvalId: id, approved: false, message: why)))
+    }
+
     private func handleApprovalInput(_ line: String, id: UUID) async {
         switch line.trimmingCharacters(in: .whitespaces).lowercased() {
         case "y", "yes":
@@ -926,6 +951,10 @@ actor Repl {
 
     /// Ctrl+C: cancel the in-flight turn, or double-tap to exit when idle.
     func handleSigint() async {
+        if review != nil, !awaitingTrust {
+            await reviewSigint()
+            return
+        }
         switch state {
         case .streaming:
             ui.emit(ANSI.dim("(cancelling…)") + "\n")

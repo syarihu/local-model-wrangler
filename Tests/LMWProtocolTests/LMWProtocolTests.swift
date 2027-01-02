@@ -44,6 +44,24 @@ struct LMWProtocolTests {
         #expect(hello.serverStatus == "starting")
     }
 
+    @Test("A user message keeps its display text, and may have none")
+    func displayText() throws {
+        let id = UUID()
+        guard case let .userMessage(message) = try roundTrip(
+            CLIClientMessage.userMessage(.init(sessionId: id, text: "long", displayText: "short"))
+        ) else { Issue.record("wrong kind"); return }
+        #expect(message.displayText == "short")
+
+        let payload = #"{"session_id":""# + id.uuidString + #"","text":"hi"}"#
+        let frame = #"{"payload":"# + payload + #","type":"user_message","v":1}"#
+        guard case let .userMessage(legacy) = try LMWProtocol.decoder().decode(
+            CLIClientMessage.self,
+            from: Data(frame.utf8)
+        ) else { Issue.record("wrong kind"); return }
+        #expect(legacy.displayText == nil)
+        #expect(legacy.text == "hi")
+    }
+
     @Test("A hello_ok without server_status decodes")
     func legacyHelloOK() throws {
         let payload = #"{"model_name":"m","protocol_version":1,"server_running":false}"#

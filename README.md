@@ -87,6 +87,7 @@ lmw --start-server                   # start the LLM server without being asked
 lmw -p "..."                         # one-shot: send one prompt, wait for the turn, print, exit (for benches / scripts)
 lmw -p "..." --timeout 120           # cancel and fail if the turn exceeds N seconds
 lmw --prompt-file prompt.txt         # read the one-shot prompt from a UTF-8 file
+lmw review [base] [--uncommitted]    # review the current branch (or uncommitted changes)
 git diff main...HEAD | lmw -m explore --stdin --format plain
 git diff main...HEAD | lmw -m explore -p "Review this diff" --stdin --format json --max-continuations 3
 lmw run [--start-server] claude [-- claude-args...]   # launch Claude Code against the app-managed local server (ollama run-style)
@@ -102,6 +103,12 @@ One-shot options (enabled by `-p`/`--prompt`, `--prompt-file`, or `--stdin`):
 - `--timeout SECS`: cancel and exit with failure if the turn exceeds `SECS`. The wait for the app and the server to start does not count.
 
 `lmw run` points the external agent's endpoint at the app-managed local server; for Claude Code the Anthropic-compatible proxy auto-starts as needed (no model reload). One-shot mode auto-denies approval requests. In-session commands are listed by `/help`.
+
+### Reviewing changes
+
+`lmw review [base]` has the local model review the committed changes of the current branch (`base...HEAD`) in `explore` mode. Without `base` it compares with the default branch (`origin/HEAD`, else `origin/main`, `origin/master`, `main` or `master`). `--uncommitted` reviews staged, unstaged and untracked changes instead.
+
+A large diff is sent in several parts, followed by one turn that looks for problems across files. Binary files, lock files, and untracked files that are over 1 MB or not text are skipped and listed. Deleted files are only named, and lines over 500 characters are cut. At a terminal with the `pretty` format the chat stays open afterwards. `--format plain` prints one finding per line and `--format json` a single object (`findings`, `reason`, `skipped`, `incomplete_parts` and more). A run that prints and exits returns 0 when the review completed (with or without findings) or there was nothing to review, 1 when it did not complete, and 2 for a usage error. When the chat stays open, the exit status is the chat's. It also takes `--wait-timeout` (default: 300), `--timeout`, `--trust` and `--start-server`.
 
 ### Starting the app and the server
 

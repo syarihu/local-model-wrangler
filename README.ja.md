@@ -87,6 +87,7 @@ lmw --start-server                   # 確認せずに LLM サーバーを起動
 lmw -p "..."                         # ワンショット: プロンプトを1回送りターン完了を待って出力し終了（ベンチ / スクリプト用）
 lmw -p "..." --timeout 120           # ターンが N 秒を超えたらキャンセルして失敗終了
 lmw --prompt-file prompt.txt         # ワンショットのプロンプトを UTF-8 ファイルから読む
+lmw review [base] [--uncommitted]    # 現在のブランチ（または未コミットの変更）をレビューする
 git diff main...HEAD | lmw -m explore --stdin --format plain
 git diff main...HEAD | lmw -m explore -p "Review this diff" --stdin --format json --max-continuations 3
 lmw run [--start-server] claude [-- claude-args...]   # Claude Code をアプリ管理のローカルサーバーに向けて起動（ollama run 風）
@@ -102,6 +103,12 @@ lmw run [--start-server] codex  [-- codex-args...]    # Codex も同様
 - `--timeout SECS`: ターンが `SECS` 秒を超えたらキャンセルして失敗終了する。アプリとサーバーの起動待ちの時間は含まない。
 
 `lmw run` は外部エージェントの接続先をアプリ管理のローカルサーバーに向けます。Claude Code 用の Anthropic 互換プロキシは必要に応じて自動起動します（モデル再ロード不要）。ワンショットモードは承認要求を自動で拒否します。セッション内コマンドは `/help` を参照してください。
+
+### 変更のレビュー
+
+`lmw review [base]` は、現在のブランチのコミット済みの変更（`base...HEAD`）を `explore` モードでローカルモデルにレビューさせます。`base` を省略すると、デフォルトブランチ（`origin/HEAD`、なければ `origin/main`、`origin/master`、`main`、`master` の順）と比較します。`--uncommitted` を付けると、代わりにステージ済み、未ステージ、未追跡の変更をレビューします。
+
+大きな差分は複数に分けて送り、最後にファイルをまたぐ問題を確認するターンを追加します。バイナリファイル、ロックファイル、1 MB を超える未追跡ファイル、テキストではない未追跡ファイルはレビューせず、一覧に表示します。削除されたファイルはファイル名だけを送り、500 文字を超える行は途中で切ります。ターミナルで `pretty` 形式のときは、レビュー後もチャットを続けられます。`--format plain` は指摘を1行に1件ずつ、`--format json` は1つのオブジェクト（`findings`、`reason`、`skipped`、`incomplete_parts` など）を出力します。出力して終了する実行の終了ステータスは、レビューが完了した（指摘の有無は問いません）か対象がなければ 0、完了しなければ 1、使い方の誤りは 2 です。チャットを続ける場合は、チャットの終了ステータスになります。`--wait-timeout`（デフォルト 300）、`--timeout`、`--trust`、`--start-server` も指定できます。
 
 ### アプリとサーバーの起動
 
