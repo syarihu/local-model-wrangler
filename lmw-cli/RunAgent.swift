@@ -8,8 +8,8 @@ import LMWProtocol
 // handshake, have the app start or finish loading the server if needed, inject
 // the matching env vars, then `execvp` into the agent so this process is
 // replaced (no relaying — the agent talks to the local server directly). For
-// Claude Code, if no Anthropic proxy is up yet, ask the app to start one (no
-// model reload) before launching.
+// Claude Code, ask the app to ensure the Anthropic proxy is up (no model
+// reload) before launching.
 enum RunAgent {
     /// `arguments` is everything after the `run` token, i.e.
     /// `[--start-server] <agent> [-- args]`.
@@ -53,13 +53,14 @@ enum RunAgent {
 
         switch agentName {
         case "claude", "claude-code":
-            // Claude Code speaks Anthropic; it needs the conversion proxy. If
-            // it's not up yet, ask the app to start one against the running
-            // backend (lightweight sidecar, no model reload).
+            // Claude Code speaks Anthropic; it needs the conversion proxy, which
+            // the app starts against the running backend if needed (lightweight
+            // sidecar, no model reload). Always asked, because the URL in the
+            // handshake may be of a proxy that is gone.
             if hello.anthropicBaseUrl == nil {
                 fputs("Starting the Anthropic proxy… (this takes a few seconds)\n", stderr)
-                hello = await ensureProxy(client, &events)
             }
+            hello = await ensureProxy(client, &events)
             guard let base = hello.anthropicBaseUrl else {
                 await client.send(.bye)
                 client.close()

@@ -234,4 +234,201 @@ struct ServerProcessExitTests {
         #expect(manager.status == .stopped)
         #expect(!log.contains("[server]"))
     }
+
+    // The proxy tests inject the probe and the start step, and drop the proxy
+    // before any server stand-in exits, so the real proxy port is never touched.
+
+    /// Counts calls instead of probing or launching anything.
+    private final class ProxyCalls {
+        var probes = 0
+        var starts = 0
+        var answers = false
+    }
+
+    private func ensureProxy(_ calls: ProxyCalls) async -> String? {
+        await manager.ensureAnthropicProxy(
+            probe: {
+                calls.probes += 1
+                return calls.answers
+            },
+            start: {
+                calls.starts += 1
+                return nil
+            }
+        )
+    }
+
+    @Test("A standalone proxy exit leaves the server alone, and the next ensure starts another")
+    func standaloneProxyExits() async throws {
+        manager.useMLXProxy = false
+        // Must not exit on a stalled runner while the proxy handle is set: that sweeps the real port.
+        let server = process("/bin/sleep", ["600"])
+        let proxy = failing()
+        defer {
+            manager.dropStandaloneProxy()
+            cleanUp(server, proxy)
+        }
+        try manager.runStandIns(process: server, status: .running)
+        try manager.runStandaloneProxy(proxy)
+
+        try await waitUntil { log.contains("[proxy] standalone proxy exited with code 3") }
+        #expect(!manager.anthropicProxyRunning)
+        #expect(manager.status == .running)
+        #expect(manager.hasProcess)
+        #expect(server.isRunning)
+
+        let calls = ProxyCalls()
+        #expect(await ensureProxy(calls) == nil)
+        #expect(calls.starts == 1)
+    }
+
+    @Test("A running standalone proxy is neither probed nor restarted")
+    func standaloneProxyAlive() async throws {
+        manager.useMLXProxy = false
+        let proxy = sleeper()
+        defer {
+            manager.dropStandaloneProxy()
+            cleanUp(proxy)
+        }
+        try manager.runStandaloneProxy(proxy)
+
+        let calls = ProxyCalls()
+        #expect(await ensureProxy(calls) == nil)
+        #expect(manager.anthropicProxyRunning)
+        #expect(calls.probes == 0)
+        #expect(calls.starts == 0)
+    }
+
+    @Test("A proxy without a handle is reused only while it answers")
+    func adoptedProxy() async {
+        manager.useMLXProxy = false
+        let calls = ProxyCalls()
+        calls.answers = true
+
+        #expect(await ensureProxy(calls) == nil)
+        #expect(await ensureProxy(calls) == nil)
+        #expect(manager.anthropicProxyRunning)
+        #expect(calls.starts == 0)
+
+        calls.answers = false
+        #expect(await ensureProxy(calls) == nil)
+        #expect(!manager.anthropicProxyRunning)
+        #expect(calls.starts == 1)
+    }
+
+    @Test("Concurrent ensures share one start and its result")
+    func concurrentEnsures() async throws {
+        manager.useMLXProxy = false
+        let proxy = sleeper()
+        defer {
+            manager.dropStandaloneProxy()
+            cleanUp(proxy)
+        }
+        var starts = 0
+        var ready = false
+        func ensure() async -> String? {
+            await manager.ensureAnthropicProxy(probe: { false }, start: {
+                starts += 1
+                // Alive but not ready yet, as a launched proxy is for a while.
+                try? manager.runStandaloneProxy(proxy)
+                while !ready {
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return "outcome"
+            })
+        }
+
+        let first = Task { @MainActor in await ensure() }
+        defer { ready = true }
+        try await waitUntil { proxy.isRunning }
+        var joined = false
+        let second = Task { @MainActor in
+            joined = true
+            return await ensure()
+        }
+        try await waitUntil { joined }
+        ready = true
+
+        #expect(await first.value == "outcome")
+        #expect(await second.value == "outcome")
+        #expect(starts == 1)
+    }
+
+    // `stop` is safe in the two tests below: no proxy handle or adopted flag is
+    // set when it runs, so nothing sweeps the port.
+
+    @Test("A stop during the probe discards its answer")
+    func stopDuringProbe() async throws {
+        manager.useMLXProxy = false
+        var probing = false
+        var release = false
+        var starts = 0
+        defer { release = true }
+        let ensure = Task { @MainActor in
+            await manager.ensureAnthropicProxy(
+                probe: {
+                    probing = true
+                    while !release {
+                        try? await Task.sleep(nanoseconds: 20_000_000)
+                    }
+                    return true
+                },
+                start: {
+                    starts += 1
+                    return nil
+                }
+            )
+        }
+        try await waitUntil { probing }
+        manager.stop()
+        release = true
+
+        #expect(await ensure.value == ServerStartWait.stoppedReason)
+        #expect(!manager.anthropicProxyRunning)
+        #expect(starts == 0)
+    }
+
+    @Test("An ensure after a stop does not join the one from before it")
+    func ensureAfterStop() async throws {
+        manager.useMLXProxy = false
+        var probing: Set<String> = []
+        var released: Set<String> = []
+        var starts: [String] = []
+        func ensure(_ name: String) async -> String? {
+            await manager.ensureAnthropicProxy(
+                probe: {
+                    probing.insert(name)
+                    while !released.contains(name) {
+                        try? await Task.sleep(nanoseconds: 20_000_000)
+                    }
+                    return false
+                },
+                start: {
+                    starts.append(name)
+                    return name
+                }
+            )
+        }
+        defer { released = ["old", "new", "third"] }
+
+        let old = Task { @MainActor in await ensure("old") }
+        try await waitUntil { probing.contains("old") }
+        manager.stop()
+        let new = Task { @MainActor in await ensure("new") }
+        try await waitUntil { probing.contains("new") }
+        released.insert("old")
+        #expect(await old.value == ServerStartWait.stoppedReason)
+
+        var joined = false
+        let third = Task { @MainActor in
+            joined = true
+            return await ensure("third")
+        }
+        try await waitUntil { joined }
+        released = ["old", "new", "third"]
+
+        #expect(await new.value == "new")
+        #expect(await third.value == "new")
+        #expect(starts == ["new"])
+    }
 }
