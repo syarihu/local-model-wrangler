@@ -15,6 +15,7 @@ public final class ServerHealthMonitor {
         var generation: Int = 0
         var healthURL: String
         var treats503AsLoading: Bool
+        var expectsProxyHealth: Bool
         var callback: @Sendable (Bool) -> Void
     }
 
@@ -25,9 +26,16 @@ public final class ServerHealthMonitor {
     public func startMonitoring(
         url: String = "http://localhost:8080/health",
         treats503AsLoading: Bool = false,
+        expectsProxyHealth: Bool = false,
         onStatusChange: @escaping @Sendable (Bool) -> Void
     ) {
-        startMonitoring(id: "__llm_server__", url: url, treats503AsLoading: treats503AsLoading, onStatusChange: onStatusChange)
+        startMonitoring(
+            id: "__llm_server__",
+            url: url,
+            treats503AsLoading: treats503AsLoading,
+            expectsProxyHealth: expectsProxyHealth,
+            onStatusChange: onStatusChange
+        )
     }
 
     public func stopMonitoring() {
@@ -40,13 +48,19 @@ public final class ServerHealthMonitor {
         id: String,
         url: String,
         treats503AsLoading: Bool = false,
+        expectsProxyHealth: Bool = false,
         onStatusChange: @escaping @Sendable (Bool) -> Void
     ) {
         stopMonitoring(id: id)
 
         lastGeneration += 1
         let generation = lastGeneration
-        var state = MonitorState(healthURL: url, treats503AsLoading: treats503AsLoading, callback: onStatusChange)
+        var state = MonitorState(
+            healthURL: url,
+            treats503AsLoading: treats503AsLoading,
+            expectsProxyHealth: expectsProxyHealth,
+            callback: onStatusChange
+        )
         state.generation = generation
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -88,19 +102,39 @@ public final class ServerHealthMonitor {
         return treats503AsLoading && statusCode == 503 ? .loading : .healthy
     }
 
+    /// The Anthropic proxy's /health answers 200 whether or not the backend can,
+    /// and says which in the body.
+    nonisolated static func proxyReportsBackend(statusCode: Int?, body: Data?) -> Bool {
+        guard statusCode == 200, let body,
+              let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        else { return false }
+        return json["backend"] as? Bool == true
+    }
+
+    nonisolated static func proxyReading(reachable: Bool, statusCode: Int?, body: Data?) -> Reading {
+        guard reachable else { return .unreachable }
+        return proxyReportsBackend(statusCode: statusCode, body: body) ? .healthy : .loading
+    }
+
     private func checkHealth(id: String, generation: Int) {
         guard let state = monitors[id], state.generation == generation else { return }
         guard let url = URL(string: state.healthURL) else { return }
 
-        URLSession.shared.dataTask(with: url) { [weak self] _, response, error in
+        var request = URLRequest(url: url)
+        // The proxy's answer is read from the body, which must not come from a cache.
+        if state.expectsProxyHealth { request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData }
+
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             Task { @MainActor in
                 guard let self, var currentState = self.monitors[id], currentState.generation == generation else { return }
 
-                switch Self.reading(
-                    reachable: error == nil && response != nil,
-                    statusCode: (response as? HTTPURLResponse)?.statusCode,
-                    treats503AsLoading: currentState.treats503AsLoading
-                ) {
+                let reachable = error == nil && response != nil
+                let statusCode = (response as? HTTPURLResponse)?.statusCode
+                let reading = currentState.expectsProxyHealth
+                    ? Self.proxyReading(reachable: reachable, statusCode: statusCode, body: data)
+                    : Self.reading(reachable: reachable, statusCode: statusCode, treats503AsLoading: currentState.treats503AsLoading)
+
+                switch reading {
                 case .healthy:
                     currentState.consecutiveFailures = 0
                     self.monitors[id] = currentState

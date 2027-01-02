@@ -1,3 +1,4 @@
+import Foundation
 import Model
 @testable import ServerManagement
 import Testing
@@ -81,5 +82,18 @@ struct ServerStartWaitTests {
         #expect(ServerHealthMonitor.reading(reachable: true, statusCode: 503, treats503AsLoading: false) == .healthy)
         #expect(ServerHealthMonitor.reading(reachable: true, statusCode: 200, treats503AsLoading: true) == .healthy)
         #expect(ServerHealthMonitor.reading(reachable: false, statusCode: nil, treats503AsLoading: true) == .unreachable)
+    }
+
+    @Test("The proxy is healthy only once it reports the backend")
+    func proxyReading() {
+        func reading(_ body: String, statusCode: Int = 200) -> ServerHealthMonitor.Reading {
+            ServerHealthMonitor.proxyReading(reachable: true, statusCode: statusCode, body: Data(body.utf8))
+        }
+        #expect(reading(#"{"status": "ok", "backend": true}"#) == .healthy)
+        #expect(reading(#"{"status": "degraded", "backend": false}"#) == .loading)
+        #expect(reading(#"{"status": "ok"}"#) == .loading)
+        #expect(reading("not json") == .loading)
+        #expect(reading(#"{"backend": true}"#, statusCode: 503) == .loading)
+        #expect(ServerHealthMonitor.proxyReading(reachable: false, statusCode: nil, body: nil) == .unreachable)
     }
 }
