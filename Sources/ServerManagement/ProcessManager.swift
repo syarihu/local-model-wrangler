@@ -63,11 +63,15 @@ public final class ProcessManager: ObservableObject {
     /// The process stopped because its partner exited. Its shutdown output would
     /// push the reason for the exit out of the log tail that `lmw` reports.
     private var silencedProcess: Process?
-    /// Set once a standalone proxy is confirmed healthy on the proxy port —
-    /// possibly one *adopted* from a previous app run (orphan), for which we
-    /// hold no `Process` handle. Detection is therefore port/health based, not
-    /// handle based, so an app relaunch doesn't lose track of a live proxy.
+    /// A proxy we hold no handle to (e.g. orphaned by a previous app run)
+    /// answered at the last check. Never set for one we launched, whose handle
+    /// says whether it is still there.
     private var anthropicProxyAdopted = false
+    /// Concurrent `ensureAnthropicProxy` callers share this.
+    private var proxyEnsure: Task<String?, Never>?
+    /// Bumped by every teardown of the standalone proxy, so that an ensure
+    /// spanning it neither acts on its stale probe nor is joined any more.
+    private var proxyGeneration = 0
     private var startedAt: Date?
     /// Bumped by every `start` / `stop`, so that a wait spanning an `await` can
     /// tell that the server it was watching has been replaced or stopped.
@@ -236,25 +240,46 @@ public final class ProcessManager: ObservableObject {
 
     /// Starts a standalone Anthropic proxy against the already-running backend
     /// (port 8080) so Claude Code can connect without restarting the model.
-    /// Idempotent: does nothing if a proxy is already up. Returns a reason only
-    /// when another program holds the proxy port; other failures show up as
-    /// `anthropicProxyRunning` staying false.
+    /// Does nothing if a proxy is already up. Returns a reason when another
+    /// program holds the proxy port or the server was stopped meanwhile; other
+    /// failures show up as `anthropicProxyRunning` staying false.
     ///
     /// Used by the CLI bridge for `lmw run claude` so the user doesn't have to
     /// flip the proxy toggle and restart the server by hand.
     public func ensureAnthropicProxy() async -> String? {
-        if anthropicProxyRunning { return nil }
+        await ensureAnthropicProxy(
+            probe: { await self.waitForProxyHealth(timeout: 2) },
+            start: { await self.startStandaloneProxy() }
+        )
+    }
 
-        // A proxy may already be listening on the port — started in proxy mode,
-        // or orphaned from a previous app run we hold no handle to. Adopt it
-        // instead of killing it and racing to relaunch (which is what made this
-        // fail spuriously). Cheap probe so the common "nothing there" path stays
-        // fast.
-        if await waitForProxyHealth(timeout: 2) {
-            anthropicProxyAdopted = true
-            return nil
+    /// Internal for tests.
+    func ensureAnthropicProxy(
+        probe: @escaping @MainActor () async -> Bool,
+        start: @escaping @MainActor () async -> String?
+    ) async -> String? {
+        // Before the alive check: a proxy still starting is alive but not ready.
+        if let proxyEnsure { return await proxyEnsure.value }
+        // Not probed: a busy proxy must not be taken for a dead one and killed.
+        if status == .running, useMLXProxy { return nil }
+        if auxProxyProcess?.isRunning == true { return nil }
+
+        let generation = proxyGeneration
+        let task = Task { @MainActor () -> String? in
+            // A newer ensure may be in flight after a teardown.
+            defer { if generation == self.proxyGeneration { self.proxyEnsure = nil } }
+            let answered = await probe()
+            guard generation == self.proxyGeneration else { return ServerStartWait.stoppedReason }
+            // Adopted rather than killed and relaunched, which failed spuriously.
+            self.anthropicProxyAdopted = answered
+            if answered { return nil }
+            return await start()
         }
+        proxyEnsure = task
+        return await task.value
+    }
 
+    private func startStandaloneProxy() async -> String? {
         guard status == .running else { return nil }
         guard let model = ConfigService.shared.selectedModel() else { return nil }
 
@@ -264,29 +289,27 @@ public final class ProcessManager: ObservableObject {
             return reason
         }
 
-        let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
         let proxy = Process()
         proxy.executableURL = CommandLineBuilder.uvPath
         proxy.arguments = ["run", "main.py"]
         proxy.currentDirectoryURL = CommandLineBuilder.mlxProxyRepoPath
         proxy.environment = proxyEnvironment(for: model)
-        configurePipes(for: proxy, queue: queue)
 
         do {
-            try proxy.run()
-            auxProxyProcess = proxy
+            try runStandaloneProxy(proxy)
             appendLog("[proxy] standalone Anthropic proxy started on port \(CommandLineBuilder.mlxProxyPort)")
         } catch {
             appendLog("[proxy] standalone proxy failed: \(error.localizedDescription)")
             return nil
         }
 
-        let ready = await waitForProxyHealth()
-        anthropicProxyAdopted = ready
+        let ready = await waitForProxyHealth(while: { proxy.isRunning })
+        // A `stop` during the wait has already taken it down.
+        guard auxProxyProcess === proxy else { return ServerStartWait.stoppedReason }
         if !ready {
             appendLog("[proxy] standalone proxy did not become healthy")
-            terminateInBackground(proxy)
-            auxProxyProcess = nil
+            // Also sweeps a child that an exited `uv` left on the port.
+            teardownAuxProxy()
         }
         return nil
     }
@@ -324,10 +347,10 @@ public final class ProcessManager: ObservableObject {
     /// the timeout elapses. The proxy always answers 200 (body carries
     /// `{"backend": bool}`), so we must inspect the body — a 200 alone would
     /// also accept an orphan proxy whose backend is gone.
-    private func waitForProxyHealth(timeout: TimeInterval = 30) async -> Bool {
+    private func waitForProxyHealth(timeout: TimeInterval = 30, while alive: () -> Bool = { true }) async -> Bool {
         guard let url = URL(string: "http://127.0.0.1:\(CommandLineBuilder.mlxProxyPort)/health") else { return false }
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        while Date() < deadline, alive() {
             if await probeProxyHealthOnce(url) { return true }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
@@ -452,9 +475,12 @@ public final class ProcessManager: ObservableObject {
 
     /// Tears down a standalone Anthropic proxy: the process we launched (if we
     /// hold its handle) plus any orphan of ours still bound to the proxy port, and
-    /// clears the adopted flag. No-op when no standalone proxy was in play, so
-    /// it won't disturb proxy *mode* (where the proxy is `process`).
+    /// clears the adopted flag. An ensure in flight is abandoned either way. Stops
+    /// nothing when no standalone proxy was in play, so it won't disturb proxy
+    /// *mode* (where the proxy is `process`).
     private func teardownAuxProxy() {
+        proxyGeneration += 1
+        proxyEnsure = nil
         let hadAuxProxy = auxProxyProcess != nil || anthropicProxyAdopted
         if let aux = auxProxyProcess {
             auxProxyProcess = nil
@@ -734,6 +760,16 @@ public final class ProcessManager: ObservableObject {
     /// here. Neither generation is bumped: a `lmw` wait has to see this as an
     /// exit, not as a stop or a new server.
     func handleExit(of proc: Process) {
+        // The server goes on without the standalone proxy. Its handle is kept so
+        // that a later teardown still sweeps a child it left on the port.
+        if proc === auxProxyProcess {
+            let cause = ServerExit.cause(
+                signaled: proc.terminationReason == .uncaughtSignal,
+                code: proc.terminationStatus
+            )
+            appendLog("[proxy] standalone proxy \(cause)")
+            return
+        }
         guard proc === process || proc === backendProcess else { return }
         let role: ServerExit.Role = proc === backendProcess ? .backend : backendProcess == nil ? .server : .proxy
         let partner = proc === process ? backendProcess : process
@@ -771,5 +807,21 @@ public final class ProcessManager: ObservableObject {
         self.process = process
         self.status = status
         exitReason = nil
+    }
+
+    /// Runs and tracks the standalone proxy. Internal for tests.
+    func runStandaloneProxy(_ proxy: Process) throws {
+        let queue = DispatchQueue(label: "llm-serve-pipe", attributes: .concurrent)
+        configurePipes(for: proxy, queue: queue)
+        watchExit(of: proxy)
+        try proxy.run()
+        auxProxyProcess = proxy
+    }
+
+    /// For tests: forgets the standalone proxy without sweeping the real port,
+    /// as a teardown would.
+    func dropStandaloneProxy() {
+        auxProxyProcess = nil
+        anthropicProxyAdopted = false
     }
 }

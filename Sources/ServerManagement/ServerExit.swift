@@ -23,9 +23,12 @@ enum ServerExit {
         var message: String
     }
 
+    static func cause(signaled: Bool, code: Int32) -> String {
+        signaled ? "was killed by signal \(code)" : "exited with code \(code)"
+    }
+
     static func outcome(status: ServerStatus, exited: Role, signaled: Bool, code: Int32, stopsPartner: Bool) -> Outcome {
-        let how = signaled ? "was killed by signal \(code)" : "exited with code \(code)"
-        var message = "[server] \(exited.rawValue) \(how)"
+        var message = "[server] \(exited.rawValue) \(cause(signaled: signaled, code: code))"
         if stopsPartner, let partner = exited.partner {
             message += "; stopping the \(partner.rawValue)"
         }
