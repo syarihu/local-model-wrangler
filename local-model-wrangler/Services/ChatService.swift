@@ -5,6 +5,31 @@ import Foundation
 import Model
 import NaturalLanguage
 
+/// What `turn_summary` says about a turn, from whichever path ends it.
+private struct TurnSummary {
+    let startedAt = Date()
+    let maxRounds: Int
+    var rounds = 0
+    var lastFinishReason: String?
+
+    @MainActor
+    func log(turnID: UUID, exitReason: TurnExitReason, session: ChatSession?, finalAnswerChars: Int) {
+        // `displayedTotalContext` is the latest value based on the LLM side's
+        // usage report.
+        AgentMetricsLogger.shared.logTurnSummary(
+            turnID: turnID,
+            toolRounds: rounds,
+            configuredMaxToolRounds: maxRounds,
+            exitReason: exitReason,
+            lastFinishReason: lastFinishReason,
+            totalInputChars: session?.messages.reduce(0) { $0 + $1.content.count } ?? 0,
+            finalAnswerChars: finalAnswerChars,
+            totalContextTokens: BackendStatsService.shared.displayedTotalContext,
+            elapsedSeconds: Date().timeIntervalSince(startedAt)
+        )
+    }
+}
+
 @MainActor
 class ChatService: ObservableObject {
     static let shared = ChatService()
@@ -65,10 +90,11 @@ class ChatService: ObservableObject {
         activeTurn?.id
     }
 
-    /// What cancellation has to clean up before it can return.
+    /// What cancellation has to clean up and report before it can return.
     private struct ActiveTurn {
         let id: UUID
         let sessionID: UUID
+        var summary: TurnSummary
         var retryNudgeID: UUID?
         var toolRound: ToolRoundTracker?
     }
@@ -188,6 +214,7 @@ class ChatService: ObservableObject {
     /// Closes the in-flight turn synchronously: by the time this returns, every
     /// unfinished tool message has its final content and the retry nudge is
     /// gone, so a following turn can send the history and it stays unchanged.
+    /// The turn's `turn_summary` is queued for the log by then too.
     /// `sessionID` only releases a pending approval in addition to the turn's
     /// own session; it defaults to the app UI's current selection. The CLI
     /// bridge passes its own session (and only calls this while its own turn is
@@ -198,6 +225,14 @@ class ChatService: ObservableObject {
         let turn = activeTurn
         if let turn {
             closeCancelledTurn(turn)
+            // Not left to the task's unwinding: a CLI client reads the log as
+            // soon as it is told the turn is over.
+            turn.summary.log(
+                turnID: turn.id,
+                exitReason: .cancelled,
+                session: session(id: turn.sessionID),
+                finalAnswerChars: 0
+            )
         }
         // If a new turn starts while the old one is still running asynchronously,
         // the old defer's cleanup could overwrite the new turn's state. Set
@@ -237,6 +272,7 @@ class ChatService: ObservableObject {
         if let session = session(id: turn.sessionID) {
             session.turnState.awaitingFirstByteSince = nil
             session.turnState.currentTurnStartedAt = nil
+            session.turnState.exitReason = .cancelled
         }
     }
 
@@ -336,11 +372,12 @@ class ChatService: ObservableObject {
     @discardableResult
     private func startTurn(sessionID: UUID) -> UUID {
         let turnID = UUID()
-        activeTurn = ActiveTurn(id: turnID, sessionID: sessionID)
+        activeTurn = ActiveTurn(id: turnID, sessionID: sessionID, summary: TurnSummary(maxRounds: maxToolRounds))
         toolCallHistory[turnID] = [:]
         guard let session = session(id: sessionID) else { return turnID }
         session.turnState.currentTurnStartedAt = Date()
         session.turnState.lastTurnElapsed = nil
+        session.turnState.exitReason = nil
         BackendStatsService.shared.startTurn()
         return turnID
     }
@@ -357,12 +394,13 @@ class ChatService: ObservableObject {
         guard activeTurnID == turnID else { return }
         // Fallback so the retry nudge isn't carried over to the next turn.
         removeRetryNudge(turnID: turnID)
+        // Even for a deleted session, so a later cancel does not report this turn again.
+        activeTurn = nil
         guard let session = session(id: sessionID) else { return }
         if let startedAt = session.turnState.currentTurnStartedAt {
             session.turnState.lastTurnElapsed = Date().timeIntervalSince(startedAt)
         }
         session.turnState.currentTurnStartedAt = nil
-        activeTurn = nil
     }
 
     private func failConversation(sessionID: UUID, content: String) {
@@ -988,16 +1026,13 @@ class ChatService: ObservableObject {
         modelName: String,
         targets: [ExplorationTarget]
     ) async {
-        let turnStart = Date()
-        let configuredMaxToolRounds = maxToolRounds
         var rounds = 0
         var lastFinalAnswer = ""
         // Default is cancelled. Each return path / loop end overwrites it with
-        // the appropriate value before returning / exiting. The defer feeds this
-        // final value into turn_summary.
-        var exitReason: AgentMetricsLogger.TurnExitReason = .cancelled
-        // Holds the finish_reason the last streamOnce returned, for turn_summary.
-        var lastFinishReason: String?
+        // the appropriate value before returning / exiting. The defer records it
+        // on the session and in turn_summary; for a turn that `cancelStreaming`
+        // ended, it has already done both.
+        var exitReason: TurnExitReason = .cancelled
         // Whether at least one tool ran during the turn. Used to judge the
         // empty_response auto-retry firing condition "there was a tool execution
         // just before". So that a completely empty dialogue (the user just said
@@ -1019,8 +1054,12 @@ class ChatService: ObservableObject {
         defer {
             // Drop isStreaming only while my turn is still alive. Prevents the old
             // defer from mistakenly stopping a new turn via `isStreaming = false`
-            // when a new turn started right after a cancellation.
-            if activeTurnID == turnID {
+            // when a new turn started right after a cancellation. The turn is
+            // taken here because finishTurn releases it.
+            let ownedTurn = activeTurn?.id == turnID ? activeTurn : nil
+            if ownedTurn != nil {
+                // Before isStreaming flips: the CLI forwarder reads it right then.
+                session(id: sessionID)?.turnState.exitReason = exitReason
                 isStreaming = false
             }
             finishTurn(sessionID: sessionID, turnID: turnID)
@@ -1069,21 +1108,12 @@ class ChatService: ObservableObject {
                 )
                 pendingRetryEventID = nil
             }
-            // Measurement: always emit a turn summary on either the
-            // completion or interruption path. `displayedTotalContext` is the
-            // latest value based on the LLM side's usage report.
-            let totalInputChars = session(id: sessionID)
-                .map { $0.messages.reduce(0) { $0 + $1.content.count } } ?? 0
-            AgentMetricsLogger.shared.logTurnSummary(
+            // Measurement: `cancelStreaming` summarizes the turns it ends.
+            ownedTurn?.summary.log(
                 turnID: turnID,
-                toolRounds: rounds,
-                configuredMaxToolRounds: configuredMaxToolRounds,
                 exitReason: exitReason,
-                lastFinishReason: lastFinishReason,
-                totalInputChars: totalInputChars,
-                finalAnswerChars: lastFinalAnswer.count,
-                totalContextTokens: BackendStatsService.shared.displayedTotalContext,
-                elapsedSeconds: Date().timeIntervalSince(turnStart)
+                session: session(id: sessionID),
+                finalAnswerChars: lastFinalAnswer.count
             )
 
             // When the first assistant response is finalized, have the LLM
@@ -1104,8 +1134,9 @@ class ChatService: ObservableObject {
         // `isStreaming` falls to false. Coming here as-is would re-light the
         // state, but the defer's `activeTurnID == turnID` guard can't reset
         // `isStreaming = false` and it sticks. Early-return without touching
-        // that state; it comes after the defer so the turn is still summarized.
-        guard activeTurnID == turnID else { return }
+        // that state.
+        guard let turn = activeTurn, turn.id == turnID else { return }
+        let configuredMaxToolRounds = turn.summary.maxRounds
         isStreaming = true
         lastError = nil
         setPendingContinuation(sessionID: sessionID, value: false)
@@ -1180,6 +1211,7 @@ class ChatService: ObservableObject {
 
         while rounds < configuredMaxToolRounds {
             rounds += 1
+            updateActiveTurn(turnID) { $0.summary.rounds = rounds }
 
             if Task.isCancelled {
                 exitReason = .cancelled
@@ -1243,11 +1275,11 @@ class ChatService: ObservableObject {
             )
             // Round-local finish_reason. The retry judgment looks only at this
             // round's value (prevents a previous round's "stop" from lingering
-            // and misfiring). The `lastFinishReason` for turn_summary is
-            // maintained as rolling-last-non-nil.
+            // and misfiring). The one for turn_summary is maintained as
+            // rolling-last-non-nil.
             let currentRoundFinishReason = result.finishReason
             if let reason = currentRoundFinishReason {
-                lastFinishReason = reason
+                updateActiveTurn(turnID) { $0.summary.lastFinishReason = reason }
             }
 
             // The nudge rode in the payload and has finished its role of

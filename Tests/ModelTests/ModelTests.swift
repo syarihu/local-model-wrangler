@@ -352,3 +352,29 @@ struct ModelTests {
         #expect(decoded == outcome1)
     }
 }
+
+@Suite("Turn exit reason")
+struct TurnExitReasonTests {
+    @Test("Every ending maps to a turn_done reason, and an unknown one is not complete")
+    func turnDoneReasons() {
+        let expected: [TurnExitReason: String] = [
+            .maxRounds: "completed",
+            .finalAnswer: "completed",
+            .emptyResponse: "completed",
+            .streamError: "error",
+            .cancelled: "cancelled"
+        ]
+        #expect(expected.count == TurnExitReason.allCases.count)
+        for reason in TurnExitReason.allCases {
+            #expect(TurnExitReason.turnDoneReason(for: reason) == expected[reason])
+        }
+        #expect(TurnExitReason.turnDoneReason(for: nil) == "cancelled")
+    }
+
+    @Test("Raw values, which the logs carry, stay as they are")
+    func rawValues() {
+        #expect(TurnExitReason.allCases.map(\.rawValue) == [
+            "max_rounds", "final_answer", "empty_response", "stream_error", "cancelled"
+        ])
+    }
+}

@@ -110,6 +110,8 @@ public final class ChatTurnState: ObservableObject {
     @Published public var lastTurnElapsed: TimeInterval?
     /// The start time of waiting from issuing the SSE request until the first byte arrives.
     @Published public var awaitingFirstByteSince: Date?
+    /// How the last turn ended; nil while one runs. Not published, as no view shows it.
+    public var exitReason: TurnExitReason?
 
     public init(
         pendingContinuation: Bool = false,
