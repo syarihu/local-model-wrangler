@@ -329,7 +329,6 @@ final class CLIBridgeConnection {
 
     private func handleCancelTurn() {
         guard let forwarder, forwarder.turnActive else { return }
-        forwarder.cancelRequested = true
         ChatService.shared.cancelStreaming(sessionID: forwarder.session.id)
     }
 

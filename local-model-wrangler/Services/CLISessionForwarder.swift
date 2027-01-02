@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import LMWProtocol
+import Model
 
 /// Translates one CLI-owned `ChatSession`'s state changes into wire events for
 /// the connected terminal client.
@@ -28,9 +29,6 @@ final class CLISessionForwarder {
     /// `ChatService.isStreaming` observation so app-window turns don't produce
     /// phantom turn_done events on this connection.
     private(set) var turnActive = false
-    /// Set by the bridge when the client asked to cancel, so turn_done can
-    /// report `cancelled` instead of `completed`.
-    var cancelRequested = false
 
     private let emit: (CLIServerMessage) -> Void
 
@@ -70,12 +68,15 @@ final class CLISessionForwarder {
             .sink { [weak self] streaming in
                 guard let self, !streaming, self.turnActive else { return }
                 self.turnActive = false
-                // isStreaming flips false inside runConversation's defer
-                // *before* finishTurn records lastTurnElapsed and before any
-                // trailing message cleanup. Hop once through the main queue so
-                // those writes land before we snapshot the turn outcome.
+                // Read now: the next turn clears it.
+                let exitReason = self.session.turnState.exitReason
+                // At the end of a turn that was not cancelled, isStreaming flips
+                // false inside runConversation's defer *before* finishTurn
+                // records lastTurnElapsed and before any trailing message
+                // cleanup. Hop once through the main queue so those writes land
+                // before we snapshot the rest of the turn outcome.
                 DispatchQueue.main.async {
-                    self.emitTurnDone()
+                    self.emitTurnDone(exitReason: exitReason)
                 }
             }
             .store(in: &rootCancellables)
@@ -91,7 +92,8 @@ final class CLISessionForwarder {
     /// session.
     func beginTurn() {
         turnActive = true
-        cancelRequested = false
+        // ChatService cannot clear it for a session the app has deleted.
+        session.turnState.exitReason = nil
         emit(.turnStarted)
     }
 
@@ -179,29 +181,22 @@ final class CLISessionForwarder {
 
     // MARK: - Turn end
 
-    private func emitTurnDone() {
+    private func emitTurnDone(exitReason: TurnExitReason?) {
         // Make this turn's metrics durable before telling the client the turn is
         // done: a `lmw -p` reader exits on turn_done and immediately tails
-        // agent.jsonl, which would otherwise race the async log writes. Ordering
-        // that makes this safe: isStreaming flips false early in runConversation's
-        // defer, but the sink above hops us through DispatchQueue.main.async, so
-        // the rest of that defer — including logTurnSummary, which runs later and
-        // enqueues this turn's summary line — completes before we get here. The
-        // queue barrier then drains all of this turn's stream_round / turn_summary
-        // writes to disk. (Don't drop that main-queue hop: it's load-bearing.)
+        // agent.jsonl, which would otherwise race the async log writes.
+        // `cancelStreaming` queues turn_summary before it flips isStreaming.
+        // runConversation's defer queues it after, but the sink above hops us
+        // through DispatchQueue.main.async, so the rest of that defer completes
+        // before we get here. (Don't drop that main-queue hop: it's
+        // load-bearing.) The queue barrier then drains what is queued to disk. A
+        // cancelled round's stream_round is queued only when its task unwinds,
+        // so it may still be written after turn_done.
         AgentMetricsLogger.shared.flushPendingWrites()
-        let reason: String
-        if cancelRequested {
-            reason = "cancelled"
-        } else if ChatService.shared.lastError != nil {
-            reason = "error"
-        } else {
-            reason = "completed"
-        }
         let elapsedMs = session.turnState.lastTurnElapsed.map { Int($0 * 1000) }
         let stats = BackendStatsService.shared
         emit(.turnDone(.init(
-            reason: reason,
+            reason: TurnExitReason.turnDoneReason(for: exitReason),
             pendingContinuation: session.turnState.pendingContinuation,
             elapsedMs: elapsedMs,
             contextUsed: stats.displayedTotalContext > 0 ? stats.displayedTotalContext : nil,

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Model
 
 /// Records agent-side tool calls and per-turn summaries so we can measure
 /// whether prompt / RAG changes actually reduce tool round-trips and token
@@ -291,23 +292,6 @@ final class AgentMetricsLogger: ObservableObject {
             payload["reason"] = reason
         }
         appendJSONL(payload: payload)
-    }
-
-    /// Classification of turn-end paths. `rounds` alone could not distinguish
-    /// "hit the limit" from "got an empty response on the 30th round and
-    /// early-returned", so we emit this explicitly.
-    enum TurnExitReason: String {
-        /// Exited at the `while rounds < maxToolRounds` boundary (= hit limit).
-        case maxRounds = "max_rounds"
-        /// Normal end where the model returned a final answer as text rather than
-        /// a tool call.
-        case finalAnswer = "final_answer"
-        /// The model returned nothing (content="" && tool_calls=[]).
-        case emptyResponse = "empty_response"
-        /// Communication error originating from SSE / HTTP.
-        case streamError = "stream_error"
-        /// Cancelled via `cancelStreaming()` etc.
-        case cancelled
     }
 
     func logTurnSummary(

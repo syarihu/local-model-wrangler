@@ -229,4 +229,21 @@ struct ReviewRunnerTests {
         #expect(result.failure?.message.contains("4096") == true)
         #expect(result.incompleteParts == [1, 2])
     }
+
+    @Test("A turn cancelled in the app stops the review", arguments: [
+        (reply: "Reading the file.", incomplete: [1, 2, 3]),
+        (reply: "NO FINDINGS\nREVIEW DONE", incomplete: [2, 3])
+    ])
+    func cancelledInApp(reply: String, incomplete: [Int]) async {
+        let cancelled = ReviewTurn(
+            outcome: .failed(.init(reason: "cancelled", message: "The turn ended with cancelled")),
+            messages: [reply]
+        )
+        var session = FakeSession(turns: [cancelled])
+        let result = await run(parts: 3, &session)
+        #expect(session.requests == ["send"])
+        #expect(result.reason == "cancelled")
+        #expect(result.incompleteParts == incomplete)
+        #expect(result.acrossFilesIncomplete)
+    }
 }
