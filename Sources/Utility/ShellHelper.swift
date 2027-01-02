@@ -226,6 +226,18 @@ public enum ShellHelperError: Error, LocalizedError {
 }
 
 public enum ShellHelper {
+    /// Quotes `value` so that zsh reads it as one literal word.
+    public static func shellEscape(_ value: String) -> String {
+        if value.isEmpty { return "''" }
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:=-")
+        // zsh expands a word that begins with `=`.
+        if value.unicodeScalars.first != "=", value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
+            return value
+        }
+        // `.literal`: a quote followed by a combining mark must be escaped too.
+        return "'" + value.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
+    }
+
     public struct ShellResult: Sendable {
         public let exitCode: Int32
         public let output: String
